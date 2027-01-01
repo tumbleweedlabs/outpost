@@ -41,7 +41,6 @@ import {
 } from '@/contacts';
 import { isAbortError, useOptionalMobileAppStores, useSeedQueryFromCache } from '@/core';
 import type { ComposerRecipient } from '@/navigation';
-import { evictContactSearchItemsByAddressBook, type CacheStore } from '@/storage';
 import {
   isLocalCacheCursor,
   LOCAL_CACHE_CURSOR_PREFIX,
@@ -753,14 +752,19 @@ export async function updateAddressBook(
 export async function deleteAddressBook(
   apiClient: OutpostApiClient,
   bookId: string,
-  cacheStore?: CacheStore | null,
+  contactsStore?: ContactsReadThroughStore | null,
 ): Promise<void> {
+  const expectedGeneration = contactsStore?.captureGeneration();
   const res = await apiClient.DELETE('/api/v1/address-books/{id}', {
     params: { path: { id: bookId } },
   });
   checkResponse(res);
-  if (cacheStore) {
-    await evictContactSearchItemsByAddressBook(cacheStore, bookId).catch(() => undefined);
+  if (contactsStore) {
+    await contactsStore
+      .evictAddressBook(bookId, {
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      })
+      .catch(() => undefined);
   }
 }
 
@@ -795,45 +799,79 @@ export async function deleteContactGroup(
   apiClient: OutpostApiClient,
   groupId: string,
   etag: string,
+  contactsStore?: ContactsReadThroughStore | null,
 ): Promise<void> {
+  const expectedGeneration = contactsStore?.captureGeneration();
   const res = await apiClient.DELETE('/api/v1/contact-groups/{id}', {
     params: { path: { id: groupId } },
     headers: { 'If-Match': etag },
   });
   checkResponse(res);
+  if (contactsStore) {
+    await contactsStore
+      .removeGroup(groupId, {
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      })
+      .catch(() => undefined);
+  }
 }
 
 const BULK_CONTACTS_MAX_CHUNK = 200;
 
 /**
  * Fans out Copy or Move across each source Address Book containing selected contacts,
- * chunking requests to at most 200 items per bulk call.
+ * chunking requests to at most 200 items per bulk call. Moves project atomically onto
+ * `stores.contacts` (including already-succeeded chunks on partial multi-chunk failures);
+ * copies remain online-only.
  */
 export async function runBulkCopyOrMove(
   apiClient: OutpostApiClient,
   action: 'copy' | 'move',
   contacts: readonly ContactSummary[],
   destinationBookId: string,
+  contactsStore?: ContactsReadThroughStore | null,
+  options?: { readonly onChunkCompleted?: (contactIds: readonly string[]) => void },
 ): Promise<number> {
+  const fetchToken = action === 'move' ? contactsStore?.captureFenceToken() : undefined;
+  const expectedGeneration = action === 'move' ? contactsStore?.captureGeneration() : undefined;
   const byBook = groupContactsByBook(contacts);
   let totalCount = 0;
+  const movedIds: string[] = [];
 
-  for (const [sourceBookId, items] of byBook.entries()) {
-    if (sourceBookId === destinationBookId || items.length === 0) {
-      continue;
+  try {
+    for (const [sourceBookId, items] of byBook.entries()) {
+      if (sourceBookId === destinationBookId || items.length === 0) {
+        continue;
+      }
+      for (let offset = 0; offset < items.length; offset += BULK_CONTACTS_MAX_CHUNK) {
+        const chunk = items.slice(offset, offset + BULK_CONTACTS_MAX_CHUNK);
+        const res = await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
+          params: { path: { id: sourceBookId } },
+          body: {
+            action,
+            destination_book_id: destinationBookId,
+            contacts: chunk.map((c) => ({ id: c.id, if_match: c.etag })),
+          },
+        });
+        const out = requireData(res);
+        totalCount += out.count;
+        if (out.count > 0) {
+          const chunkIds = chunk.map((c) => c.id);
+          if (action === 'move') {
+            movedIds.push(...chunkIds);
+          }
+          options?.onChunkCompleted?.(chunkIds);
+        }
+      }
     }
-    for (let offset = 0; offset < items.length; offset += BULK_CONTACTS_MAX_CHUNK) {
-      const chunk = items.slice(offset, offset + BULK_CONTACTS_MAX_CHUNK);
-      const res = await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
-        params: { path: { id: sourceBookId } },
-        body: {
-          action,
-          destination_book_id: destinationBookId,
-          contacts: chunk.map((c) => ({ id: c.id, if_match: c.etag })),
-        },
-      });
-      const out = requireData(res);
-      totalCount += out.count;
+  } finally {
+    if (action === 'move' && contactsStore && movedIds.length > 0) {
+      await contactsStore
+        .projectContactMove(movedIds, destinationBookId, {
+          ...(fetchToken !== undefined ? { fetchToken } : {}),
+          ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+        })
+        .catch(() => undefined);
     }
   }
 
@@ -890,20 +928,54 @@ export async function runBulkDelete(
   return totalCount;
 }
 
+function readResponseBodyEtag(data: unknown): string | null {
+  if (typeof data !== 'object' || data === null || !('etag' in data)) {
+    return null;
+  }
+  const raw = (data as { readonly etag?: unknown }).etag;
+  return typeof raw === 'string' && raw.length > 0 ? raw : null;
+}
+
 export async function runBulkAddToGroup(
   apiClient: OutpostApiClient,
-  group: Pick<GroupSummary, 'id' | 'etag'>,
+  group: Pick<GroupSummary, 'id' | 'etag'> & Partial<Pick<GroupSummary, 'address_book_id'>>,
   contactIds: readonly string[],
+  contactsStore?: ContactsReadThroughStore | null,
+  options?: { readonly onChunkAdded?: (addedIds: readonly string[]) => void },
 ): Promise<void> {
   if (contactIds.length === 0) {
     return;
   }
-  const res = await apiClient.PATCH('/api/v1/contact-groups/{id}', {
-    params: { path: { id: group.id } },
-    headers: { 'If-Match': group.etag },
-    body: { add_contact_ids: [...contactIds] },
-  });
-  requireData(res);
+  const fetchToken = contactsStore?.captureFenceToken();
+  const expectedGeneration = contactsStore?.captureGeneration();
+  const addedIds: string[] = [];
+  let currentEtag = group.etag;
+
+  try {
+    for (let offset = 0; offset < contactIds.length; offset += BULK_CONTACTS_MAX_CHUNK) {
+      const chunk = contactIds.slice(offset, offset + BULK_CONTACTS_MAX_CHUNK);
+      const res = await apiClient.PATCH('/api/v1/contact-groups/{id}', {
+        params: { path: { id: group.id } },
+        headers: { 'If-Match': currentEtag },
+        body: { add_contact_ids: [...chunk] },
+      });
+      const updated = requireData(res);
+      currentEtag =
+        res.response.headers.get('ETag') ?? readResponseBodyEtag(updated) ?? currentEtag;
+      addedIds.push(...chunk);
+      options?.onChunkAdded?.(chunk);
+    }
+  } finally {
+    if (contactsStore && addedIds.length > 0) {
+      await contactsStore
+        .projectGroupMembership(group.id, addedIds, 'add', {
+          ...(group.address_book_id ? { addressBookId: group.address_book_id } : {}),
+          ...(fetchToken !== undefined ? { fetchToken } : {}),
+          ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+        })
+        .catch(() => undefined);
+    }
+  }
 }
 
 export async function invalidateContactsQueries(queryClient: QueryClient): Promise<void> {
@@ -2059,7 +2131,10 @@ export async function copyOrMoveSingleContact(
   sourceBookId: string,
   contact: { readonly id: string; readonly etag: string },
   destinationBookId: string,
+  contactsStore?: ContactsReadThroughStore | null,
 ): Promise<number> {
+  const fetchToken = action === 'move' ? contactsStore?.captureFenceToken() : undefined;
+  const expectedGeneration = action === 'move' ? contactsStore?.captureGeneration() : undefined;
   const res = await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
     params: { path: { id: sourceBookId } },
     body: {
@@ -2068,21 +2143,42 @@ export async function copyOrMoveSingleContact(
       contacts: [{ id: contact.id, if_match: contact.etag }],
     },
   });
-  return requireData(res).count;
+  const count = requireData(res).count;
+  if (action === 'move' && contactsStore && count > 0) {
+    await contactsStore
+      .projectContactMove([contact.id], destinationBookId, {
+        ...(fetchToken !== undefined ? { fetchToken } : {}),
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      })
+      .catch(() => undefined);
+  }
+  return count;
 }
 
 export async function updateContactGroupMembership(
   apiClient: OutpostApiClient,
-  group: Pick<GroupSummary, 'id' | 'etag'>,
+  group: Pick<GroupSummary, 'id' | 'etag'> & Partial<Pick<GroupSummary, 'address_book_id'>>,
   action: 'add' | 'remove',
   contactId: string,
+  contactsStore?: ContactsReadThroughStore | null,
 ): Promise<void> {
+  const fetchToken = contactsStore?.captureFenceToken();
+  const expectedGeneration = contactsStore?.captureGeneration();
   const res = await apiClient.PATCH('/api/v1/contact-groups/{id}', {
     params: { path: { id: group.id } },
     headers: { 'If-Match': group.etag },
     body: action === 'add' ? { add_contact_ids: [contactId] } : { remove_contact_ids: [contactId] },
   });
   requireData(res);
+  if (contactsStore) {
+    await contactsStore
+      .projectGroupMembership(group.id, [contactId], action, {
+        ...(group.address_book_id ? { addressBookId: group.address_book_id } : {}),
+        ...(fetchToken !== undefined ? { fetchToken } : {}),
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      })
+      .catch(() => undefined);
+  }
 }
 
 export async function fetchContactsTrashDetail(

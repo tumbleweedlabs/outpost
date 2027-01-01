@@ -614,7 +614,7 @@ export function ContactDetailPane({
       setGroupBusy(true);
       setActionError(null);
       try {
-        await updateContactGroupMembership(apiClient, group, 'add', contactId);
+        await updateContactGroupMembership(apiClient, group, 'add', contactId, contactsStore);
         await invalidateContactsQueries(queryClient);
       } catch (err) {
         setActionError(err instanceof Error ? err.message : 'Could not add to group.');
@@ -622,7 +622,7 @@ export function ContactDetailPane({
         setGroupBusy(false);
       }
     },
-    [apiClient, contactId, groupBusy, isOffline, isReadOnlyBook, queryClient],
+    [apiClient, contactId, contactsStore, groupBusy, isOffline, isReadOnlyBook, queryClient],
   );
 
   const handleRemoveGroup = useCallback(
@@ -633,7 +633,7 @@ export function ContactDetailPane({
       setGroupBusy(true);
       setActionError(null);
       try {
-        await updateContactGroupMembership(apiClient, group, 'remove', contactId);
+        await updateContactGroupMembership(apiClient, group, 'remove', contactId, contactsStore);
         await invalidateContactsQueries(queryClient);
       } catch (err) {
         setActionError(err instanceof Error ? err.message : 'Could not remove from group.');
@@ -641,7 +641,7 @@ export function ContactDetailPane({
         setGroupBusy(false);
       }
     },
-    [apiClient, contactId, groupBusy, isOffline, isReadOnlyBook, queryClient],
+    [apiClient, contactId, contactsStore, groupBusy, isOffline, isReadOnlyBook, queryClient],
   );
 
   const handleExportVCard = useCallback(async () => {
