@@ -81,10 +81,12 @@ export interface StoreSyncReconcileDelegateContext {
    */
   readonly notifyDriveTombstones: (deletedIds: readonly string[]) => void;
   /**
-   * Registers a callback to execute in the coordinator's post-commit chunk handler
-   * strictly after the current SQLite chunk transaction commits (isolated per
-   * callback so errors never disrupt remaining callbacks or later chunks; never
-   * invoked when a chunk rolls back or skips).
+   * Registers a synchronous callback to execute in the coordinator's post-commit
+   * chunk handler strictly after the current SQLite chunk transaction commits
+   * (isolated per callback for synchronous throws so errors never disrupt
+   * remaining callbacks or later chunks; never invoked when a chunk rolls back
+   * or skips). Calls made after the current chunk's write callback finishes
+   * (including from inside a post-commit callback) are ignored.
    */
   readonly onChunkCommitted: (callback: () => void) => void;
 }

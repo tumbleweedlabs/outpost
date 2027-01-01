@@ -2033,10 +2033,7 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
         expect([...hookCalls[0]!.noteIds].sort()).toEqual(['nt_direct_b', 'nt_sub_a']);
         expect(hookCalls[0]!.writeToken).toBe(renameToken);
         // Strictly post-commit: `tx:committed` precedes the hook call.
-        expect(events).toEqual([
-          'tx:committed',
-          `hook:nt_direct_b,nt_sub_a:${renameToken}`,
-        ]);
+        expect(events).toEqual(['tx:committed', `hook:nt_direct_b,nt_sub_a:${renameToken}`]);
         expect((await readNoteRow(observedEnv, 'nt_sub_a'))?.path).toBe('/Journal/Work/SubA.md');
         expect((await readNoteRow(observedEnv, 'nt_direct_b'))?.path).toBe('/Journal/DirectB.md');
         expect((await readNoteRow(observedEnv, 'nt_moved_away'))?.path).toBe(
@@ -2134,7 +2131,9 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
         });
         expect(hookCalls).toHaveLength(2);
         expect(hookCalls[1]).toEqual({ noteIds: ['nt_sub_a'], writeToken: throwToken });
-        expect((await readNoteRow(observedEnv, 'nt_sub_a'))?.path).toBe('/Journal/Projects/SubA.md');
+        expect((await readNoteRow(observedEnv, 'nt_sub_a'))?.path).toBe(
+          '/Journal/Projects/SubA.md',
+        );
         expect((await readDriveTreeMetaFromStore(observedCore))?.complete).toBe(true);
       } finally {
         await observedCache.close();

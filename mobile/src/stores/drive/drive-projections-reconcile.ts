@@ -49,10 +49,10 @@ export interface DriveProjectionsReconcileDeps {
    */
   readonly onDriveTombstones?: (deletedIds: readonly string[]) => void;
   /**
-   * Optional post-commit observer invoked strictly after a replayed folder
-   * path-prefix rewrite commits updates to `notes_offline_text`, receiving the
-   * rewritten Note IDs and write token (never firing when zero Note rows
-   * changed or on transaction rollback).
+   * Optional synchronous post-commit observer invoked strictly after a replayed
+   * folder path-prefix rewrite commits updates to `notes_offline_text`,
+   * receiving the rewritten Note IDs and write token (never firing when zero
+   * Note rows changed or on transaction rollback).
    */
   readonly onNotePathsRewritten?: (noteIds: readonly string[], writeToken: FenceToken) => void;
 }
