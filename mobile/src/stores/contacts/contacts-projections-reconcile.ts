@@ -1379,6 +1379,10 @@ export async function projectGroupMembershipInStore(
     };
   }
 
+  // Record a monotonic mutation epoch synchronously before queueing so concurrent
+  // background group-membership hydration captured earlier cannot undo this edit.
+  deps.syncState?.recordGroupMembershipMutation(cleanGroupId, fences.captureFetchToken());
+
   const persisted = await persistCacheWriteSafely(
     deps,
     'contacts:group-membership',
@@ -1626,7 +1630,8 @@ export async function setGroupMembersInStore(
 
   const isScopeFenced = () =>
     fences.isIdFenced('contacts', cleanGroupId, fetchToken) ||
-    (cleanBookId !== null && fences.isIdFenced('contacts', cleanBookId, fetchToken));
+    (cleanBookId !== null && fences.isIdFenced('contacts', cleanBookId, fetchToken)) ||
+    Boolean(deps.syncState?.hasNewerGroupMembershipMutation(cleanGroupId, fetchToken));
 
   if (isScopeFenced()) {
     return {

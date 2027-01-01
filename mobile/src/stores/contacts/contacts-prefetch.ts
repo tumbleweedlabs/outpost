@@ -1,5 +1,6 @@
 import {
   isAPIError,
+  parseLatestSeq,
   requireData,
   type components,
   type OutpostApiClient,
@@ -37,6 +38,8 @@ import {
   fetchContactsIndexInStore,
   fetchContactsPageInStore,
   fetchGroupsInStore,
+  formatLatestSeq,
+  mergePageLatestSeq,
   nullableText,
   readContactFromStore,
   type ContactsActiveScope,
@@ -170,6 +173,7 @@ export interface ContactsBackgroundPrefetchResult {
 }
 
 type FatalStepErrorOutcome = 'disk_full' | 'app_too_old' | 'unauthorized' | 'stopped' | null;
+type EmitStepOutcome = 'ok' | 'disk_full' | 'discarded' | 'error';
 
 interface ContactsPrefetchRunContext {
   readonly diskFullGuard: DiskFullGuard;
@@ -181,7 +185,7 @@ interface ContactsPrefetchRunContext {
   readonly shouldDiscardPostCommitStep: () => boolean;
   readonly shouldStop: () => boolean;
   readonly resolveBaseStatus: (failedStepsCount: number) => ContactsBackgroundPrefetchStatus;
-  readonly emitStep: (step: ContactsPrefetchStepEvent) => Promise<boolean>;
+  readonly emitStep: (step: ContactsPrefetchStepEvent) => Promise<EmitStepOutcome>;
   readonly classifyFatalError: (error: unknown) => FatalStepErrorOutcome;
   readonly cleanup: () => void;
 }
@@ -237,14 +241,31 @@ function createContactsPrefetchRunContext(
             ? 'failed'
             : 'completed';
 
-  const emitStep = async (step: ContactsPrefetchStepEvent): Promise<boolean> => {
-    if (!options?.onStep || shouldDiscardPostCommitStep()) {
-      return !shouldDiscardPostCommitStep();
+  const emitStep = async (step: ContactsPrefetchStepEvent): Promise<EmitStepOutcome> => {
+    if (!options?.onStep) {
+      return shouldDiscardPostCommitStep()
+        ? diskFullGuard.isDiskFull()
+          ? 'disk_full'
+          : 'discarded'
+        : 'ok';
     }
-    const res = await diskFullGuard.run(async () => {
-      await options.onStep?.(step);
-    });
-    return res.ok && !shouldDiscardPostCommitStep();
+    if (shouldDiscardPostCommitStep()) {
+      return diskFullGuard.isDiskFull() ? 'disk_full' : 'discarded';
+    }
+    try {
+      const res = await diskFullGuard.run(async () => {
+        await options.onStep?.(step);
+      });
+      if (!res.ok || diskFullGuard.isDiskFull()) {
+        return 'disk_full';
+      }
+      return shouldDiscardPostCommitStep() ? 'discarded' : 'ok';
+    } catch (error) {
+      if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
+        return 'disk_full';
+      }
+      return 'error';
+    }
   };
 
   const classifyFatalError = (error: unknown): FatalStepErrorOutcome => {
@@ -318,6 +339,12 @@ export async function prefetchContactsBackgroundInStore(
   let detailsHydrated = 0;
   let detailsSkippedFresh = 0;
 
+  const recordFailedStep = (stepName: string): void => {
+    if (!failedSteps.includes(stepName)) {
+      failedSteps.push(stepName);
+    }
+  };
+
   const makeResult = (
     overrideStatus?: ContactsBackgroundPrefetchStatus,
   ): ContactsBackgroundPrefetchResult => {
@@ -344,6 +371,22 @@ export async function prefetchContactsBackgroundInStore(
     return fatal === 'stopped' ? makeResult() : makeResult(fatal);
   };
 
+  const handleStepOutcome = (
+    outcome: EmitStepOutcome,
+    stepFailureKey: string,
+  ): ContactsBackgroundPrefetchResult | null => {
+    if (outcome === 'disk_full') {
+      return makeResult('disk_full');
+    }
+    if (outcome === 'discarded') {
+      return makeResult();
+    }
+    if (outcome === 'error') {
+      recordFailedStep(stepFailureKey);
+    }
+    return null;
+  };
+
   try {
     if (run.shouldStop()) {
       return makeResult();
@@ -364,7 +407,7 @@ export async function prefetchContactsBackgroundInStore(
         return makeResult();
       }
       if (booksRes.cacheWriteOutcome === 'failed') {
-        failedSteps.push('address_books');
+        recordFailedStep('address_books');
         return makeResult();
       }
       if (run.shouldStop()) {
@@ -374,15 +417,16 @@ export async function prefetchContactsBackgroundInStore(
       books = booksRes.data;
       booksCount = books.length;
       if (booksRes.cacheCommitted) {
-        if (
-          !(await run.emitStep({
+        const stepAbort = handleStepOutcome(
+          await run.emitStep({
             kind: 'address_books',
             books,
             latestSeq: booksRes.latestSeq,
-          })) ||
-          run.shouldStop()
-        ) {
-          return makeResult();
+          }),
+          'address_books',
+        );
+        if (stepAbort || run.shouldStop()) {
+          return stepAbort ?? makeResult();
         }
       }
     } catch (error) {
@@ -390,12 +434,12 @@ export async function prefetchContactsBackgroundInStore(
       if (fatal) {
         return fatal;
       }
-      failedSteps.push('address_books');
+      recordFailedStep('address_books');
       return makeResult();
     }
 
     // Authoritative empty Address Books response from the server (never fence-filtered):
-    // clear cached groups and optionally sweep stale un-observed Contacts.
+    // clear cached groups, emit the empty `groups` step, and optionally sweep stale Contacts.
     if (books.length === 0) {
       try {
         const emptyGroupsRes = await fetchGroupsInStore(deps, [], {
@@ -405,11 +449,28 @@ export async function prefetchContactsBackgroundInStore(
           priority: 'background',
           now: runStartedAtIso,
         });
-        if (run.shouldStop()) {
+        if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
         if (emptyGroupsRes.cacheWriteOutcome === 'failed') {
-          failedSteps.push('groups');
+          recordFailedStep('groups');
+          return makeResult();
+        }
+        if (emptyGroupsRes.cacheCommitted) {
+          const stepAbort = handleStepOutcome(
+            await run.emitStep({
+              kind: 'groups',
+              bookIdsKey: '',
+              groupsByBook: {},
+              failedBookIds: [],
+              latestSeq: emptyGroupsRes.latestSeq,
+            }),
+            'groups',
+          );
+          if (stepAbort || run.shouldStop()) {
+            return stepAbort ?? makeResult();
+          }
+        } else if (run.shouldStop()) {
           return makeResult();
         }
       } catch (error) {
@@ -417,7 +478,7 @@ export async function prefetchContactsBackgroundInStore(
         if (fatal) {
           return fatal;
         }
-        failedSteps.push('groups');
+        recordFailedStep('groups');
         return makeResult();
       }
 
@@ -432,11 +493,20 @@ export async function prefetchContactsBackgroundInStore(
         if (reconcileRes.stoppedReason === 'disk_full' || run.diskFullGuard.isDiskFull()) {
           return makeResult('disk_full');
         }
+        if (run.shouldStop()) {
+          return makeResult();
+        }
+        if (!reconcileRes.ok && !reconcileRes.skipped) {
+          recordFailedStep('reconcile');
+        }
       }
       return makeResult();
     }
 
     // 2. Contact Groups (`GET /api/v1/address-books/{id}/groups`) — preserves cached groups on failure/abort.
+    // Capture a pre-groups fetch token so empty-group hydration (`member_count === 0`)
+    // never undoes an interactive `projectGroupMembership` edit that lands after this point.
+    const groupsFetchToken = deps.core.fences.captureFetchToken();
     let groupsByBook: Record<string, GroupSummary[]> = {};
     const failedGroupBookIds = new Set<string>();
     const bookIdsKey = books.map((book) => book.id).join(',');
@@ -456,25 +526,26 @@ export async function prefetchContactsBackgroundInStore(
         failedGroupBookIds.add(failedBookId);
       }
       if (groupsRes.data.failedBookIds.length > 0 && !run.isAborted()) {
-        failedSteps.push('groups');
+        recordFailedStep('groups');
       } else if (groupsRes.cacheWriteOutcome === 'failed' && !run.isAborted()) {
-        failedSteps.push('groups');
+        recordFailedStep('groups');
       }
       for (const list of Object.values(groupsByBook)) {
         groupsCount += list.length;
       }
       if (groupsRes.cacheCommitted) {
-        if (
-          !(await run.emitStep({
+        const stepAbort = handleStepOutcome(
+          await run.emitStep({
             kind: 'groups',
             bookIdsKey,
             groupsByBook,
             failedBookIds: groupsRes.data.failedBookIds,
             latestSeq: groupsRes.latestSeq,
-          })) ||
-          run.shouldStop()
-        ) {
-          return makeResult();
+          }),
+          'groups',
+        );
+        if (stepAbort || run.shouldStop()) {
+          return stepAbort ?? makeResult();
         }
       } else if (run.shouldStop()) {
         return makeResult();
@@ -485,7 +556,7 @@ export async function prefetchContactsBackgroundInStore(
         return fatal;
       }
       if (!run.isAborted()) {
-        failedSteps.push('groups');
+        recordFailedStep('groups');
       }
     }
 
@@ -534,8 +605,8 @@ export async function prefetchContactsBackgroundInStore(
           return makeResult();
         }
         if (indexRes.cacheCommitted) {
-          if (
-            !(await run.emitStep({
+          const stepAbort = handleStepOutcome(
+            await run.emitStep({
               kind: 'index',
               scope,
               scopeKey,
@@ -543,11 +614,12 @@ export async function prefetchContactsBackgroundInStore(
               groupId: null,
               index: indexRes.data,
               latestSeq: indexRes.latestSeq,
-            })) ||
-            run.shouldStop()
-          ) {
+            }),
+            `index:${scopeKey}`,
+          );
+          if (stepAbort || run.shouldStop()) {
             contactsCached = observedIds.size;
-            return makeResult();
+            return stepAbort ?? makeResult();
           }
         } else if (run.shouldStop()) {
           contactsCached = observedIds.size;
@@ -568,11 +640,32 @@ export async function prefetchContactsBackgroundInStore(
       }
 
       // 3b. Paginated directory listing (`sort: 'first'`, capped at `maxPagesPerScope`).
-      const committedPages: ContactPageResult[] = [];
-      const committedPageParams: (string | null)[] = [];
-      let lastPageSeq: string | null = null;
+      const emittedPages: ContactPageResult[] = [];
+      const emittedPageParams: (string | null)[] = [];
+      let minListSeq: bigint | undefined;
       let cursor: string | null = null;
       let scopeCompleted = false;
+      let listEmitted = false;
+
+      const emitCommittedListPages = async (): Promise<ContactsBackgroundPrefetchResult | null> => {
+        if (listEmitted || emittedPages.length === 0 || run.shouldDiscardPostCommitStep()) {
+          return null;
+        }
+        listEmitted = true;
+        return handleStepOutcome(
+          await run.emitStep({
+            kind: 'list',
+            scope,
+            scopeKey,
+            sort: 'first',
+            groupId: null,
+            pages: emittedPages,
+            pageParams: emittedPageParams,
+            latestSeq: formatLatestSeq(minListSeq),
+          }),
+          `contacts:${scopeKey}`,
+        );
+      };
 
       for (let pageIndex = 0; pageIndex < maxPagesPerScope; pageIndex += 1) {
         if (run.shouldStop()) {
@@ -596,12 +689,13 @@ export async function prefetchContactsBackgroundInStore(
             return makeResult();
           }
           if (pageRes.cacheWriteOutcome === 'failed') {
-            failedSteps.push(`contacts:${scopeKey}`);
+            recordFailedStep(`contacts:${scopeKey}`);
             break;
           }
           if (run.isAborted() && !pageRes.cacheCommitted) {
             contactsCached = observedIds.size;
-            return makeResult();
+            const listAbort = await emitCommittedListPages();
+            return listAbort ?? makeResult();
           }
           // Always derive `observedIds` and `summariesById` strictly from the raw
           // server response — never from fence-filtered SQLite writes.
@@ -612,12 +706,22 @@ export async function prefetchContactsBackgroundInStore(
               summariesById.set(cleanId, item);
             }
           }
+          // Keep `pages` and `pageParams` contiguous: when a page's rows were all
+          // dropped by tombstone fences (`cacheWriteOutcome === 'skipped'`), push an
+          // empty page preserving `next_cursor` & `has_more` so cursor chains never gap
+          // and fenced items never leak into `QueryClient`.
           if (pageRes.cacheCommitted) {
-            committedPages.push(pageRes.data);
-            committedPageParams.push(cursor);
-            if (pageRes.latestSeq !== null) {
-              lastPageSeq = pageRes.latestSeq;
-            }
+            emittedPages.push(pageRes.data);
+            emittedPageParams.push(cursor);
+            minListSeq = mergePageLatestSeq(minListSeq, parseLatestSeq(pageRes.latestSeq));
+          } else if (pageRes.cacheWriteOutcome === 'skipped') {
+            emittedPages.push({
+              items: [],
+              next_cursor: pageRes.data.next_cursor,
+              has_more: pageRes.data.has_more,
+            });
+            emittedPageParams.push(cursor);
+            minListSeq = mergePageLatestSeq(minListSeq, parseLatestSeq(pageRes.latestSeq));
           }
           if (!pageRes.data.has_more) {
             scopeCompleted = true;
@@ -629,12 +733,18 @@ export async function prefetchContactsBackgroundInStore(
           cursor = pageRes.data.next_cursor;
         } catch (error) {
           contactsCached = observedIds.size;
-          const fatal = resultForFatal(run.classifyFatalError(error));
+          const fatal = run.classifyFatalError(error);
           if (fatal) {
-            return fatal;
+            if (fatal !== 'disk_full' && !run.shouldDiscardPostCommitStep()) {
+              const listAbort = await emitCommittedListPages();
+              if (listAbort) {
+                return listAbort;
+              }
+            }
+            return resultForFatal(fatal)!;
           }
           if (!run.isAborted()) {
-            failedSteps.push(`contacts:${scopeKey}`);
+            recordFailedStep(`contacts:${scopeKey}`);
           }
           break;
         }
@@ -644,32 +754,10 @@ export async function prefetchContactsBackgroundInStore(
         allScopesCompleted = false;
       }
 
-      if (committedPages.length > 0 && !run.shouldStop()) {
-        try {
-          if (
-            !(await run.emitStep({
-              kind: 'list',
-              scope,
-              scopeKey,
-              sort: 'first',
-              groupId: null,
-              pages: committedPages,
-              pageParams: committedPageParams,
-              latestSeq: lastPageSeq,
-            })) ||
-            run.shouldStop()
-          ) {
-            contactsCached = observedIds.size;
-            return makeResult();
-          }
-        } catch (error) {
-          contactsCached = observedIds.size;
-          const fatal = resultForFatal(run.classifyFatalError(error));
-          if (fatal) {
-            return fatal;
-          }
-          failedSteps.push(`contacts:${scopeKey}`);
-        }
+      const listAbort = await emitCommittedListPages();
+      if (listAbort || run.shouldStop()) {
+        contactsCached = observedIds.size;
+        return listAbort ?? makeResult();
       }
     }
 
@@ -697,7 +785,7 @@ export async function prefetchContactsBackgroundInStore(
         return makeResult();
       }
       if (!reconcileRes.ok && !reconcileRes.skipped) {
-        failedSteps.push('reconcile');
+        recordFailedStep('reconcile');
       }
     }
 
@@ -713,11 +801,13 @@ export async function prefetchContactsBackgroundInStore(
           if (run.shouldStop()) {
             return makeResult();
           }
-          const groupFetchToken = deps.core.fences.captureFetchToken();
           if (group.member_count === 0) {
+            if (deps.syncState?.hasNewerGroupMembershipMutation(group.id, groupsFetchToken)) {
+              continue;
+            }
             const setRes = await setGroupMembersInStore(deps, group.id, [], {
               addressBookId: bookId,
-              fetchToken: groupFetchToken,
+              fetchToken: groupsFetchToken,
               expectedGeneration: run.runGeneration,
               priority: 'background',
               signal: run.signal,
@@ -729,9 +819,13 @@ export async function prefetchContactsBackgroundInStore(
             if (run.shouldStop()) {
               return makeResult();
             }
+            if (!setRes.ok && !setRes.skipped) {
+              recordFailedStep(`group_members:${group.id}`);
+            }
             continue;
           }
 
+          const groupFetchToken = deps.core.fences.captureFetchToken();
           try {
             const memberIds: string[] = [];
             let cursor: string | null = null;
@@ -768,7 +862,11 @@ export async function prefetchContactsBackgroundInStore(
               }
               cursor = data.next_cursor;
             }
-            if (groupComplete && !run.shouldStop()) {
+            if (
+              groupComplete &&
+              !run.shouldStop() &&
+              !deps.syncState?.hasNewerGroupMembershipMutation(group.id, groupFetchToken)
+            ) {
               const setRes = await setGroupMembersInStore(deps, group.id, memberIds, {
                 addressBookId: bookId,
                 fetchToken: groupFetchToken,
@@ -782,6 +880,9 @@ export async function prefetchContactsBackgroundInStore(
               }
               if (run.shouldStop()) {
                 return makeResult();
+              }
+              if (!setRes.ok && !setRes.skipped) {
+                recordFailedStep(`group_members:${group.id}`);
               }
             }
           } catch (error) {
@@ -819,29 +920,32 @@ export async function prefetchContactsBackgroundInStore(
               }
               processedDetailIds.add(contactId);
 
-              const expectedEtag = nullableText(summary.etag);
-              if (expectedEtag !== null && options.isDetailFreshInMemory?.(contactId, expectedEtag)) {
-                detailsSkippedFresh += 1;
-                continue;
-              }
-
-              const cached = await readContactFromStore(deps, contactId);
-              if (run.shouldStop() || fatalStatus !== null) {
-                return;
-              }
-              const rowEtag = nullableText(cached?.etag);
-              const detailEtag = nullableText(cached?.detail?.etag);
-              if (
-                cached?.detail &&
-                expectedEtag !== null &&
-                rowEtag === expectedEtag &&
-                detailEtag === expectedEtag
-              ) {
-                detailsSkippedFresh += 1;
-                continue;
-              }
-
               try {
+                const expectedEtag = nullableText(summary.etag);
+                if (
+                  expectedEtag !== null &&
+                  options.isDetailFreshInMemory?.(contactId, expectedEtag)
+                ) {
+                  detailsSkippedFresh += 1;
+                  continue;
+                }
+
+                const cached = await readContactFromStore(deps, contactId);
+                if (run.shouldStop() || fatalStatus !== null) {
+                  return;
+                }
+                const rowEtag = nullableText(cached?.etag);
+                const detailEtag = nullableText(cached?.detail?.etag);
+                if (
+                  cached?.detail &&
+                  expectedEtag !== null &&
+                  rowEtag === expectedEtag &&
+                  detailEtag === expectedEtag
+                ) {
+                  detailsSkippedFresh += 1;
+                  continue;
+                }
+
                 const detailRes = await fetchContactDetailInStore(deps, {
                   contactId,
                   client: run.clientMode,
@@ -855,13 +959,23 @@ export async function prefetchContactsBackgroundInStore(
                 }
                 if (detailRes.cacheCommitted) {
                   detailsHydrated += 1;
-                  const emitted = await run.emitStep({
+                  const stepOutcome = await run.emitStep({
                     kind: 'detail',
                     contactId,
                     detail: detailRes.data,
                     latestSeq: detailRes.latestSeq,
                   });
-                  if (!emitted || run.shouldStop()) {
+                  if (stepOutcome === 'disk_full') {
+                    fatalStatus = 'disk_full';
+                    return;
+                  }
+                  if (stepOutcome === 'discarded') {
+                    return;
+                  }
+                  if (stepOutcome === 'error') {
+                    recordFailedStep(`detail:${contactId}`);
+                  }
+                  if (run.shouldStop()) {
                     return;
                   }
                 }
@@ -924,16 +1038,17 @@ export async function prefetchContactsBackgroundInStore(
         }
         if (detailRes.cacheCommitted) {
           detailsHydrated += 1;
-          if (
-            !(await run.emitStep({
+          const stepAbort = handleStepOutcome(
+            await run.emitStep({
               kind: 'detail',
               contactId,
               detail: detailRes.data,
               latestSeq: detailRes.latestSeq,
-            })) ||
-            run.shouldStop()
-          ) {
-            return makeResult();
+            }),
+            `detail:${contactId}`,
+          );
+          if (stepAbort || run.shouldStop()) {
+            return stepAbort ?? makeResult();
           }
         }
       } catch (error) {

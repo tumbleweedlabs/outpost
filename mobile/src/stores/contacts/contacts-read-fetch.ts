@@ -153,6 +153,8 @@ export interface ContactsSyncStateTracker {
   readonly hasNewerSyncUpsert: (contactId: string, fetchToken: FenceToken) => boolean;
   readonly recordMoved: (contactId: string, movedAtIso: string) => void;
   readonly getMovedAt: (contactId: string) => string | null;
+  readonly recordGroupMembershipMutation: (groupId: string, epoch: FenceToken) => void;
+  readonly hasNewerGroupMembershipMutation: (groupId: string, fetchToken: FenceToken) => boolean;
 }
 
 /**
@@ -163,11 +165,16 @@ export interface ContactsSyncStateTracker {
  * 2. Latest move ISO timestamps (`projectContactMove` and sync `contact` moves)
  *    so full-budget `reconcileObservedContacts` sweeps never delete a live
  *    Contact that moved between Address Books mid-run.
+ * 3. Monotonic `FenceToken` epochs of local interactive group-membership
+ *    projections (`projectGroupMembership`) so concurrent background group
+ *    hydration cannot undo a user's in-flight add/remove change.
  */
 export function createContactsSyncStateTracker(): ContactsSyncStateTracker {
   const syncUpsertEpochs = new Map<string, FenceToken>();
   let syncUpsertEvictedFloorEpoch = 0;
   const movedAtByContactId = new Map<string, string>();
+  const groupMutationEpochs = new Map<string, FenceToken>();
+  let groupMutationEvictedFloorEpoch = 0;
 
   const recordSyncUpsert = (contactId: string, epoch: FenceToken): void => {
     const cleanId = contactId.trim();
@@ -233,11 +240,50 @@ export function createContactsSyncStateTracker(): ContactsSyncStateTracker {
     return movedAtByContactId.get(cleanId) ?? null;
   };
 
+  const recordGroupMembershipMutation = (groupId: string, epoch: FenceToken): void => {
+    const cleanId = groupId.trim();
+    if (!cleanId || !Number.isFinite(epoch) || epoch <= 0) {
+      return;
+    }
+    const existing = groupMutationEpochs.get(cleanId);
+    const effective = existing !== undefined && existing > epoch ? existing : epoch;
+    groupMutationEpochs.delete(cleanId);
+    groupMutationEpochs.set(cleanId, effective);
+    while (groupMutationEpochs.size > MAX_SYNC_STATE_ENTRIES) {
+      const oldest = groupMutationEpochs.entries().next();
+      if (oldest.done) {
+        break;
+      }
+      const [oldestKey, oldestEpoch] = oldest.value;
+      groupMutationEpochs.delete(oldestKey);
+      if (oldestEpoch > groupMutationEvictedFloorEpoch) {
+        groupMutationEvictedFloorEpoch = oldestEpoch;
+      }
+    }
+  };
+
+  const hasNewerGroupMembershipMutation = (groupId: string, fetchToken: FenceToken): boolean => {
+    const cleanId = groupId.trim();
+    if (!cleanId) {
+      return false;
+    }
+    const recorded = groupMutationEpochs.get(cleanId);
+    if (recorded !== undefined && fetchToken <= recorded) {
+      return true;
+    }
+    if (groupMutationEvictedFloorEpoch > 0 && fetchToken <= groupMutationEvictedFloorEpoch) {
+      return true;
+    }
+    return false;
+  };
+
   return {
     recordSyncUpsert,
     hasNewerSyncUpsert,
     recordMoved,
     getMovedAt,
+    recordGroupMembershipMutation,
+    hasNewerGroupMembershipMutation,
   };
 }
 
@@ -573,7 +619,7 @@ function extractLatestSeq(response: Response | undefined): bigint | undefined {
   return parseLatestSeq(response?.headers?.get(LATEST_SEQ_HEADER));
 }
 
-function mergePageLatestSeq(
+export function mergePageLatestSeq(
   currentMin: bigint | undefined,
   nextSeq: bigint | undefined,
 ): bigint | undefined {
@@ -586,7 +632,7 @@ function mergePageLatestSeq(
   return nextSeq < currentMin ? nextSeq : currentMin;
 }
 
-function formatLatestSeq(seq: bigint | undefined): string | null {
+export function formatLatestSeq(seq: bigint | undefined): string | null {
   return seq !== undefined ? seq.toString() : null;
 }
 

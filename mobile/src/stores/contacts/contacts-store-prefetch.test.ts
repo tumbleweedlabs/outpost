@@ -670,19 +670,56 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
       throw new Error(`Unexpected request: ${url.pathname}`);
     });
 
-    // With sweepUnobserved: false -> clears groups, preserves cnt_old.
+    // With sweepUnobserved: false -> clears groups, emits address_books + empty groups steps, preserves cnt_old.
+    const emptySteps: ContactsPrefetchStepEvent[] = [];
     const noSweepRes = await h.store.prefetchBackground({
       budget: 'full',
       sweepUnobserved: false,
       now: '2026-12-20T12:00:00.000Z',
+      onStep: (step) => {
+        emptySteps.push(step);
+      },
     });
     expect(noSweepRes.status).toBe('completed');
     expect(noSweepRes.booksCount).toBe(0);
+    expect(emptySteps.map((s) => s.kind)).toEqual(['address_books', 'groups']);
+    expect(emptySteps[1]).toMatchObject({
+      kind: 'groups',
+      bookIdsKey: '',
+      groupsByBook: {},
+      failedBookIds: [],
+    });
     expect(await h.store.readAddressBooks()).toEqual([]);
     expect(await h.store.readGroups()).toEqual({});
     expect(await h.store.readContact('cnt_old')).not.toBeNull();
 
+    // Non-disk SQLite error during empty-books sweep records 'reconcile' in failedSteps (L1).
+    let txCalls = 0;
+    h.setHandler((url) => {
+      if (url.pathname === '/api/v1/address-books') {
+        // Fail the 3rd transaction (1: write books, 2: write empty groups, 3: reconcileObservedContacts).
+        txCalls = h.env.sqlite.getTransactionCount();
+        h.env.sqlite.failOnTransactionNumber(txCalls + 3, new Error('SQLITE_BUSY: database is locked'));
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    });
+    const failedSweepRes = await h.store.prefetchBackground({
+      budget: 'full',
+      now: '2026-12-20T12:00:00.000Z',
+    });
+    expect(failedSweepRes.status).toBe('failed');
+    expect(failedSweepRes.stoppedOnDiskFull).toBe(false);
+    expect(failedSweepRes.failedSteps).toContain('reconcile');
+    h.env.sqlite.clearFaults();
+
     // Default sweep enabled -> sweeps cnt_old while preserving cnt_concurrent.
+    h.setHandler((url) => {
+      if (url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    });
     const sweepRes = await h.store.prefetchBackground({
       budget: 'full',
       now: '2026-12-20T12:00:00.000Z',
@@ -1371,5 +1408,350 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
     const [teardownRes] = await Promise.all([teardownRun, teardownDone]);
     expect(teardownRes.status).toBe('aborted');
     expect(teardownRes.aborted).toBe(true);
+  });
+
+  it('completes a multi-page run with minimum latestSeq across pages, contiguous pageParams, and post-sweep preservation (M1, L7)', async () => {
+    const h = await setup({ capabilities: ['mobile_oauth'] });
+    const book1 = makeBook({ id: 'ab_1', name: 'Personal' });
+    const c1 = makeContactSummary({
+      id: 'cnt_p1',
+      address_book_id: 'ab_1',
+      display_name: 'Alice Page1',
+      first_name: 'Alice',
+      last_name: 'Page1',
+    });
+    const c2 = makeContactSummary({
+      id: 'cnt_p2',
+      address_book_id: 'ab_1',
+      display_name: 'Zoe Page2',
+      first_name: 'Zoe',
+      last_name: 'Page2',
+    });
+
+    await h.store.upsertFromDetail(
+      makeContactDetail({ id: 'cnt_stale', address_book_id: 'ab_1', display_name: 'Stale Gone' }),
+      '"e-stale"',
+      { now: '2026-12-20T11:00:00.000Z' },
+    );
+
+    h.setHandler((url) => {
+      if (url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: [book1], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/groups') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts/index') {
+        return jsonResponse({ total_count: 2, sections: [] });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts') {
+        const cursor = url.searchParams.get('cursor');
+        if (!cursor) {
+          return jsonResponse(
+            { items: [c1], has_more: true, next_cursor: 'cursor-2' },
+            { headers: { 'X-Outpost-Latest-Seq': '10' } },
+          );
+        }
+        if (cursor === 'cursor-2') {
+          return jsonResponse(
+            { items: [c2], has_more: false, next_cursor: null },
+            { headers: { 'X-Outpost-Latest-Seq': '12' } },
+          );
+        }
+      }
+      throw new Error(`Unexpected request: ${url.pathname}${url.search}`);
+    });
+
+    const listSteps: Extract<ContactsPrefetchStepEvent, { readonly kind: 'list' }>[] = [];
+    const res = await h.store.prefetchBackground({
+      budget: 'full',
+      now: '2026-12-20T12:00:00.000Z',
+      onStep: (step) => {
+        if (step.kind === 'list') {
+          listSteps.push(step);
+        }
+      },
+    });
+
+    expect(res.status).toBe('completed');
+    expect(res.contactsCached).toBe(2);
+    expect(listSteps).toHaveLength(1);
+    expect(listSteps[0]!.pages).toHaveLength(2);
+    expect(listSteps[0]!.pages[0]!.items.map((x) => x.id)).toEqual(['cnt_p1']);
+    expect(listSteps[0]!.pages[1]!.items.map((x) => x.id)).toEqual(['cnt_p2']);
+    expect(listSteps[0]!.pageParams).toEqual([null, 'cursor-2']);
+    expect(listSteps[0]!.latestSeq).toBe('10');
+    expect(await h.store.readContact('cnt_p1')).not.toBeNull();
+    expect(await h.store.readContact('cnt_p2')).not.toBeNull();
+    expect(await h.store.readContact('cnt_stale')).toBeNull();
+  });
+
+  it('prevents background group hydration from undoing concurrent user projectGroupMembership edits (empty and non-empty groups) and records non-disk group-member write errors (M2, L2)', async () => {
+    const h = await setup({ capabilities: ['mobile_oauth'] });
+    const book1 = makeBook({ id: 'ab_1', name: 'Personal' });
+    const grpEmpty = makeGroup({
+      id: 'grp_empty',
+      address_book_id: 'ab_1',
+      name: 'Empty Now Edited',
+      member_count: 0,
+    });
+    const grpTeam = makeGroup({
+      id: 'grp_team',
+      address_book_id: 'ab_1',
+      name: 'Team',
+      member_count: 1,
+    });
+    const grpFail = makeGroup({
+      id: 'grp_fail',
+      address_book_id: 'ab_1',
+      name: 'Failing Write',
+      member_count: 0,
+    });
+
+    const ada = makeContactSummary({
+      id: 'cnt_ada',
+      address_book_id: 'ab_1',
+      display_name: 'Ada Lovelace',
+    });
+    const grace = makeContactSummary({
+      id: 'cnt_grace',
+      address_book_id: 'ab_1',
+      display_name: 'Grace Hopper',
+    });
+
+    await h.store.upsertFromDetail(
+      makeContactDetail({ id: 'cnt_ada', address_book_id: 'ab_1', display_name: 'Ada Lovelace' }),
+      '"e-ada"',
+      { now: '2026-12-20T11:00:00.000Z' },
+    );
+    await h.store.upsertFromDetail(
+      makeContactDetail({ id: 'cnt_grace', address_book_id: 'ab_1', display_name: 'Grace Hopper' }),
+      '"e-grace"',
+      { now: '2026-12-20T11:00:00.000Z' },
+    );
+
+    const groupsReturned = createDeferred<void>();
+    const listGate = createDeferred<void>();
+    const teamPageEntered = createDeferred<void>();
+    const teamPageGate = createDeferred<void>();
+
+    h.setHandler(async (url) => {
+      if (url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: [book1], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/groups') {
+        return jsonResponse({ items: [grpEmpty, grpTeam, grpFail], has_more: false });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts/index') {
+        return jsonResponse({ total_count: 2, sections: [] });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts') {
+        const groupId = url.searchParams.get('group_id');
+        if (groupId === 'grp_team') {
+          teamPageEntered.resolve();
+          await teamPageGate.promise;
+          // Server returns stale snapshot [ada] from before user added grace to grp_team.
+          return jsonResponse({ items: [ada], has_more: false, next_cursor: null });
+        }
+        groupsReturned.resolve();
+        await listGate.promise;
+        return jsonResponse({ items: [ada, grace], has_more: false, next_cursor: null });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}${url.search}`);
+    });
+
+    const runPromise = h.store.prefetchBackground({
+      budget: 'full',
+      now: '2026-12-20T12:00:00.000Z',
+    });
+
+    // Wait until fetchGroups returned member_count: 0 for grp_empty, then user interactively adds ada to grp_empty.
+    await groupsReturned.promise;
+    await h.store.projectGroupMembership('grp_empty', ['cnt_ada'], 'add', {
+      addressBookId: 'ab_1',
+    });
+    listGate.resolve();
+
+    // Wait until grp_team hydration HTTP fetch is in flight, then user interactively adds grace to grp_team.
+    await teamPageEntered.promise;
+    await h.store.projectGroupMembership('grp_team', ['cnt_grace'], 'add', {
+      addressBookId: 'ab_1',
+    });
+    // Also inject a non-disk SQLite error on the next transaction (which will be grp_fail's setGroupMembers).
+    h.env.sqlite.failNextTransaction(new Error('SQLITE_BUSY: database is locked'));
+    teamPageGate.resolve();
+
+    const res = await runPromise;
+    expect(res.status).toBe('failed');
+    expect(res.stoppedOnDiskFull).toBe(false);
+    expect(res.failedSteps).toContain('group_members:grp_fail');
+    // Neither concurrent user edit was undone by background group hydration!
+    expect((await h.store.readContact('cnt_ada'))?.groupIds).toEqual(['grp_empty']);
+    expect((await h.store.readContact('cnt_grace'))?.groupIds).toEqual(['grp_team']);
+    expect(
+      (await h.search.searchContacts('Ada', { groupId: 'grp_empty' })).map((x) => x.contactId),
+    ).toEqual(['cnt_ada']);
+    expect(
+      (await h.search.searchContacts('Grace', { groupId: 'grp_team' })).map((x) => x.contactId),
+    ).toEqual(['cnt_grace']);
+  });
+
+  it('emits already-committed pages when a scope stops early (abort / 401), keeps fenced interior pages contiguous without cursor gaps, and isolates non-disk onStep / isDetailFreshInMemory throws (L3, L4, L6)', async () => {
+    const h = await setup({ capabilities: ['mobile_oauth'] });
+    const book1 = makeBook({ id: 'ab_1', name: 'Personal' });
+    const c1 = makeContactSummary({ id: 'cnt_1', address_book_id: 'ab_1', display_name: 'One' });
+    const c2 = makeContactSummary({
+      id: 'cnt_2_fenced',
+      address_book_id: 'ab_1',
+      display_name: 'Two Fenced',
+    });
+    const c3 = makeContactSummary({ id: 'cnt_3', address_book_id: 'ab_1', display_name: 'Three' });
+
+    // 1. L3: Page 1 commits, page 2 aborts -> list step still emits page 1.
+    const abortCtrl = new AbortController();
+    h.setHandler((url) => {
+      if (url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: [book1], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/groups') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts/index') {
+        return jsonResponse({ total_count: 2, sections: [] });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts') {
+        if (!url.searchParams.get('cursor')) {
+          return jsonResponse(
+            { items: [c1], has_more: true, next_cursor: 'cur_2' },
+            { headers: { 'X-Outpost-Latest-Seq': '20' } },
+          );
+        }
+        abortCtrl.abort();
+        throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    });
+    const earlyAbortLists: Extract<ContactsPrefetchStepEvent, { readonly kind: 'list' }>[] = [];
+    const earlyAbortRes = await h.store.prefetchBackground({
+      budget: 'short',
+      signal: abortCtrl.signal,
+      onStep: (step) => {
+        if (step.kind === 'list') {
+          earlyAbortLists.push(step);
+        }
+      },
+    });
+    expect(earlyAbortRes.status).toBe('aborted');
+    expect(earlyAbortLists).toHaveLength(1);
+    expect(earlyAbortLists[0]!.pages.map((p) => p.items.map((x) => x.id))).toEqual([['cnt_1']]);
+    expect(earlyAbortLists[0]!.pageParams).toEqual([null]);
+
+    // 2. L4: 3-page scope where interior page 2 has only a fenced contact -> pages/pageParams stay contiguous
+    //    with an empty items array on page 2 and zero leaked fenced items.
+    const p2Entered = createDeferred<void>();
+    const p2Gate = createDeferred<void>();
+    h.setHandler(async (url) => {
+      if (url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: [book1], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/groups') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts/index') {
+        return jsonResponse({ total_count: 3, sections: [] });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts') {
+        const cursor = url.searchParams.get('cursor');
+        if (!cursor) {
+          return jsonResponse({ items: [c1], has_more: true, next_cursor: 'c2' });
+        }
+        if (cursor === 'c2') {
+          p2Entered.resolve();
+          await p2Gate.promise;
+          return jsonResponse({ items: [c2], has_more: true, next_cursor: 'c3' });
+        }
+        if (cursor === 'c3') {
+          return jsonResponse({ items: [c3], has_more: false, next_cursor: null });
+        }
+      }
+      throw new Error(`Unexpected request: ${url.pathname}${url.search}`);
+    });
+    const contiguousLists: Extract<ContactsPrefetchStepEvent, { readonly kind: 'list' }>[] = [];
+    const contiguousPromise = h.store.prefetchBackground({
+      budget: 'full',
+      onStep: (step) => {
+        if (step.kind === 'list') {
+          contiguousLists.push(step);
+        }
+      },
+    });
+    await p2Entered.promise;
+    h.env.core.fences.fenceId('contacts', 'cnt_2_fenced');
+    p2Gate.resolve();
+    const contiguousRes = await contiguousPromise;
+    expect(contiguousRes.status).toBe('completed');
+    expect(contiguousLists).toHaveLength(1);
+    expect(contiguousLists[0]!.pageParams).toEqual([null, 'c2', 'c3']);
+    expect(contiguousLists[0]!.pages.map((p) => p.items.map((x) => x.id))).toEqual([
+      ['cnt_1'],
+      [],
+      ['cnt_3'],
+    ]);
+    expect(contiguousLists[0]!.pages[1]!.next_cursor).toBe('c3');
+
+    // 3. L6: Non-disk onStep errors record failedSteps consistently and continue; throwing isDetailFreshInMemory
+    //    never crashes sibling warm-up workers.
+    h.setHandler((url) => {
+      if (url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: [book1], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/groups') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts/index') {
+        return jsonResponse({ total_count: 2, sections: [] });
+      }
+      if (url.pathname === '/api/v1/address-books/ab_1/contacts') {
+        return jsonResponse({ items: [c1, c3], has_more: false, next_cursor: null });
+      }
+      const match = /^\/api\/v1\/contacts\/([^/]+)$/.exec(url.pathname);
+      if (match) {
+        const id = match[1]!;
+        return jsonResponse(
+          makeContactDetail({ id, address_book_id: 'ab_1', etag: `"fresh-${id}"` }),
+          { headers: { ETag: `"fresh-${id}"` } },
+        );
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    });
+
+    const seenKinds: ContactsPrefetchStepEvent['kind'][] = [];
+    const l6Res = await h.store.prefetchBackground({
+      budget: 'full',
+      sweepUnobserved: false,
+      hydrateGroupMemberships: false,
+      hydrateAllDetails: true,
+      detailConcurrency: 2,
+      isDetailFreshInMemory: (contactId) => {
+        if (contactId === 'cnt_1') {
+          throw new Error('corrupt in-memory cache');
+        }
+        return false;
+      },
+      onStep: (step) => {
+        seenKinds.push(step.kind);
+        if (step.kind === 'address_books' || step.kind === 'index') {
+          throw new Error(`non-disk bridge failure on ${step.kind}`);
+        }
+      },
+    });
+    expect(l6Res.status).toBe('failed');
+    expect(l6Res.stoppedOnDiskFull).toBe(false);
+    expect(l6Res.failedSteps).toContain('address_books');
+    expect(l6Res.failedSteps).toContain('index:ab_1');
+    // Subsequent steps still ran and sibling worker hydrated cnt_3 cleanly despite cnt_1 throwing in isDetailFreshInMemory!
+    expect(seenKinds).toEqual(['address_books', 'groups', 'index', 'list', 'detail']);
+    expect(l6Res.detailsHydrated).toBe(1);
+    expect((await h.store.readContact('cnt_3'))?.detail?.etag).toBe('"fresh-cnt_3"');
   });
 });
