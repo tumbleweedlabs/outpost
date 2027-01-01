@@ -215,11 +215,43 @@ const createFrameworkFreeImportPatterns = (scope) => [
 ];
 
 // Matches dynamic `import(...)` and `require(...)` strings targeting forbidden modules
-// from inside framework-free `mobile/src/stores/**` and `mobile/src/contacts/**`.
+// from inside framework-free `mobile/src/stores/**`, `mobile/src/contacts/**`, and
+// pure `mobile/src/notes/**` domain modules.
 const STORES_FORBIDDEN_DYNAMIC_REGEX = [
   '^(react|react-dom|react-native|@testing-library\\/react-native|@tanstack\\/react-query)(\\/|$)',
   '(^|\\/)(screens|components|sync)(\\/|$)',
 ].join('|');
+
+const SCRATCHPAD_SESSION_FORBIDDEN_DYNAMIC_REGEX = '(^|\\/)scratchpad-session(\\.[jt]sx?)?$';
+
+const createNoScratchpadSessionImportPatterns = (scope) => [
+  {
+    group: [
+      './scratchpad-session',
+      './scratchpad-session.*',
+      '**/scratchpad-session',
+      '**/scratchpad-session.*',
+      '@/notes/scratchpad-session',
+      '@/notes/scratchpad-session.*',
+    ],
+    message: `${scope} must not import scratchpad-session (which depends on React, queue, and sync).`,
+  },
+];
+
+const createNoScratchpadSessionSyntax = (scope) => [
+  {
+    selector: `ImportExpression[source.value=/${SCRATCHPAD_SESSION_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${scope} must not dynamically import scratchpad-session.`,
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${SCRATCHPAD_SESSION_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${scope} must not require() scratchpad-session.`,
+  },
+  {
+    selector: `TSImportType[source.value=/${SCRATCHPAD_SESSION_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${scope} must not reference scratchpad-session via inline import() types.`,
+  },
+];
 
 const createFrameworkFreeSyntax = (scope) => [
   {
@@ -253,14 +285,73 @@ const createFrameworkFreeSyntax = (scope) => [
 ];
 
 const STORES_RESTRICTED_IMPORT_PATHS = createFrameworkFreeImportPaths('mobile/src/stores/**');
-const STORES_RESTRICTED_IMPORT_PATTERNS = createFrameworkFreeImportPatterns('mobile/src/stores/**');
-const STORES_RESTRICTED_SYNTAX = createFrameworkFreeSyntax('mobile/src/stores/**');
+const STORES_RESTRICTED_IMPORT_PATTERNS = [
+  ...createFrameworkFreeImportPatterns('mobile/src/stores/**'),
+  ...createNoScratchpadSessionImportPatterns('mobile/src/stores/**'),
+];
+const STORES_RESTRICTED_SYNTAX = [
+  ...createFrameworkFreeSyntax('mobile/src/stores/**'),
+  ...createNoScratchpadSessionSyntax('mobile/src/stores/**'),
+];
 
 const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATHS =
   createFrameworkFreeImportPaths('mobile/src/contacts/**');
 const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATTERNS =
   createFrameworkFreeImportPatterns('mobile/src/contacts/**');
 const CONTACTS_DOMAIN_RESTRICTED_SYNTAX = createFrameworkFreeSyntax('mobile/src/contacts/**');
+
+const NOTES_DOMAIN_SCOPE = 'pure mobile/src/notes/** domain modules';
+const NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX = [
+  '^expo($|-|\\/)',
+  '(^|\\/)(core|queue|storage|stores)(\\/|$)',
+].join('|');
+const NOTES_DOMAIN_RESTRICTED_IMPORT_PATHS = [
+  ...createFrameworkFreeImportPaths(NOTES_DOMAIN_SCOPE),
+  {
+    name: 'expo',
+    message: `${NOTES_DOMAIN_SCOPE} must stay Expo-free.`,
+  },
+];
+const NOTES_DOMAIN_RESTRICTED_IMPORT_PATTERNS = [
+  ...createFrameworkFreeImportPatterns(NOTES_DOMAIN_SCOPE),
+  ...createNoScratchpadSessionImportPatterns(NOTES_DOMAIN_SCOPE),
+  {
+    group: ['expo/*', 'expo-*', 'expo-*/*'],
+    message: `${NOTES_DOMAIN_SCOPE} must stay Expo-free.`,
+  },
+  {
+    group: ['**/core', '**/core/**', '@/core', '@/core/**'],
+    message: `${NOTES_DOMAIN_SCOPE} must not import from core/ (which re-exports React contexts).`,
+  },
+  {
+    group: ['**/queue', '**/queue/**', '@/queue', '@/queue/**'],
+    message: `${NOTES_DOMAIN_SCOPE} must not import from queue/ (which depends on notes/).`,
+  },
+  {
+    group: ['**/storage', '**/storage/**', '@/storage', '@/storage/**'],
+    message: `${NOTES_DOMAIN_SCOPE} must not import from storage/ (which depends on notes/).`,
+  },
+  {
+    group: ['**/stores', '**/stores/**', '@/stores', '@/stores/**'],
+    message: `${NOTES_DOMAIN_SCOPE} must not import from stores/ (which depends on notes/).`,
+  },
+];
+const NOTES_DOMAIN_RESTRICTED_SYNTAX = [
+  ...createFrameworkFreeSyntax(NOTES_DOMAIN_SCOPE),
+  ...createNoScratchpadSessionSyntax(NOTES_DOMAIN_SCOPE),
+  {
+    selector: `ImportExpression[source.value=/${NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${NOTES_DOMAIN_SCOPE} must not dynamically import expo*, core/, queue/, storage/, or stores/.`,
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${NOTES_DOMAIN_SCOPE} must not require() expo*, core/, queue/, storage/, or stores/.`,
+  },
+  {
+    selector: `TSImportType[source.value=/${NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${NOTES_DOMAIN_SCOPE} must not reference expo*, core/, queue/, storage/, or stores/ via inline import() types.`,
+  },
+];
 
 module.exports = defineConfig([
   expoConfig,
@@ -401,6 +492,29 @@ module.exports = defineConfig([
       'no-restricted-syntax': [
         'error',
         ...CONTACTS_DOMAIN_RESTRICTED_SYNTAX,
+        ...PROD_NO_TEST_HARNESS_SYNTAX,
+      ],
+    },
+  },
+  {
+    files: ['src/notes/**/*.{js,jsx,ts,tsx}'],
+    ignores: [
+      '**/scratchpad-session.{js,jsx,ts,tsx}',
+      '**/*.test.{js,jsx,ts,tsx}',
+      '**/*.spec.{js,jsx,ts,tsx}',
+      '**/*test-harness*.{js,jsx,ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...NOTES_DOMAIN_RESTRICTED_IMPORT_PATHS, ...PROD_NO_TEST_HARNESS_PATHS],
+          patterns: [...NOTES_DOMAIN_RESTRICTED_IMPORT_PATTERNS, ...PROD_NO_TEST_HARNESS_PATTERNS],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...NOTES_DOMAIN_RESTRICTED_SYNTAX,
         ...PROD_NO_TEST_HARNESS_SYNTAX,
       ],
     },

@@ -1,6 +1,14 @@
 import type { OutpostApiClient, components } from '@outpost/api-client';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
+import {
+  DEFAULT_NOTES_BATCH_SIZE,
+  DEFAULT_NOTES_FALLBACK_CONCURRENCY,
+  DEFAULT_OFFLINE_NOTES_MAX_BYTES,
+  type HydrateNotesResult,
+  type NoteHydrationMode,
+  type OfflineNotesUsage,
+} from '../notes';
 import type { CacheStore } from './cache-db';
 import {
   evictOfflineNotes,
@@ -12,34 +20,18 @@ import {
   type SearchIndexSyncChange,
 } from './search-index';
 
-/** Default bounded ceiling for offline Markdown note text storage (500 MiB, ADR-0036). */
-export const DEFAULT_OFFLINE_NOTES_MAX_BYTES = 500 * 1024 * 1024;
-/** Server maximum `item_ids` per `POST /api/v1/notes/batch` request (`MaxNoteBatchItems`). */
-export const DEFAULT_NOTES_BATCH_SIZE = 100;
-/** Default bounded concurrency when falling back to single-note `GET /api/v1/notes/{id}`. */
-export const DEFAULT_NOTES_FALLBACK_CONCURRENCY = 4;
+export {
+  DEFAULT_NOTES_BATCH_SIZE,
+  DEFAULT_NOTES_FALLBACK_CONCURRENCY,
+  DEFAULT_OFFLINE_NOTES_MAX_BYTES,
+  type HydrateNotesResult,
+  type NoteHydrationMode,
+  type OfflineNotesUsage,
+};
 
 type ListedNote = components['schemas']['ListedNote'];
 type NoteBatchItem = components['schemas']['NoteBatchItem'];
 type NoteDocument = components['schemas']['NoteDocument'];
-
-export type NoteHydrationMode = 'batch' | 'single_fallback';
-
-export interface HydrateNotesResult {
-  readonly mode: NoteHydrationMode;
-  readonly hydratedIds: readonly string[];
-  readonly missingIds: readonly string[];
-  readonly evictedIds: readonly string[];
-  readonly totalBytes: number;
-  readonly noteCount: number;
-  readonly aborted?: boolean;
-}
-
-export interface OfflineNotesUsage {
-  readonly totalBytes: number;
-  readonly noteCount: number;
-  readonly maxBytes: number;
-}
 
 export interface CreateOfflineNotesHydratorOptions {
   readonly cacheStore: CacheStore;

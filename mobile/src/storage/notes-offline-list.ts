@@ -1,32 +1,7 @@
+import { OFFLINE_NOTE_PREVIEW_CHARS, type NoteOfflineSummary } from '../notes';
 import type { CacheStore } from './cache-db';
 
-/** Characters of note text kept per row for the list preview line. */
-export const OFFLINE_NOTE_PREVIEW_CHARS = 600;
-
-/**
- * One Note in the offline text store, without its full Markdown body.
- *
- * The Notes list reads every Note at once, and the store holds up to 500 MiB of
- * text, so the list only takes a short prefix for the preview line. The full body
- * stays in SQLite until a Note is opened (`getOfflineNoteText`).
- */
-export interface NoteOfflineSummary {
-  readonly noteId: string;
-  readonly title: string;
-  readonly name: string;
-  readonly path: string;
-  readonly relPath: string;
-  readonly parentId: string | null;
-  readonly noteFolderId: string | null;
-  readonly pinned: boolean;
-  readonly tags: readonly string[];
-  /** The first `OFFLINE_NOTE_PREVIEW_CHARS` characters of the Markdown body. */
-  readonly contentPrefix: string;
-  readonly contentBytes: number;
-  readonly etag: string;
-  readonly modifiedAt: string;
-  readonly lastOpenedMs: number;
-}
+export { OFFLINE_NOTE_PREVIEW_CHARS, type NoteOfflineSummary };
 
 type RawSummaryRow = {
   readonly note_id: string;

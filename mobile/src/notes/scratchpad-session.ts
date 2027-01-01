@@ -1,4 +1,4 @@
-import type { components, OutpostApiClient } from '@outpost/api-client';
+import type { OutpostApiClient } from '@outpost/api-client';
 import { threeWayMergeLines } from '@outpost/notes-editor-core/session';
 import { frontmatterRange } from '@outpost/notes-editor-core/text';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
@@ -9,7 +9,6 @@ import {
   NOTE_PENDING_ACTIONS,
   NOTE_QUEUE_ERROR_CODES,
   SCRATCHPAD_ITEM_KEY,
-  SCRATCHPAD_OFFLINE_CACHE_KEY,
   enqueueNoteCreate,
   enqueueScratchpadSave,
   resolveNoteConflictOverwrite,
@@ -22,7 +21,11 @@ import type { PendingChangesSnapshot } from '@/queue/types';
 import type { CacheStore } from '@/storage/cache-db';
 import type { PendingChangeRecord } from '@/storage/durable-db';
 import type { DurableNotesStagingStore } from '@/storage/durable-notes-staging';
+import { parseCacheValueEnvelope } from '@/stores/core/cache-values';
 import type { MobileSyncEngine } from '@/sync';
+
+import { SCRATCHPAD_OFFLINE_CACHE_KEY } from './query-keys';
+import type { ScratchpadDocument } from './types';
 
 /**
  * Shared native `Scratchpad` session for Notes `Scratchpad` and tablet `Workbench`.
@@ -40,7 +43,7 @@ import type { MobileSyncEngine } from '@/sync';
  *   Scratchpad only when no newer edits arrived meanwhile (matching web).
  */
 
-export type ScratchpadDocument = components['schemas']['ScratchpadDocument'];
+export type { ScratchpadDocument };
 
 export type ScratchpadLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -95,17 +98,33 @@ export interface ScratchpadOfflineCache {
 /** `cache_values` key for the last Scratchpad copy read from the server. */
 export { SCRATCHPAD_OFFLINE_CACHE_KEY };
 
+function isScratchpadDocument(value: unknown): value is ScratchpadDocument {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as Partial<ScratchpadDocument>).content === 'string'
+  );
+}
+
 /**
  * Keeps the last server copy of the Scratchpad in `cache.db`, so it opens offline
  * after the app restarts. Background refresh updates it too.
+ *
+ * Accepts both legacy bare `{ content, etag, updated_at }` rows and store-core
+ * `{ data, cachedAt }` envelopes so offline cold starts stay safe across
+ * store migrations.
  */
 export function createCacheScratchpadOfflineCache(
   cacheStore: Pick<CacheStore, 'getValue' | 'setValue'>,
 ): ScratchpadOfflineCache {
   return {
     read: async () => {
-      const doc = await cacheStore.getValue<ScratchpadDocument>(SCRATCHPAD_OFFLINE_CACHE_KEY);
-      return doc && typeof doc.content === 'string' ? doc : null;
+      const raw = await cacheStore.getValue<unknown>(SCRATCHPAD_OFFLINE_CACHE_KEY);
+      const parsed = parseCacheValueEnvelope<ScratchpadDocument>(raw, {
+        validate: isScratchpadDocument,
+      });
+      return parsed ? parsed.value : null;
     },
     write: (doc) => cacheStore.setValue(SCRATCHPAD_OFFLINE_CACHE_KEY, doc),
   };
