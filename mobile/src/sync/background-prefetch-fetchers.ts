@@ -160,8 +160,7 @@ export function createCalendarBackgroundPrefetchRunner(
 }
 
 export interface CreateContactsBackgroundPrefetchRunnerDeps {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'contacts'>;
   readonly queryClient?: QueryClient;
   readonly hasUnifiedContacts?: boolean;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
@@ -169,15 +168,15 @@ export interface CreateContactsBackgroundPrefetchRunnerDeps {
 
 /**
  * Builds the `prefetchContacts` runner passed to `runBackgroundReadPrefetch`,
- * keeping screen/contacts imports isolated from `background-prefetch.ts`.
+ * delegating directly to `stores.contacts.prefetchBackground` through the thin
+ * snapshot-bridge adapter.
  */
 export function createContactsBackgroundPrefetchRunner(
   deps: CreateContactsBackgroundPrefetchRunnerDeps,
 ): (ctx: PrefetchPillarContext) => Promise<ContactsBackgroundPrefetchResult> {
-  return (ctx) =>
-    runContactsBackgroundPrefetch({
-      apiClient: deps.apiClient,
-      cacheStore: deps.cacheStore,
+  return async (ctx) => {
+    const res = await runContactsBackgroundPrefetch({
+      stores: deps.stores,
       queryClient: deps.queryClient,
       hasUnifiedContacts: deps.hasUnifiedContacts,
       budget: ctx.budget,
@@ -186,6 +185,19 @@ export function createContactsBackgroundPrefetchRunner(
       diskFullGuard: ctx.diskFullGuard,
       onPersistQueryKey: deps.onPersistQueryKey,
     });
+    if (
+      res.failedSteps.length === 0 &&
+      (res.status === 'unauthorized' ||
+        res.status === 'app_too_old' ||
+        res.status === 'stale_generation')
+    ) {
+      return {
+        ...res,
+        failedSteps: [`contacts:${res.status}`],
+      };
+    }
+    return res;
+  };
 }
 
 export interface CreateTasksBackgroundPrefetchRunnerDeps {

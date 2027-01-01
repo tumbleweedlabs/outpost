@@ -8,8 +8,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth';
-import { openCacheDatabase } from '@/storage';
+import { DEFAULT_APP_PREFERENCES } from '@/core/runtime/app-stores';
+import { createDiskFullGuard, openCacheDatabase } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { runContactsBackgroundPrefetch } from '@/sync/contacts-background-prefetch';
 import { ThemeProvider } from '@/theme';
 
@@ -126,10 +128,30 @@ describe('Unvisited Contacts tab offline instant-open (#1326)', () => {
       }),
     } as unknown as OutpostApiClient;
 
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient: bgApiClient,
+      backgroundApiClient: bgApiClient,
+      getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.test',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+
     // 1. Background refresh warms cache.db headlessly (Contacts tab never visited).
     const prefetchRes = await runContactsBackgroundPrefetch({
-      apiClient: bgApiClient,
-      cacheStore,
+      stores,
       hasUnifiedContacts: true,
       budget: 'full',
     });
@@ -187,6 +209,9 @@ describe('Unvisited Contacts tab offline instant-open (#1326)', () => {
     } finally {
       await view.unmount();
       offlineQueryClient.clear();
+      for (const fn of teardownCallbacks) {
+        await fn();
+      }
       await cacheStore.close();
     }
   });
