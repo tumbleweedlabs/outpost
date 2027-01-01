@@ -1854,7 +1854,7 @@ function findCalendarOccurrenceInQueryCache(
   return null;
 }
 
-function lookupExactCalendarEventInQueryCache(
+function lookupExactCalendarDetailInQueryCache(
   queryClient: QueryClient | null | undefined,
   target: WorkspaceLinkTarget,
 ): OverlayCalendarEventDocument | null {
@@ -1866,10 +1866,21 @@ function lookupExactCalendarEventInQueryCache(
   const exact = queryClient.getQueryData<OverlayCalendarEventDocument>(
     CALENDAR_QUERY_KEYS.eventDetail(target.id, requestedRecId),
   );
-  if (isCalendarEventDocumentLike(exact)) {
+  if (isCalendarEventDocumentLike(exact) && (exact.recurrence_id ?? '').trim() === requestedRecId) {
     return exact;
   }
 
+  return null;
+}
+
+function lookupExactCalendarOccurrenceInQueryCache(
+  queryClient: QueryClient | null | undefined,
+  target: WorkspaceLinkTarget,
+): OverlayCalendarEventDocument | null {
+  if (!queryClient) {
+    return null;
+  }
+  const requestedRecId = (target.occurrence ?? '').trim();
   const exactOccurrence = findCalendarOccurrenceInQueryCache(
     queryClient,
     target.id,
@@ -1878,7 +1889,6 @@ function lookupExactCalendarEventInQueryCache(
   if (exactOccurrence) {
     return occurrenceToCalendarEventDocument(exactOccurrence, true);
   }
-
   return null;
 }
 
@@ -1897,8 +1907,20 @@ function lookupMasterCalendarEventInQueryCache(
   const masterDetail = queryClient.getQueryData<OverlayCalendarEventDocument>(
     CALENDAR_QUERY_KEYS.eventDetail(target.id, ''),
   );
-  if (isCalendarEventDocumentLike(masterDetail)) {
+  if (
+    isCalendarEventDocumentLike(masterDetail) &&
+    (masterDetail.recurrence_id ?? '').trim() === ''
+  ) {
     return stripCalendarMasterFallbackParticipation(masterDetail);
+  }
+
+  // A prior read may have stored a master fallback document under the occurrence key;
+  // accept it offline ONLY when it is truly the master (empty recurrence_id) and stripped.
+  const occKeyDoc = queryClient.getQueryData<OverlayCalendarEventDocument>(
+    CALENDAR_QUERY_KEYS.eventDetail(target.id, requestedRecId),
+  );
+  if (isCalendarEventDocumentLike(occKeyDoc) && (occKeyDoc.recurrence_id ?? '').trim() === '') {
+    return stripCalendarMasterFallbackParticipation(occKeyDoc);
   }
 
   const masterOccurrence = findCalendarOccurrenceInQueryCache(queryClient, target.id, '');
@@ -1920,25 +1942,65 @@ function purgeCalendarEventFromQueryCache(
   queryClient.removeQueries({
     queryKey: CALENDAR_QUERY_KEYS.eventDetailRoot(trimmedId),
   });
-  queryClient.setQueriesData<
-    | {
-        readonly items?: readonly components['schemas']['CalendarEventResource'][];
-        readonly [key: string]: unknown;
-      }
-    | undefined
-  >({ queryKey: CALENDAR_QUERY_KEYS.occurrencesRoot }, (existing) => {
+  const occurrenceEntries = queryClient.getQueriesData<{
+    readonly items?: readonly components['schemas']['CalendarEventResource'][];
+    readonly [key: string]: unknown;
+  }>({
+    queryKey: CALENDAR_QUERY_KEYS.occurrencesRoot,
+  });
+  for (const [queryKey, existing] of occurrenceEntries) {
     if (!existing || !Array.isArray(existing.items)) {
-      return existing;
+      continue;
     }
     const filtered = existing.items.filter((ev) => ev.id !== trimmedId);
     if (filtered.length === existing.items.length) {
-      return existing;
+      continue;
     }
-    return {
-      ...existing,
-      items: filtered,
-    };
-  });
+    const prior = queryClient.getQueryState(queryKey);
+    const updatedAt =
+      prior?.dataUpdatedAt !== undefined && prior.dataUpdatedAt > 0
+        ? prior.dataUpdatedAt
+        : undefined;
+    queryClient.setQueryData(
+      queryKey,
+      {
+        ...existing,
+        items: filtered,
+      },
+      updatedAt !== undefined ? { updatedAt } : undefined,
+    );
+    if (prior?.isInvalidated) {
+      void queryClient.invalidateQueries({
+        queryKey,
+        exact: true,
+        refetchType: 'none',
+      });
+    }
+  }
+}
+
+function resolveCalendarTargetDate(
+  target: WorkspaceLinkTarget,
+  doc: OverlayCalendarEventDocument,
+  options?: {
+    readonly explicitDate?: string;
+    readonly requestedOccurrence?: string;
+  },
+): string | undefined {
+  if (options?.explicitDate) {
+    return options.explicitDate;
+  }
+  const requestedOccurrence = options?.requestedOccurrence ?? target.occurrence;
+  const requestedRecId = (requestedOccurrence ?? '').trim();
+  const isMasterDate = requestedRecId !== '' && !(doc.recurrence_id ?? '').trim();
+  if (isMasterDate) {
+    return (
+      target.date ||
+      extractDateFromIso(requestedOccurrence) ||
+      extractDateFromIso(doc.wall_start ?? doc.start)
+    );
+  }
+  return extractDateFromIso(doc.wall_start ?? doc.start);
 }
 
 async function lookupCalendarEventInStore(
@@ -1997,23 +2059,21 @@ async function lookupCalendarEventOffline(
   },
 ): Promise<CalendarEventOverlayResolution> {
   const { queryClient, calendarStore, allowMasterFallback } = options;
+  const requestedRecId = (target.occurrence ?? '').trim();
   const cached =
-    lookupExactCalendarEventInQueryCache(queryClient, target) ??
-    (await lookupCalendarEventInStore(calendarStore, target, allowMasterFallback)) ??
-    (allowMasterFallback ? lookupMasterCalendarEventInQueryCache(queryClient, target) : null);
+    lookupExactCalendarDetailInQueryCache(queryClient, target) ??
+    (await lookupCalendarEventInStore(calendarStore, target, false)) ??
+    lookupExactCalendarOccurrenceInQueryCache(queryClient, target) ??
+    (allowMasterFallback && requestedRecId !== ''
+      ? ((await lookupCalendarEventInStore(calendarStore, target, true)) ??
+        lookupMasterCalendarEventInQueryCache(queryClient, target))
+      : null);
   if (!cached) {
     return {
       kind: 'offline-unavailable',
       message: OFFLINE_UNAVAILABLE_OVERLAY_MESSAGE,
     };
   }
-  const requestedRecId = (target.occurrence ?? '').trim();
-  const isMasterFallback = requestedRecId !== '' && !(cached.recurrence_id ?? '').trim();
-  const resolvedDate = isMasterFallback
-    ? target.date ||
-      extractDateFromIso(target.occurrence) ||
-      extractDateFromIso(cached.wall_start ?? cached.start)
-    : extractDateFromIso(cached.wall_start ?? cached.start);
   return {
     kind: 'cached-offline',
     document: cached,
@@ -2021,7 +2081,7 @@ async function lookupCalendarEventOffline(
       id: cached.id,
       calendarId: cached.calendar_id,
       label: cached.summary || target.label,
-      date: resolvedDate,
+      date: resolveCalendarTargetDate(target, cached),
       occurrence: cached.recurrence_id || target.occurrence,
     }),
     message: 'Showing cached copy offline',
@@ -2122,7 +2182,7 @@ export async function resolveCalendarEventOverlayTarget(
         id: doc.id,
         calendarId: doc.calendar_id,
         label: doc.summary || target.label,
-        date: extractDateFromIso(doc.wall_start ?? doc.start),
+        date: resolveCalendarTargetDate(target, doc),
         occurrence: doc.recurrence_id || target.occurrence,
       }),
     };
@@ -2202,7 +2262,10 @@ export async function resolveCalendarEventOverlayTarget(
         calendarId: itemLinkRes.calendar_id || healedDoc.calendar_id,
         uid: itemLinkRes.uid || target.uid,
         label: healedDoc.summary || itemLinkRes.title || target.label,
-        date: itemLinkRes.date || extractDateFromIso(healedDoc.wall_start ?? healedDoc.start),
+        date: resolveCalendarTargetDate(target, healedDoc, {
+          explicitDate: itemLinkRes.date,
+          requestedOccurrence: healedOccurrence,
+        }),
         occurrence: itemLinkRes.recurrence_id || healedDoc.recurrence_id || target.occurrence,
       });
       if (healedDoc.id !== target.id) {

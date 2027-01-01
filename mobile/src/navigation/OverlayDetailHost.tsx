@@ -462,6 +462,7 @@ function LazyCalendarEventOverlayHost({
   });
 
   const [resolvedOnce, setResolvedOnce] = useState(false);
+  const [resolvedWithStore, setResolvedWithStore] = useState(false);
 
   const onUpdateStatusRef = useRef(props.onUpdateStatus);
   useLayoutEffect(() => {
@@ -469,8 +470,12 @@ function LazyCalendarEventOverlayHost({
   }, [props.onUpdateStatus]);
 
   // Run on initial mount (keeping the effect alive across an immediate online cache paint
-  // so quiet server reconciliation is not aborted), and re-run if offline-blocked -> online.
-  const shouldFetch = !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
+  // so quiet server reconciliation is not aborted), and re-run if offline-blocked -> online
+  // or if offline-blocked happened before `calendarStore` became ready.
+  const shouldFetch =
+    !resolvedOnce ||
+    (resolvedState.phase === 'offline-blocked' &&
+      (!isOffline || (!resolvedWithStore && calendarStore !== null)));
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -507,6 +512,7 @@ function LazyCalendarEventOverlayHost({
           return;
         }
         setResolvedOnce(true);
+        setResolvedWithStore(calendarStore !== null);
         if (res.kind === 'live') {
           setResolvedState({
             phase: 'resolved',
@@ -587,6 +593,7 @@ function LazyCalendarEventOverlayHost({
           return;
         }
         setResolvedOnce(true);
+        setResolvedWithStore(calendarStore !== null);
         setResolvedState((prev) => ({ ...prev, phase: 'offline-blocked', doc: null }));
         onUpdateStatusRef.current({
           status: 'offline',
@@ -607,6 +614,10 @@ function LazyCalendarEventOverlayHost({
       ) ?? [],
     [queryClient],
   );
+
+  if (resolvedState.phase === 'offline-blocked' || resolvedState.phase === 'terminal') {
+    return null;
+  }
 
   if (resolvedState.phase !== 'resolved') {
     return <OverlaySuspenseFallback />;
@@ -1599,11 +1610,18 @@ function OverlayStackLayer({
         </View>
       ) : null}
 
-      {isBlockingStatus ? (
-        <OverlayStatusNotice entry={entry} onOpenTrash={onOpenTrash} />
-      ) : (
-        <View style={styles.bodyFill}>
-          <OverlayStatusNotice entry={entry} onOpenTrash={onOpenTrash} />
+      {isBlockingStatus ? <OverlayStatusNotice entry={entry} onOpenTrash={onOpenTrash} /> : null}
+
+      {!isBlockingStatus || entry.status === 'offline' ? (
+        <View
+          style={[styles.bodyFill, entry.status === 'offline' && styles.hiddenStackLayer]}
+          pointerEvents={entry.status === 'offline' ? 'none' : 'auto'}
+          accessibilityElementsHidden={entry.status === 'offline'}
+          importantForAccessibility={entry.status === 'offline' ? 'no-hide-descendants' : 'yes'}
+        >
+          {!isBlockingStatus ? (
+            <OverlayStatusNotice entry={entry} onOpenTrash={onOpenTrash} />
+          ) : null}
           {renderer ? (
             renderer({
               entry,
@@ -1613,7 +1631,7 @@ function OverlayStackLayer({
               onClose: onPopOne,
               onRegisterBeforeClose: (guard) => onRegisterBeforeClose(entry.entryId, guard),
             })
-          ) : (
+          ) : !isBlockingStatus ? (
             <View
               testID="overlay-detail-default-body"
               style={[styles.defaultBody, { padding: spacing.lg, gap: spacing.xs }]}
@@ -1623,9 +1641,9 @@ function OverlayStackLayer({
                 {entry.target.canonicalPath}
               </Text>
             </View>
-          )}
+          ) : null}
         </View>
-      )}
+      ) : null}
     </View>
   );
 }

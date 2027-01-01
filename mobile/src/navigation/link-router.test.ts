@@ -1402,6 +1402,302 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
     }
   });
 
+  it('rejects unstripped master cached under eventDetail(id, recurrenceId) online and strips it offline, prefers full SQLite doc over bare occurrence row, preserves unaffected/invalidated range metadata on 404 purge, and preserves requested occurrence date on live/healed master responses', async () => {
+    const occ1 = '2026-12-21T10:00:00Z';
+    const masterDoc = makeEventDoc({
+      id: 'evt_qc_master_under_occ',
+      summary: 'Master Parked Under Occurrence Key',
+      start: '2026-12-07T10:00:00Z',
+      end: '2026-12-07T10:30:00Z',
+      wall_start: '2026-12-07T10:00:00',
+      wall_end: '2026-12-07T10:30:00',
+      recurring: true,
+      can_counter: true,
+      participation: 'accepted',
+      attendee_statuses: [{ email: 'alice@example.test', name: 'Alice', status: 'accepted' }],
+    });
+    const liveOccDoc = makeEventDoc({
+      id: 'evt_qc_master_under_occ',
+      summary: 'Master Response For Occurrence',
+      start: '2026-12-07T10:00:00Z',
+      end: '2026-12-07T10:30:00Z',
+      wall_start: '2026-12-07T10:00:00',
+      wall_end: '2026-12-07T10:30:00',
+      recurring: true,
+      participation: 'needs_action',
+    });
+    const fullSqliteDoc = makeEventDoc({
+      id: 'evt_full_vs_bare',
+      summary: 'Full SQLite Event',
+      location: 'Conf Room 9',
+      description: 'Full agenda details from SQLite',
+      attendees: ['bob@example.test'],
+    });
+    const healedMasterDoc = makeEventDoc({
+      id: 'evt_healed_master',
+      summary: 'Healed Recurring Series',
+      start: '2026-11-02T10:00:00Z',
+      end: '2026-11-02T10:30:00Z',
+      wall_start: '2026-11-02T10:00:00',
+      wall_end: '2026-11-02T10:30:00',
+      recurring: true,
+    });
+
+    const apiClient = createFakeApiClient({
+      get: async (routePath, init) => {
+        const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
+        if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_qc_master_under_occ') {
+          return { response: { status: 200, ok: true }, data: liveOccDoc };
+        }
+        if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_healed_master') {
+          return { response: { status: 200, ok: true }, data: healedMasterDoc };
+        }
+        return {
+          response: { status: 404, ok: false },
+          error: { status: 404, code: 'not_found', detail: 'Not found' },
+        };
+      },
+      post: async (routePath, init) => {
+        const targetId = (init as { body?: { target_id?: string } })?.body?.target_id;
+        if (routePath === '/api/v1/notes/resolve-item-link' && targetId === 'evt_404_meta') {
+          throw new TypeError('Network request failed');
+        }
+        if (routePath === '/api/v1/notes/resolve-item-link' && targetId === 'evt_old_series') {
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              status: 'live',
+              kind: 'event',
+              target_id: 'evt_healed_master',
+              title: 'Healed Recurring Series',
+              canonical_uri: 'outpost-item://event/evt_healed_master',
+              calendar_id: 'cal_work',
+              uid: 'series@example.test',
+            },
+          };
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      },
+    });
+
+    const opened = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-cal-critic.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const { calendarStore, drain } = createTestCalendarStore(opened.store, apiClient);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
+    });
+
+    try {
+      // Finding 1: unstripped master parked under eventDetail(id, occ1)
+      queryClient.setQueryData(['calendar', 'event', 'evt_qc_master_under_occ', occ1], masterDoc);
+
+      const occTarget: WorkspaceLinkTarget = {
+        kind: 'calendar-event',
+        appId: 'calendar',
+        id: 'evt_qc_master_under_occ',
+        occurrence: occ1,
+        date: '2026-12-21',
+        canonicalPath: `/calendar/events/evt_qc_master_under_occ?occ=${encodeURIComponent(occ1)}&date=2026-12-21`,
+      };
+
+      // Online: MUST NOT fire onCachedHit with the unstripped master!
+      const onlineHits: CalendarEventDocument[] = [];
+      const liveMasterRes = await resolveCalendarEventOverlayTarget({
+        target: occTarget,
+        calendarStore,
+        apiClient,
+        queryClient,
+        isOffline: false,
+        onCachedHit: (hit) => {
+          onlineHits.push(hit.document);
+        },
+      });
+      expect(onlineHits).toEqual([]);
+      // Finding 4 (live): server returned master start (2026-12-07) without recurrence_id; preserve requested occurrence date!
+      expect(liveMasterRes.kind).toBe('live');
+      if (liveMasterRes.kind === 'live') {
+        expect(liveMasterRes.resolvedTarget.date).toBe('2026-12-21');
+        expect(liveMasterRes.resolvedTarget.occurrence).toBe(occ1);
+      }
+
+      // Offline: re-seed unstripped master under eventDetail(id, occ1) with empty store -> strips participation!
+      queryClient.setQueryData(['calendar', 'event', 'evt_qc_master_under_occ', occ1], masterDoc);
+      const offlineStrippedRes = await resolveCalendarEventOverlayTarget({
+        target: occTarget,
+        calendarStore: null,
+        queryClient,
+        isOffline: true,
+      });
+      expect(offlineStrippedRes.kind).toBe('cached-offline');
+      if (offlineStrippedRes.kind === 'cached-offline') {
+        expect(offlineStrippedRes.document.participation).toBeUndefined();
+        expect(offlineStrippedRes.document.attendee_statuses).toBeUndefined();
+        expect(offlineStrippedRes.document.can_counter).toBe(false);
+        expect(offlineStrippedRes.resolvedTarget.date).toBe('2026-12-21');
+      }
+
+      // Finding 3: bare QueryClient occurrence list row MUST NOT beat full SQLite document!
+      queryClient.setQueryData(['calendar', 'occurrences', '2026-12-01', '2027-01-01', 'UTC'], {
+        items: [
+          {
+            id: 'evt_full_vs_bare',
+            calendar_id: 'cal_work',
+            summary: 'Bare Occurrence Row',
+            start: '2026-12-20T10:00:00Z',
+            end: '2026-12-20T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"b1"',
+          },
+        ],
+        incomplete: false,
+      });
+      await calendarStore.upsertCachedEventDocuments([fullSqliteDoc]);
+
+      const fullWinsRes = await resolveCalendarEventOverlayTarget({
+        target: {
+          kind: 'calendar-event',
+          appId: 'calendar',
+          id: 'evt_full_vs_bare',
+          canonicalPath: '/calendar/events/evt_full_vs_bare',
+        },
+        calendarStore,
+        queryClient,
+        isOffline: true,
+      });
+      expect(fullWinsRes.kind).toBe('cached-offline');
+      if (fullWinsRes.kind === 'cached-offline') {
+        expect(fullWinsRes.document.summary).toBe('Full SQLite Event');
+        expect(fullWinsRes.document.location).toBe('Conf Room 9');
+        expect(fullWinsRes.document.description).toBe('Full agenda details from SQLite');
+        expect(fullWinsRes.document.attendees).toEqual(['bob@example.test']);
+      }
+
+      // Finding 2: 404 purge preserves dataUpdatedAt & isInvalidated on unaffected AND affected invalidated ranges!
+      const unaffectedKey = ['calendar', 'occurrences', '2026-10-01', '2026-11-01', 'UTC'] as const;
+      const affectedKey = ['calendar', 'occurrences', '2026-11-01', '2026-12-01', 'UTC'] as const;
+      const unaffectedUpdatedAt = 1_700_000_111_000;
+      const affectedUpdatedAt = 1_700_000_222_000;
+
+      queryClient.setQueryData(
+        unaffectedKey,
+        {
+          items: [
+            {
+              id: 'evt_oct_only',
+              calendar_id: 'cal_work',
+              summary: 'October Event',
+              start: '2026-10-15T10:00:00Z',
+              end: '2026-10-15T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"oct1"',
+            },
+          ],
+          incomplete: false,
+        },
+        { updatedAt: unaffectedUpdatedAt },
+      );
+      queryClient.setQueryData(
+        affectedKey,
+        {
+          items: [
+            {
+              id: 'evt_404_meta',
+              calendar_id: 'cal_work',
+              summary: 'To Be Purged',
+              start: '2026-11-10T10:00:00Z',
+              end: '2026-11-10T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"del_meta"',
+            },
+            {
+              id: 'evt_nov_keep',
+              calendar_id: 'cal_work',
+              summary: 'November Keep',
+              start: '2026-11-12T10:00:00Z',
+              end: '2026-11-12T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"nov1"',
+            },
+          ],
+          incomplete: false,
+        },
+        { updatedAt: affectedUpdatedAt },
+      );
+      await queryClient.invalidateQueries({
+        queryKey: unaffectedKey,
+        exact: true,
+        refetchType: 'none',
+      });
+      await queryClient.invalidateQueries({
+        queryKey: affectedKey,
+        exact: true,
+        refetchType: 'none',
+      });
+
+      const purgeRes = await resolveCalendarEventOverlayTarget({
+        target: {
+          kind: 'calendar-event',
+          appId: 'calendar',
+          id: 'evt_404_meta',
+          canonicalPath: '/calendar/events/evt_404_meta',
+        },
+        calendarStore,
+        apiClient,
+        queryClient,
+        isOffline: false,
+      });
+      expect(purgeRes).toEqual({
+        kind: 'offline-unavailable',
+        message: "Can't open this offline",
+      });
+
+      const unaffectedState = queryClient.getQueryState(unaffectedKey);
+      expect(unaffectedState?.dataUpdatedAt).toBe(unaffectedUpdatedAt);
+      expect(unaffectedState?.isInvalidated).toBe(true);
+
+      const affectedState = queryClient.getQueryState(affectedKey);
+      expect(affectedState?.dataUpdatedAt).toBe(affectedUpdatedAt);
+      expect(affectedState?.isInvalidated).toBe(true);
+      expect(
+        queryClient.getQueryData<{ readonly items: readonly { readonly id: string }[] }>(
+          affectedKey,
+        )?.items,
+      ).toEqual([expect.objectContaining({ id: 'evt_nov_keep' })]);
+
+      // Finding 4 (healed): preserve requested occurrence date when healed response carries master start
+      const healedRes = await resolveCalendarEventOverlayTarget({
+        target: {
+          kind: 'calendar-event',
+          appId: 'calendar',
+          id: 'evt_old_series',
+          uid: 'series@example.test',
+          occurrence: occ1,
+          date: '2026-12-21',
+          canonicalPath: `/calendar/events/evt_old_series?uid=series%40example.test&occ=${encodeURIComponent(occ1)}&date=2026-12-21`,
+        },
+        calendarStore,
+        apiClient,
+        queryClient,
+        isOffline: false,
+      });
+      expect(healedRes.kind).toBe('healed');
+      if (healedRes.kind === 'healed') {
+        expect(healedRes.resolvedTarget.date).toBe('2026-12-21');
+        expect(healedRes.resolvedTarget.occurrence).toBe(occ1);
+      }
+    } finally {
+      queryClient.clear();
+      await drain();
+      await opened.store.close();
+    }
+  });
+
   it('resolves live, archived, trashed, deleted, 404-healed, and offline-cached Tasks through stores.tasks (by tsk_ ID or case-insensitive T-n ref)', async () => {
     const activeTask = makeTaskResource({
       id: 'tsk_12',

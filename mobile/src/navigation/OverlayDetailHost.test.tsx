@@ -3663,6 +3663,46 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
           'Online Fallback Event',
         );
       });
+
+      // Finding 5: when offline while stores === null (hydrating -> offline-blocked),
+      // re-resolve automatically once stores.calendar becomes ready even while still offline!
+      await act(async () => {
+        closeAllOverlayDetails();
+        runtime.setSnapshot({
+          reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
+        });
+      });
+      await act(async () => {
+        openInAppLink(
+          `/calendar/events/evt_cal_series?occ=${encodeURIComponent(occ1)}&date=2026-12-21`,
+          { label: 'Weekly Sync' },
+        );
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('overlay-detail-status-offline')).toBeTruthy();
+      });
+      // Transition runtime back to ready with stores.calendar populated (still offline!)
+      await act(async () => {
+        runtime.setPhase({
+          kind: 'ready',
+          scope: {
+            instanceUrl: 'https://outpost.local',
+            familyId: 'fam_1',
+            userId: 'usr_1',
+          },
+          session: runtime.getSnapshot().signedInSession!,
+          workspace: {
+            storage: { cache: opened.store } as unknown as ActiveWorkspace['storage'],
+            stores,
+          } as unknown as ActiveWorkspace,
+        });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-cal-summary').props.children).toBe(
+          'Weekly Sync (Dec 21 Live)',
+        );
+      });
+      expect(screen.getByTestId('overlay-detail-offline-cached-banner')).toBeTruthy();
     } finally {
       await cleanup();
       unregister();
