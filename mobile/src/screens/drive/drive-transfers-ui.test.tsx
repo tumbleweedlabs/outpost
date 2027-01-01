@@ -1,9 +1,36 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import type { OutpostApiClient } from '@outpost/api-client';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Alert, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import type { DownloadJob, UploadJob } from '@/storage';
-import { clearMonotonicProgressStore, getMonotonicProgress } from '@/surfaces';
+import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
+import {
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type ActiveWorkspace,
+} from '@/core';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
+import {
+  DRIVE_PENDING_ACTIONS,
+  createPendingChangesEngine,
+  createPendingChangesRegistry,
+  enqueueDriveItemRename,
+  registerDriveReplayRules,
+} from '@/queue';
+import {
+  createDiskFullGuard,
+  openCacheDatabase,
+  openDurableDatabase,
+  type DownloadJob,
+  type UploadJob,
+} from '@/storage';
+import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
+import { clearMonotonicProgressStore, getMonotonicProgress, resetToastStore } from '@/surfaces';
 import { ThemeProvider } from '@/theme';
 
 import {
@@ -22,6 +49,34 @@ import {
 } from './drive-offline-handlers';
 import type { DriveTransferManager, DriveTransfersSnapshot } from './drive-transfer-manager';
 import { DriveTransfersHost } from './drive-transfers-extension';
+
+const mockFsFiles = new Map<string, Uint8Array>();
+
+jest.mock('@/storage', () => {
+  const actual = jest.requireActual<typeof import('@/storage')>('@/storage');
+  return {
+    ...actual,
+    createExpoStorageFilesystem: () => ({
+      ensureDir: async () => undefined,
+      remove: async () => undefined,
+      sizeBytes: async () => 0,
+      listFiles: async () => [],
+    }),
+    createExpoBinaryFileStore: () => ({
+      readBytes: async (filePath: string) => {
+        const data = mockFsFiles.get(filePath);
+        return data ? new Uint8Array(data) : null;
+      },
+      writeBytes: async (filePath: string, bytes: Uint8Array) => {
+        mockFsFiles.set(filePath, new Uint8Array(bytes));
+      },
+      deleteFile: async (filePath: string) => {
+        mockFsFiles.delete(filePath);
+      },
+      exists: async (filePath: string) => mockFsFiles.has(filePath),
+    }),
+  };
+});
 
 const SAFE_AREA_METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -142,10 +197,12 @@ function createFakeTransferManager(initial: Partial<DriveTransfersSnapshot> = {}
 describe('Drive Transfers UI and extensions', () => {
   beforeEach(() => {
     clearMonotonicProgressStore();
+    resetToastStore();
   });
 
   afterEach(() => {
     clearMonotonicProgressStore();
+    resetToastStore();
     resetDriveExtensions();
   });
 
@@ -916,6 +973,185 @@ describe('Drive Transfers UI and extensions', () => {
       await view.unmount();
     } finally {
       unregister();
+    }
+  });
+
+  it('passes workspace stores.drive to enqueueDriveFileCreate when queuing offline uploads so causal ancestry resolves cached parent links (#1750)', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-drive-transfers-'));
+    const driver = createNodeSqliteDriver();
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver,
+    });
+    const durableStore = await openDurableDatabase({
+      dbPath: path.join(tempDir, 'durable.db'),
+      driver,
+    });
+    const teardowns = new Set<SessionTeardownCallback>();
+    const offlineApi = {
+      GET: async () => {
+        throw new Error('Offline upload test must not hit network');
+      },
+    } as unknown as OutpostApiClient;
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.test', familyId: 'fam_tx', userId: 'usr_tx' },
+      storage: { cache: cacheStore },
+      apiClient: offlineApi,
+      backgroundApiClient: offlineApi,
+      getCapabilities: () => [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.test',
+        getAccessToken: () => 'tok',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+    });
+    const registry = createPendingChangesRegistry();
+    registerDriveReplayRules(registry, { durableStore, cacheStore, driveStore: stores.drive });
+    let now = 1_700_000_000_000;
+    const queueEngine = createPendingChangesEngine({
+      instanceUrl: 'https://outpost.test',
+      durableStore,
+      cacheStore,
+      registry,
+      authSession: {
+        state: {
+          status: 'signed_in',
+          instanceUrl: 'https://outpost.test',
+          familyId: 'fam_tx',
+          userId: 'usr_tx',
+          protocolStatus: 'compatible',
+          capabilities: [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+        },
+        getAccessToken: async () => 'tok',
+        refreshSession: async () => ({ status: 'transient_error', error: new Error('offline') }),
+        signOut: async () => undefined,
+      },
+      clock: {
+        now: () => {
+          now += 1;
+          return now;
+        },
+        nowIso: () => new Date(now).toISOString(),
+        setTimeout: () => ({ id: 1 }) as unknown as ReturnType<typeof setTimeout>,
+        clearTimeout: () => undefined,
+      },
+      fetchImpl: async () => new Response(null, { status: 503 }),
+    });
+    await queueEngine.start();
+
+    mockFsFiles.clear();
+    mockFsFiles.set('file:///tmp/photo.jpg', new Uint8Array([1, 2, 3, 4]));
+
+    try {
+      await stores.drive.upsertCachedItems([
+        {
+          id: 'fld_root',
+          kind: 'folder',
+          name: 'Root',
+          path: 'Root',
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
+        },
+        {
+          id: 'fld_mid',
+          kind: 'folder',
+          name: 'Mid',
+          parent_id: 'fld_root',
+          path: 'Root/Mid',
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
+        },
+      ]);
+
+      const rootRename = await enqueueDriveItemRename(
+        queueEngine,
+        {
+          itemId: 'fld_root',
+          kind: 'folder',
+          name: 'Root Renamed',
+          previousName: 'Root',
+          parentId: null,
+          expectedWriteEtag: '"w-root-1"',
+          capabilities: [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+        },
+        durableStore,
+        undefined,
+        stores.drive,
+      );
+
+      const { manager } = createFakeTransferManager();
+      const pickDocument = jest.fn(async () => [
+        { uri: 'file:///tmp/photo.jpg', name: 'photo.jpg', size: 4, mimeType: 'image/jpeg' },
+      ]);
+      const runtime = createStaticWorkspaceRuntime({
+        activeWorkspace: {
+          queueEngine,
+          stores,
+          storage: {
+            durable: durableStore,
+            cache: cacheStore,
+            layout: {
+              pendingUploadsDir: path.join(tempDir, 'pending-uploads'),
+              scope: { instanceUrl: 'https://outpost.test', familyId: 'fam_tx', userId: 'usr_tx' },
+            },
+          } as unknown as ActiveWorkspace['storage'],
+        },
+      });
+
+      const transferErrors: unknown[] = [];
+      const view = await render(
+        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+          <ThemeProvider initialMode="light">
+            <WorkspaceRuntimeProvider runtime={runtime}>
+              <DriveTransfersHost
+                manager={manager}
+                showHidden={false}
+                pickers={{ pickDocuments: pickDocument }}
+                onError={(err) => transferErrors.push(err)}
+              />
+            </WorkspaceRuntimeProvider>
+          </ThemeProvider>
+        </SafeAreaProvider>,
+      );
+
+      const ext = getDriveExtensions();
+      const entries = ext.newMenuEntries?.({ folderId: 'fld_mid', isOffline: true }) ?? [];
+      entries[2]!.onPress({ folderId: 'fld_mid', isOffline: true });
+
+      await waitFor(() => {
+        expect(transferErrors).toEqual([]);
+        expect(
+          queueEngine
+            .getSnapshot()
+            .items.some((row) => row.action === DRIVE_PENDING_ACTIONS.FILE_CREATE),
+        ).toBe(true);
+      });
+      const createRow = queueEngine
+        .getSnapshot()
+        .items.find((row) => row.action === DRIVE_PENDING_ACTIONS.FILE_CREATE)!;
+      expect(createRow.dependsOnIds).toContain(rootRename.id);
+
+      await view.unmount();
+    } finally {
+      mockFsFiles.clear();
+      await queueEngine.stop();
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      await cacheStore.close();
+      await durableStore.close();
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 });

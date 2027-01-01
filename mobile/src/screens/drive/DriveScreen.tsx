@@ -75,6 +75,7 @@ import {
   type DurableDriveStagingStore,
   type DurableStore,
 } from '@/storage';
+import type { DriveReadThroughStore } from '@/stores';
 import { ConfirmSheet, HairlineDivider, WorkSurface, showToast } from '@/surfaces';
 import { setTabFocused } from '@/sync';
 import { TagPicker, tagsQueryKeys } from '@/tags';
@@ -202,7 +203,9 @@ export interface DriveConfirmOptions {
 export interface DriveScreenProps {
   /** API client override for tests (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** `cache.db` for the offline Drive search index (defaults to `ActiveWorkspace.storage.cache`). */
+  /** Optional Drive read-through store override (defaults to `ActiveWorkspace.stores.drive`). */
+  readonly driveStore?: DriveReadThroughStore | null;
+  /** `cache.db` for recent-opened items, folder picker memory, and `AddToTasksSheet` (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Offline override for tests (defaults to `WorkspaceRuntimeSnapshot.reachability`). */
   readonly isOffline?: boolean;
@@ -285,6 +288,7 @@ function shareLinkToItem(link: {
  */
 export function DriveScreen({
   apiClient: apiClientProp,
+  driveStore: driveStoreProp,
   cacheStore: cacheStoreProp,
   isOffline: isOfflineProp,
   availableOffline: availableOfflineProp,
@@ -312,6 +316,8 @@ export function DriveScreen({
   const extensions = useDriveExtensions();
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
+  const driveStore =
+    driveStoreProp !== undefined ? driveStoreProp : (workspace?.stores?.drive ?? null);
   const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
@@ -581,7 +587,7 @@ export function DriveScreen({
     sort,
     order,
     showHidden,
-    cacheStore,
+    driveStore,
     isOffline,
     enabled: scope.kind === 'folder' || scope.kind === 'recent' || scope.kind === 'starred',
   });
@@ -591,7 +597,7 @@ export function DriveScreen({
     showHidden,
     sort,
     order,
-    cacheStore,
+    driveStore,
     isOffline,
   });
   const trashQuery = useDriveTrashQuery(apiClient, scope.kind === 'trash');
@@ -615,16 +621,16 @@ export function DriveScreen({
     ids: sharedIds,
     fallback: (id) => sharedLinksByItem.get(id) ?? shareLinkToItem({ item_id: id }),
     apiClient,
-    cacheStore,
+    driveStore,
     isOffline,
     enabled: scope.kind === 'shared' && sharedQuery.isSuccess,
   });
-  const tagsQuery = useDriveTagsQuery(apiClient, { cacheStore, isOffline });
+  const tagsQuery = useDriveTagsQuery(apiClient, { driveStore, isOffline });
   const offlineMarks = useAvailableOfflineMarks(offlineController);
   const offlineItemsQuery = useAvailableOfflineItemsQuery({
     marks: offlineMarks.marks,
     apiClient,
-    cacheStore,
+    driveStore,
     isOffline,
     enabled: scope.kind === 'offline' && offlineController !== null,
   });
@@ -712,7 +718,7 @@ export function DriveScreen({
     itemId: detailsTargetId,
     placeholderItem: detailsFromList,
     showHidden: true,
-    cacheStore,
+    driveStore,
     isOffline,
     enabled: Boolean(detailsTargetId) && (isWide ? detailsPanelOpen : detailsSheetOpen),
   });
@@ -884,7 +890,16 @@ export function DriveScreen({
       return;
     }
     if (!isOffline && apiClient) {
-      void fetchDriveItem(apiClient, promoted.id, { showHidden: Boolean(promoted.hidden) })
+      const loadPromoted = driveStore
+        ? driveStore
+            .fetchItem({
+              id: promoted.id,
+              showHidden: Boolean(promoted.hidden),
+              backgroundCacheWrite: true,
+            })
+            .then((result) => result.data)
+        : fetchDriveItem(apiClient, promoted.id, { showHidden: Boolean(promoted.hidden) });
+      void loadPromoted
         .then((loaded) => {
           queryClient.setQueryData(driveQueryKeys.item(loaded.id), loaded);
           if (loaded.kind === 'folder') {
@@ -971,6 +986,7 @@ export function DriveScreen({
         queueEngine,
         durableStore,
         driveStagingStore,
+        driveStore,
         capabilities: effectiveCapabilities,
         toastIdPrefix: 'drive-trash',
         confirmTrashImpact: runConfirmTrashImpact,
@@ -991,6 +1007,7 @@ export function DriveScreen({
       bumpRowResetVersions,
       clearSelection,
       driveStagingStore,
+      driveStore,
       durableStore,
       effectiveCapabilities,
       getLiveConnection,
@@ -1073,6 +1090,7 @@ export function DriveScreen({
                 parentId: currentParentId,
               },
               driveStagingStore ?? undefined,
+              driveStore ?? undefined,
             );
             setNamePrompt(null);
             showToast({
@@ -1112,6 +1130,7 @@ export function DriveScreen({
             },
             durableStore ?? undefined,
             driveStagingStore ?? undefined,
+            driveStore ?? undefined,
           );
           setNamePrompt(null);
           showToast({
@@ -1147,6 +1166,7 @@ export function DriveScreen({
     [
       apiClient,
       driveStagingStore,
+      driveStore,
       durableStore,
       effectiveCapabilities,
       hasMutationPreconditions,
@@ -1210,6 +1230,7 @@ export function DriveScreen({
                   : {}),
               },
               driveStagingStore ?? undefined,
+              driveStore ?? undefined,
             );
           }
           showToast({
@@ -1256,6 +1277,7 @@ export function DriveScreen({
       apiClient,
       clearSelection,
       driveStagingStore,
+      driveStore,
       durableStore,
       effectiveCapabilities,
       hasMutationPreconditions,
@@ -1344,7 +1366,7 @@ export function DriveScreen({
       setLayoutOverrides((prev) => ({ ...prev, [scopeKey]: next }));
       try {
         if (scope.folderId) {
-          await setDriveFolderLayout(client, scope.folderId, next, showHidden);
+          await setDriveFolderLayout(client, scope.folderId, next, showHidden, { driveStore });
           await queryClient.invalidateQueries({
             queryKey: ['drive', 'listing', 'folder', scope.folderId],
           });
@@ -1373,7 +1395,16 @@ export function DriveScreen({
         showError(error, 'Could not save this folder’s layout.');
       }
     },
-    [layoutOverrides, queryClient, requireOnline, scope, scopeKey, showError, showHidden],
+    [
+      driveStore,
+      layoutOverrides,
+      queryClient,
+      requireOnline,
+      scope,
+      scopeKey,
+      showError,
+      showHidden,
+    ],
   );
 
   const toggleHidden = useCallback(
@@ -2050,7 +2081,7 @@ export function DriveScreen({
           <DriveDrawerContent
             scope={scope}
             apiClient={apiClient}
-            cacheStore={cacheStore}
+            driveStore={driveStore}
             isOffline={isOffline}
             showHidden={showHidden}
             tags={tagsQuery.data ?? []}
@@ -2123,6 +2154,7 @@ export function DriveScreen({
         }
         confirmLabel={transfer?.operation === 'copy' ? 'Copy' : 'Move'}
         apiClient={apiClient}
+        driveStore={driveStore}
         cacheStore={cacheStore}
         queueEngine={queueEngine}
         durableStore={durableStore}

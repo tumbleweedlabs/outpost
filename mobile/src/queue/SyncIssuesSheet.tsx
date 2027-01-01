@@ -52,6 +52,7 @@ import type {
   DurableWave2StagingStore,
   TaskDescriptionConflictSnapshot,
 } from '../storage/durable-wave2-staging';
+import type { DriveReadThroughStore } from '../stores/drive';
 import {
   ConflictCompareSheet,
   HairlineDivider,
@@ -822,6 +823,8 @@ export interface SyncIssuesSheetProps {
   readonly driveStagingStore?: DurableDriveStagingStore | null;
   /** Live `DurableStore` override for Keep both conflict copy enqueueing (defaults to `useOptionalActiveWorkspace()?.storage?.durable`). */
   readonly durableStore?: DurableStore | null;
+  /** Optional Drive read-through store override for Keep both causal ancestry (defaults to `useOptionalActiveWorkspace()?.stores?.drive`). */
+  readonly driveStore?: DriveReadThroughStore | null;
   /** Optional preloaded map of `pendingChangeId -> NoteConflictSnapshot` (Note and Scratchpad). */
   readonly noteConflicts?: Readonly<Record<string, NoteConflictSnapshot>>;
   /** Optional preloaded map of `pendingChangeId -> DriveConflictSnapshot`. */
@@ -899,6 +902,7 @@ export function SyncIssuesSheet({
   notesStagingStore: explicitNotesStagingStore,
   driveStagingStore: explicitDriveStagingStore,
   durableStore: explicitDurableStore,
+  driveStore: explicitDriveStore,
   noteConflicts: providedNoteConflicts,
   driveConflicts: providedDriveConflicts,
   localDeviceName,
@@ -939,6 +943,8 @@ export function SyncIssuesSheet({
     explicitDurableStore !== undefined
       ? explicitDurableStore
       : (workspace?.storage?.durable ?? null);
+  const driveStore =
+    explicitDriveStore !== undefined ? explicitDriveStore : (workspace?.stores?.drive ?? null);
   const cacheStore = workspace?.storage?.cache ?? null;
   const pendingUploadsDir = workspace?.storage?.layout.pendingUploadsDir ?? undefined;
   const storageFilesystem = useMemo(
@@ -1602,6 +1608,7 @@ export function SyncIssuesSheet({
           localDeviceName: resolvedLocalDeviceName,
           filesystem: storageFilesystem,
           pendingUploadsDir,
+          driveStore: driveStore ?? undefined,
         });
         setComparingDriveRecordId((prev) => (prev === record.id ? null : prev));
         invalidateDomainQueries('drive');
@@ -1610,6 +1617,7 @@ export function SyncIssuesSheet({
     [
       busyIds,
       driveStagingStore,
+      driveStore,
       durableStore,
       engine,
       invalidateDomainQueries,

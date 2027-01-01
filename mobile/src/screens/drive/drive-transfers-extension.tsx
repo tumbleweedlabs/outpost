@@ -176,6 +176,7 @@ export function DriveTransfersHost({
         const durableStore = activeWorkspace?.storage?.durable ?? null;
         const pendingUploadsDir = activeWorkspace?.storage?.layout.pendingUploadsDir ?? undefined;
         const driveStagingStore = activeWorkspace?.driveStagingStore ?? undefined;
+        const driveStore = activeWorkspace?.stores?.drive ?? undefined;
 
         for (const asset of assets) {
           if (isOfflineNow) {
@@ -227,6 +228,7 @@ export function DriveTransfersHost({
                 contentSha256: staged.contentSha256,
               },
               driveStagingStore,
+              driveStore,
             );
             showToast({ message: `Queued “${asset.name}” · Offline` });
             continue;

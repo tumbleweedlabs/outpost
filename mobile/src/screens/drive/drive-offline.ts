@@ -13,7 +13,6 @@ import {
 import {
   createDurableAvailableOfflineStore,
   type AvailableOfflineMark,
-  type CacheStore,
   type DurableAvailableOfflineStore,
   type DurableStore,
   type PendingChangeRecord,
@@ -153,8 +152,6 @@ export function useDriveItemsByIdQuery(options: {
   readonly apiClient: OutpostApiClient | null;
   /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
   readonly driveStore?: DriveReadThroughStore | null;
-  /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
-  readonly cacheStore?: CacheStore | null;
   readonly isOffline: boolean;
   readonly enabled: boolean;
 }): UseQueryResult<DriveItem[]> {
@@ -226,8 +223,6 @@ export function useAvailableOfflineItemsQuery(options: {
   readonly apiClient: OutpostApiClient | null;
   /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
   readonly driveStore?: DriveReadThroughStore | null;
-  /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
-  readonly cacheStore?: CacheStore | null;
   readonly isOffline: boolean;
   readonly enabled: boolean;
 }): UseQueryResult<DriveItem[]> {

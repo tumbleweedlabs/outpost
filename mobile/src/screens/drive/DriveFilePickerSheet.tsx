@@ -50,7 +50,7 @@ export interface DriveFilePickerSheetProps {
   readonly driveStore?: DriveReadThroughStore | null;
   /** Optional offline search store override (defaults to `useOptionalActiveWorkspace()?.stores?.search ?? null`). */
   readonly searchStore?: OfflineSearchStore | null;
-  /** Kept optional for Mail and Markdown editor prop compatibility until Drive caller cleanup (#1750). */
+  /** Kept optional for Mail and Markdown editor prop compatibility. */
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly showHidden?: boolean;
@@ -95,7 +95,6 @@ function DriveFilePickerBody({
   apiClient: apiClientProp,
   driveStore: driveStoreProp,
   searchStore: searchStoreProp,
-  cacheStore: cacheStoreProp,
   isOffline: isOfflineProp,
   showHidden = false,
   initialFolderId = null,
@@ -119,8 +118,6 @@ function DriveFilePickerBody({
     driveStoreProp !== undefined ? driveStoreProp : (workspace?.stores?.drive ?? null);
   const searchStore =
     searchStoreProp !== undefined ? searchStoreProp : (workspace?.stores?.search ?? null);
-  const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const useOfflineMode = isOffline || apiClient === null;
 
@@ -139,7 +136,6 @@ function DriveFilePickerBody({
     order: 'asc',
     showHidden,
     driveStore,
-    cacheStore,
     isOffline,
     enabled: !useOfflineMode,
   });

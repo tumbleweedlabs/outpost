@@ -21,7 +21,6 @@ import {
   driveSearchSortFor,
   type DriveSearchSort,
 } from '../../drive';
-import type { CacheStore } from '../../storage';
 import {
   DEFAULT_DRIVE_LISTING_LIMIT,
   isLocalCacheCursor,
@@ -250,8 +249,6 @@ export interface UseDriveListingOptions {
   readonly showHidden: boolean;
   /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
   readonly driveStore?: DriveReadThroughStore | null;
-  /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
-  readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly enabled?: boolean;
 }
@@ -444,8 +441,6 @@ export function useDriveFolderChildrenQuery(options: {
   readonly showHidden: boolean;
   /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
   readonly driveStore?: DriveReadThroughStore | null;
-  /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
-  readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly enabled?: boolean;
 }): UseQueryResult<DriveItem[], Error> {
@@ -566,8 +561,6 @@ export function useDriveTagsQuery(
   options?: {
     /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
     readonly driveStore?: DriveReadThroughStore | null;
-    /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
-    readonly cacheStore?: CacheStore | null;
     readonly isOffline?: boolean;
     readonly enabled?: boolean;
   },
@@ -656,8 +649,6 @@ export function useDriveTaggedQuery(options: {
   readonly order: DriveOrder;
   /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
   readonly driveStore?: DriveReadThroughStore | null;
-  /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
-  readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly enabled?: boolean;
 }): UseInfiniteQueryResult<
@@ -894,8 +885,6 @@ export function useDriveItemDetailQuery(options: {
   readonly showHidden?: boolean;
   /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
   readonly driveStore?: DriveReadThroughStore | null;
-  /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
-  readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly enabled?: boolean;
 }): UseQueryResult<DriveItem | null, Error> {

@@ -600,7 +600,6 @@ function DriveFolderPickerBody({
     parentId: current?.id ?? null,
     showHidden,
     driveStore,
-    cacheStore,
     isOffline,
     enabled: !useOfflineFolders,
   });

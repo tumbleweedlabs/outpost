@@ -266,6 +266,7 @@ export function MarkdownFilePreview({
   const queueEngine = workspace?.queueEngine ?? null;
   const durableStore = workspace?.storage?.durable ?? null;
   const driveStagingStore = workspace?.driveStagingStore ?? null;
+  const driveStore = workspace?.stores?.drive ?? null;
   const pendingUploadsDir = workspace?.storage?.layout.pendingUploadsDir ?? null;
   const canQueueOfflineEdit = queueEngine !== null && durableStore !== null;
   const { theme } = useTheme();
@@ -290,6 +291,7 @@ export function MarkdownFilePreview({
     queueEngine,
     durableStore,
     driveStagingStore,
+    driveStore,
   });
 
   // Keyed outside `['drive']`, so a Drive invalidation never reloads the open editor.
@@ -379,6 +381,7 @@ export function MarkdownFilePreview({
               baseWriteEtag: effectiveEtag,
             },
             live.driveStagingStore ?? undefined,
+            live.driveStore ?? undefined,
           );
           setSavedOfflineQueued(true);
           return { ok: true, etag: currentEtag };
