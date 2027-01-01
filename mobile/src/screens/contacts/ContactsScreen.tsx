@@ -16,6 +16,7 @@ import { FlatList, Linking, StyleSheet, Text, View } from 'react-native';
 import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
   usePullToRefresh,
@@ -38,6 +39,7 @@ import { CONTACTS_PENDING_ACTIONS, type PendingChangesEngine } from '@/queue';
 import { AddToTasksSheet } from '@/screens/tasks/AddToTasksSheet';
 import { recordRecentOpenedItem, type CacheStore } from '@/storage';
 import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
+import type { ContactsReadThroughStore } from '@/stores';
 import { setTabFocused } from '@/sync';
 import {
   ActionSheet,
@@ -145,8 +147,10 @@ export interface ContactsScreenProps {
   readonly capabilities?: CapabilitySource;
   /** Optional Instance base URL override (defaults to signed-in session `instanceUrl`). */
   readonly instanceUrl?: string | null;
-  /** Optional SQLite CacheStore override for FTS5 indexing (defaults to `ActiveWorkspace.storage.cache`). */
+  /** Optional SQLite CacheStore override for recent-opened recording and legacy mutations (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
+  /** Optional Contacts read-through store override (defaults to `activeWorkspace?.stores?.contacts ?? null`). */
+  readonly contactsStore?: ContactsReadThroughStore | null;
   /** Optional `PendingChangesEngine` override for offline deletes (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
   /** Explicit offline override for tests (defaults to Workspace runtime `reachability.status === 'offline'`). */
@@ -234,6 +238,7 @@ export function ContactsScreen({
   capabilities: capabilitiesProp,
   instanceUrl: instanceUrlProp,
   cacheStore: cacheStoreProp,
+  contactsStore: contactsStoreProp,
   queueEngine: queueEngineProp,
   isOffline: isOfflineProp,
   openUrl,
@@ -248,6 +253,7 @@ export function ContactsScreen({
 }: ContactsScreenProps = {}) {
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
@@ -271,6 +277,8 @@ export function ContactsScreen({
   const instanceUrl = instanceUrlProp !== undefined ? instanceUrlProp : sessionInstanceUrl;
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (activeWorkspace?.storage?.cache ?? null);
+  const contactsStore =
+    contactsStoreProp !== undefined ? contactsStoreProp : (appStores?.contacts ?? null);
 
   const hasUnifiedContacts = hasCapability(capabilities, MOBILE_CAPABILITIES.UNIFIED_CONTACTS);
   const hasAddressBookTrash = supportsAddressBookTrash(capabilities);
@@ -467,9 +475,10 @@ export function ContactsScreen({
     return registerContactsOverlayRenderer({
       getApiClient: () => apiClient,
       getCacheStore: () => cacheStore,
+      getContactsStore: () => contactsStore,
       onShowAllInMail: handleShowAllInMail,
     });
-  }, [apiClient, cacheStore, handleShowAllInMail]);
+  }, [apiClient, cacheStore, contactsStore, handleShowAllInMail]);
 
   // Promote `"Open in Contacts"` from #1085 OverlayDetailHost directly to the target contact.
   useOpenInAppTarget('contacts', (target) => {
@@ -479,10 +488,10 @@ export function ContactsScreen({
     }
   });
 
-  const booksQuery = useAddressBooksQuery(apiClient, { cacheStore, isOffline });
+  const booksQuery = useAddressBooksQuery(apiClient, { contactsStore, isOffline });
   const books = booksQuery.data ?? EMPTY_BOOKS;
 
-  const groupsQuery = useAllContactGroupsQuery(apiClient, books, { cacheStore, isOffline });
+  const groupsQuery = useAllContactGroupsQuery(apiClient, books, { contactsStore, isOffline });
   const groupsByBook = groupsQuery.data ?? EMPTY_GROUPS_BY_BOOK;
 
   const syncConnectionsQuery = useSyncConnectionsQuery(apiClient, !isOffline);
@@ -528,7 +537,7 @@ export function ContactsScreen({
   }, [booksById, defaultScope, groupsByBook, hasUnifiedContacts, userScope]);
 
   const indexQuery = useContactsIndexQuery(apiClient, effectiveScope, sort, {
-    cacheStore,
+    contactsStore,
     isOffline,
   });
   const listQuery = useContactsListQuery(
@@ -536,7 +545,7 @@ export function ContactsScreen({
     effectiveScope,
     sort,
     anchorCursor,
-    cacheStore,
+    contactsStore,
     { isOffline },
   );
   const trashQuery = useContactsTrashQuery(apiClient, apiClient !== null && !isOffline);
@@ -1090,7 +1099,7 @@ export function ContactsScreen({
         const cached = queryClient.getQueryData<ContactDetailResult>(
           contactsQueryKeys.detail(contact.id),
         );
-        const detail = cached ?? (await fetchContactDetail(apiClient, contact.id, cacheStore));
+        const detail = cached ?? (await fetchContactDetail(apiClient, contact.id, contactsStore));
         setSelectionMode(false);
         setSelectedIds(new Set());
         setEditorState({ mode: 'edit', contact: detail.card, etag: detail.etag });
@@ -1102,7 +1111,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, cacheStore, isOffline, queryClient],
+    [apiClient, contactsStore, isOffline, queryClient],
   );
 
   const handleAddToTasksSingleContact = useCallback((contact: ContactSummary) => {
@@ -1786,6 +1795,7 @@ export function ContactsScreen({
         groupsByBook={groupsByBook}
         apiClient={apiClient}
         cacheStore={cacheStore}
+        contactsStore={contactsStore}
         isOffline={isOffline}
         busy={mutationBusy}
         canDeleteOffline={Boolean(queueEngine)}
@@ -1888,6 +1898,7 @@ export function ContactsScreen({
           defaultBookId={defaultWritableBookId}
           apiClient={apiClient}
           cacheStore={cacheStore}
+          contactsStore={contactsStore}
           isOffline={isOffline}
           pickAndCropPhoto={pickAndCropPhoto}
           onSaved={(saved) => void handleEditorSaved(saved)}
