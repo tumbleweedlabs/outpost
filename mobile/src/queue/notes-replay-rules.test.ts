@@ -1655,6 +1655,300 @@ describe('Notes replay rules', () => {
         etag: '"sp4"',
         updated_at: '2026-12-20T09:25:00Z',
       });
+
+      // Case 3: Crash/stop recovery where the POST was dispatched (durable `dispatched: true`)
+      // and the row reset to `pending` with `attemptCount === 0`: must still call fetchScratchpad()
+      // and never roll back newer remote Scratchpad text with a stale idempotent POST response.
+      const recovered = await enqueueScratchpadAppend(harness.engine, {
+        text: 'Crash-recovered share',
+        idempotencyKey: '550e8400-e29b-41d4-a716-446655440012',
+      });
+      await harness.durableStore.updatePendingChange(recovered.id, {
+        status: 'in_flight',
+        attemptCount: 0,
+        payload: {
+          text: 'Crash-recovered share',
+          dispatched: true,
+        },
+      });
+      await harness.engine.stop();
+      await harness.engine.start();
+
+      const recoveredRow = await harness.durableStore.getPendingChangeById(recovered.id);
+      expect(recoveredRow?.status).toBe('pending');
+      expect(recoveredRow?.attemptCount).toBe(0);
+
+      ctx.storeRequests.length = 0;
+      ctx.setFetchHandler((pathname, method) => {
+        if (pathname === '/api/v1/notes/scratchpad/append' && method === 'POST') {
+          return json(
+            {
+              content: 'Stale idempotent crash response',
+              etag: '"sp5"',
+              updated_at: '2026-12-20T09:30:00Z',
+            },
+            200,
+            { ETag: '"sp5"' },
+          );
+        }
+        if (pathname === '/api/v1/notes/scratchpad' && method === 'GET') {
+          return json(
+            {
+              content: 'Newer edit written after crash',
+              etag: '"sp6"',
+              updated_at: '2026-12-20T09:35:00Z',
+            },
+            200,
+            { ETag: '"sp6"' },
+          );
+        }
+        return problem(500, 'unexpected_request');
+      });
+
+      expect((await harness.engine.flush()).counts.total).toBe(0);
+      expect(ctx.storeRequests).toEqual([
+        { url: 'https://outpost.example.test/api/v1/notes/scratchpad', method: 'GET' },
+      ]);
+      expect(await notesStore.readScratchpad()).toMatchObject({
+        content: 'Newer edit written after crash',
+        etag: '"sp6"',
+        updated_at: '2026-12-20T09:35:00Z',
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it('replay GET-only short-circuits (NOTE_RETITLE already renamed, NOTE_SAVE already saved, SCRATCHPAD_SAVE already saved) pass pre-GET writeToken so newer v2 writes committed mid-GET are never rolled back', async () => {
+    const ctx = await createStoreBackedNotesQueueHarness();
+    const { harness, notesStore } = ctx;
+    try {
+      await notesStore.upsertOfflineNotes([
+        {
+          noteId: 'nte_retitle_stale_get',
+          title: 'Old',
+          name: 'Old.md',
+          path: 'Notes/Old.md',
+          relPath: 'Old.md',
+          parentId: 'itm_root',
+          noteFolderId: 'itm_root',
+          inNoteFolder: true,
+          content: 'Body v0',
+          etag: '"e0"',
+          modifiedAt: '2026-12-20T08:00:00Z',
+        },
+        {
+          noteId: 'nte_save_stale_get',
+          title: 'Saved',
+          name: 'Saved.md',
+          path: 'Notes/Saved.md',
+          relPath: 'Saved.md',
+          parentId: 'itm_root',
+          noteFolderId: 'itm_root',
+          inNoteFolder: true,
+          content: 'Body v0',
+          etag: '"e0"',
+          modifiedAt: '2026-12-20T08:00:00Z',
+        },
+      ]);
+
+      ctx.setFetchHandler(async (pathname, method) => {
+        if (pathname === '/api/v1/notes/nte_retitle_stale_get') {
+          if (method === 'PATCH') {
+            return problem(412, 'version_conflict');
+          }
+          if (method === 'GET') {
+            // While this replay GET is in flight, a newer write commits v2 into notesStore.
+            await notesStore.upsertOfflineNotes([
+              {
+                noteId: 'nte_retitle_stale_get',
+                title: 'Newer v2 Title',
+                name: 'Newer v2 Title.md',
+                path: 'Notes/Newer v2 Title.md',
+                relPath: 'Newer v2 Title.md',
+                parentId: 'itm_root',
+                noteFolderId: 'itm_root',
+                inNoteFolder: true,
+                content: 'Newer v2 body',
+                etag: '"e2"',
+                modifiedAt: '2026-12-20T09:50:00Z',
+              },
+            ]);
+            return json(
+              {
+                id: 'nte_retitle_stale_get',
+                title: 'Target Title',
+                name: 'Target Title.md',
+                path: 'Notes/Target Title.md',
+                rel_path: 'Target Title.md',
+                parent_id: 'itm_root',
+                note_folder_id: 'itm_root',
+                in_note_folder: true,
+                content: 'Older v1 body from GET',
+                etag: '"e1"',
+                modified_at: '2026-12-20T09:40:00Z',
+              },
+              200,
+              { ETag: '"e1"' },
+            );
+          }
+        }
+        if (pathname === '/api/v1/notes/nte_save_stale_get') {
+          if (method === 'PUT') {
+            return problem(412, 'version_conflict');
+          }
+          if (method === 'GET') {
+            // While this replay GET is in flight, a newer write commits v2 into notesStore.
+            await notesStore.upsertOfflineNotes([
+              {
+                noteId: 'nte_save_stale_get',
+                title: 'Saved',
+                name: 'Saved.md',
+                path: 'Notes/Saved.md',
+                relPath: 'Saved.md',
+                parentId: 'itm_root',
+                noteFolderId: 'itm_root',
+                inNoteFolder: true,
+                content: 'Newer v2 saved body',
+                etag: '"e2"',
+                modifiedAt: '2026-12-20T09:50:00Z',
+              },
+            ]);
+            return json(
+              {
+                id: 'nte_save_stale_get',
+                title: 'Saved',
+                name: 'Saved.md',
+                path: 'Notes/Saved.md',
+                rel_path: 'Saved.md',
+                parent_id: 'itm_root',
+                note_folder_id: 'itm_root',
+                in_note_folder: true,
+                content: 'Already saved v1',
+                etag: '"e1"',
+                modified_at: '2026-12-20T09:40:00Z',
+              },
+              200,
+              { ETag: '"e1"' },
+            );
+          }
+        }
+        if (pathname === '/api/v1/notes/scratchpad') {
+          if (method === 'PUT') {
+            return problem(412, 'precondition_failed');
+          }
+          if (method === 'GET') {
+            // While this replay GET is in flight, a newer write commits Scratchpad v2.
+            await notesStore.writeScratchpad({
+              content: 'Newer Scratchpad v2',
+              etag: '"s2"',
+              updated_at: '2026-12-20T09:50:00Z',
+            });
+            return json(
+              {
+                content: 'Already saved Scratchpad v1',
+                etag: '"s1"',
+                updated_at: '2026-12-20T09:40:00Z',
+              },
+              200,
+              { ETag: '"s1"' },
+            );
+          }
+        }
+        return problem(500, 'unexpected_request');
+      });
+
+      await enqueueNoteRetitle(harness.engine, harness.notesStagingStore, {
+        serverNoteId: 'nte_retitle_stale_get',
+        ifMatch: '"e0"',
+        baseTitle: 'Old',
+        title: 'Target Title',
+      });
+      await enqueueNoteSave(harness.engine, harness.notesStagingStore, {
+        serverNoteId: 'nte_save_stale_get',
+        ifMatch: '"e0"',
+        baseContent: 'Body v0',
+        content: 'Already saved v1',
+        title: 'Saved',
+      });
+      await enqueueScratchpadSave(harness.engine, {
+        ifMatch: '"s0"',
+        baseContent: 'Initial',
+        content: 'Already saved Scratchpad v1',
+      });
+
+      expect((await harness.engine.flush()).counts.total).toBe(0);
+
+      // All three newer v2 commits must survive untouched — older GET results were dropped as stale.
+      expect(await notesStore.readNote('nte_retitle_stale_get')).toMatchObject({
+        title: 'Newer v2 Title',
+        content: 'Newer v2 body',
+        etag: '"e2"',
+      });
+      expect(await notesStore.readNote('nte_save_stale_get')).toMatchObject({
+        content: 'Newer v2 saved body',
+        etag: '"e2"',
+      });
+      expect(await notesStore.readScratchpad()).toMatchObject({
+        content: 'Newer Scratchpad v2',
+        etag: '"s2"',
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it('aborts in-flight retry refresh GETs promptly when engine.stop() runs during teardown', async () => {
+    let refreshSignal: AbortSignal | undefined;
+    let releaseRefreshStarted: (() => void) | undefined;
+    const refreshStarted = new Promise<void>((resolve) => {
+      releaseRefreshStarted = resolve;
+    });
+    const ctx = await createStoreBackedNotesQueueHarness({
+      capabilities: [MOBILE_CAPABILITIES.SCRATCHPAD_APPEND],
+      wrapNotesStore: (store) => ({
+        ...store,
+        fetchScratchpad: async (options) => {
+          refreshSignal = options?.signal;
+          releaseRefreshStarted?.();
+          await new Promise<void>((resolve) => {
+            if (!options?.signal || options.signal.aborted) {
+              resolve();
+              return;
+            }
+            options.signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          throw new Error('aborted');
+        },
+      }),
+    });
+    const { harness } = ctx;
+    try {
+      const queued = await enqueueScratchpadAppend(harness.engine, {
+        text: 'Stop mid refresh',
+        idempotencyKey: '550e8400-e29b-41d4-a716-446655440013',
+      });
+      await harness.durableStore.updatePendingChange(queued.id, {
+        payload: { text: 'Stop mid refresh', dispatched: true },
+      });
+
+      ctx.setFetchHandler((pathname, method) => {
+        if (pathname === '/api/v1/notes/scratchpad/append' && method === 'POST') {
+          return json({ content: 'Updated', etag: '"sp9"' }, 200, { ETag: '"sp9"' });
+        }
+        return problem(500, 'unexpected_request');
+      });
+
+      const flushPromise = harness.engine.flush();
+      await refreshStarted;
+      expect(refreshSignal).toBeDefined();
+      expect(refreshSignal?.aborted).toBe(false);
+
+      await harness.engine.stop();
+      await flushPromise;
+      expect(refreshSignal?.aborted).toBe(true);
+      // Because the server already accepted the POST before stop, the item still settled as succeeded.
+      expect(await harness.durableStore.getPendingChangeById(queued.id)).toBeNull();
     } finally {
       await ctx.cleanup();
     }

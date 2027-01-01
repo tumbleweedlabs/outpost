@@ -236,6 +236,14 @@ export interface ScratchpadAppendPayload {
   readonly manualReconfirmedAt?: string | null;
   /** Optional Share hand-off capture ID for traceability. */
   readonly captureId?: string;
+  /**
+   * Durably persisted before the first `POST /api/v1/notes/scratchpad/append`
+   * dispatch so crash/stop recovery (which resets `in_flight` rows to `pending`
+   * with `attemptCount === 0`) still treats a subsequent replay as a retry and
+   * refreshes via `fetchScratchpad()` instead of writing a stale idempotent
+   * response.
+   */
+  readonly dispatched?: boolean;
 }
 
 export interface NoteReplayRulesDeps {
@@ -458,6 +466,12 @@ export function registerNoteReplayRules(
         note: ServerNoteSnapshot,
         savedContent: string,
         wasMerged: boolean,
+        /**
+         * Pre-GET write-order token when `onSaved` commits a GET-only
+         * short-circuit (already saved or merge equals remote text) rather than
+         * a confirmed `PUT` response, so slower GETs never overwrite newer writes.
+         */
+        writeToken?: number,
       ) => Promise<void>;
       readonly saveConflict: (server: ServerNoteSnapshot) => Promise<void>;
       readonly conflictCode: string;
@@ -470,9 +484,10 @@ export function registerNoteReplayRules(
       note: ServerNoteSnapshot,
       savedContent: string,
       wasMerged: boolean,
+      writeToken?: number,
     ): Promise<PendingReplayOutcome> => {
       await stagingStore.deleteConflictByPendingChangeId(ctx.record.id);
-      await options.onSaved(note, savedContent, wasMerged);
+      await options.onSaved(note, savedContent, wasMerged, writeToken);
       return {
         kind: 'succeeded',
         statusCode: 200,
@@ -503,6 +518,7 @@ export function registerNoteReplayRules(
     const judgeLatest = async (
       latest: FetchNoteResult,
       canRetry: boolean,
+      preGetToken: number | undefined,
     ): Promise<
       | { readonly done: PendingReplayOutcome }
       | { readonly retryWith: string; readonly content: string; readonly merged: boolean }
@@ -514,7 +530,7 @@ export function registerNoteReplayRules(
         return { done: latest.outcome };
       }
       if (latest.note.content === payload.content) {
-        return { done: await succeededWith(latest.note, payload.content, false) };
+        return { done: await succeededWith(latest.note, payload.content, false, preGetToken) };
       }
       if (
         canRetry &&
@@ -540,6 +556,7 @@ export function registerNoteReplayRules(
                   latest.note,
                   latest.note.content,
                   latest.note.content !== payload.content,
+                  preGetToken,
                 ),
               };
             }
@@ -554,11 +571,16 @@ export function registerNoteReplayRules(
       return { done: await conflictWith(latest.note) };
     };
 
+    const fetchAndJudgeLatest = async (canRetry: boolean) => {
+      const preGetToken = notesStore?.captureFenceToken();
+      return judgeLatest(await options.fetchLatest(), canRetry, preGetToken);
+    };
+
     let etag = options.initialEtag;
     let contentToSave = payload.content;
     let merged = false;
     if (!etag) {
-      const judged = await judgeLatest(await options.fetchLatest(), true);
+      const judged = await fetchAndJudgeLatest(true);
       if ('done' in judged) {
         return judged.done;
       }
@@ -594,7 +616,7 @@ export function registerNoteReplayRules(
       if (outcome.kind !== 'conflict' || outcome.statusCode !== 412) {
         return outcome;
       }
-      const judged = await judgeLatest(await options.fetchLatest(), attempt < MAX_CONFLICT_RETRIES);
+      const judged = await fetchAndJudgeLatest(attempt < MAX_CONFLICT_RETRIES);
       if ('done' in judged) {
         return judged.done;
       }
@@ -634,7 +656,7 @@ export function registerNoteReplayRules(
         if (existing?.serverId) {
           if (notesStore) {
             await notesStore
-              .fetchNote({ noteId: existing.serverId, writeThrough: true })
+              .fetchNote({ noteId: existing.serverId, writeThrough: true, signal: ctx.signal })
               .catch(() => undefined);
           }
           return {
@@ -691,7 +713,7 @@ export function registerNoteReplayRules(
         if (notesStore) {
           if (dispatchedBefore) {
             await notesStore
-              .fetchNote({ noteId: created.id, writeThrough: true })
+              .fetchNote({ noteId: created.id, writeThrough: true, signal: ctx.signal })
               .catch(() => undefined);
           } else if (storeCtx) {
             const nowIso = new Date(ctx.nowMs()).toISOString();
@@ -745,7 +767,7 @@ export function registerNoteReplayRules(
           path: `/api/v1/notes/${encodeURIComponent(serverId)}`,
           initialEtag: knownEtag(ctx.record, target.link),
           fetchLatest: () => fetchNote(ctx as PendingReplayContext<unknown>, serverId),
-          onSaved: async (savedNote, savedContent, wasMerged) => {
+          onSaved: async (savedNote, savedContent, wasMerged, writeToken) => {
             if (wasMerged && target.linkKey) {
               // When a 3-way merge pulled in remote lines, mark the ETag untrusted
               // so any trailing queued save re-reads and merges on top instead of
@@ -773,6 +795,7 @@ export function registerNoteReplayRules(
                   {
                     fenceToken: storeCtx.fenceToken,
                     expectedGeneration: storeCtx.expectedGeneration,
+                    ...(writeToken !== undefined ? { writeToken } : {}),
                     now: nowIso,
                   },
                 )
@@ -851,6 +874,7 @@ export function registerNoteReplayRules(
         ): Promise<
           { readonly done: PendingReplayOutcome } | { readonly retryWith: string | null }
         > => {
+          const preGetToken = notesStore?.captureFenceToken();
           const latest = await fetchNote(ctx as PendingReplayContext<unknown>, serverId);
           if (latest.kind === 'not_found') {
             return {
@@ -877,6 +901,7 @@ export function registerNoteReplayRules(
                   {
                     fenceToken: storeCtx.fenceToken,
                     expectedGeneration: storeCtx.expectedGeneration,
+                    ...(preGetToken !== undefined ? { writeToken: preGetToken } : {}),
                     now: nowIso,
                   },
                 )
@@ -1234,7 +1259,7 @@ export function registerNoteReplayRules(
           path: '/api/v1/notes/scratchpad',
           initialEtag: ctx.record.ifMatch?.trim() || null,
           fetchLatest: () => fetchScratchpad(ctx as PendingReplayContext<unknown>),
-          onSaved: async (savedNote, savedContent, wasMerged) => {
+          onSaved: async (savedNote, savedContent, wasMerged, writeToken) => {
             const rawObj = asRecord(savedNote.raw);
             const updatedAt =
               typeof rawObj?.updated_at === 'string'
@@ -1249,6 +1274,7 @@ export function registerNoteReplayRules(
                     updated_at: updatedAt,
                   },
                   {
+                    ...(writeToken !== undefined ? { writeToken } : {}),
                     expectedGeneration: storeCtx.expectedGeneration,
                     now: new Date(ctx.nowMs()).toISOString(),
                   },
@@ -1333,6 +1359,24 @@ export function registerNoteReplayRules(
           }
         }
 
+        // Persist a durable `dispatched` marker before sending POST so crash/stop
+        // recovery (which resets `in_flight` rows to `pending` with `attemptCount === 0`)
+        // still treats a subsequent replay as a retry and calls `fetchScratchpad()`
+        // instead of writing a potentially stale idempotent-cached response.
+        const persisted = await durableStore.getPendingChangeById(ctx.record.id);
+        const currentPayload = persisted
+          ? ((persisted.payload as ScratchpadAppendPayload | null) ?? payload)
+          : payload;
+        const dispatchedBefore = currentPayload.dispatched === true;
+        if (!dispatchedBefore) {
+          await durableStore.updatePendingChange(ctx.record.id, {
+            payload: {
+              ...currentPayload,
+              dispatched: true,
+            } satisfies ScratchpadAppendPayload,
+          });
+        }
+
         const storeCtx = captureStoreContext();
         const response = await ctx.sendRequest('/api/v1/notes/scratchpad/append', {
           method: 'POST',
@@ -1350,8 +1394,8 @@ export function registerNoteReplayRules(
         }
         const outcome = await classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
         if (outcome.kind === 'succeeded' && notesStore) {
-          if (ctx.record.attemptCount > 0) {
-            await notesStore.fetchScratchpad().catch(() => undefined);
+          if (ctx.record.attemptCount > 0 || dispatchedBefore) {
+            await notesStore.fetchScratchpad({ signal: ctx.signal }).catch(() => undefined);
           } else if (isScratchpadDocument(outcome.data)) {
             const rawObj = asRecord(outcome.data);
             const etag =
