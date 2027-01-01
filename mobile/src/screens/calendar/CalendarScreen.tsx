@@ -236,19 +236,20 @@ function getTaskToggleSeqMap(queryClient: QueryClient): Map<string, number> {
 function buildRecoverySnapshotForProjectedItem(
   doc: CalendarEventDocument | null | undefined,
   item: ProjectedEventItem,
-  fallbackAttendees?: readonly string[],
 ) {
   return buildCalendarEventRecoverySnapshot(doc, {
     calendar_id: item.event.calendar_id || item.calendar.id,
     summary: item.event.summary || item.title,
     start: item.event.start,
     end: item.event.end,
+    wall_start: item.event.occurrence_details?.wall_start,
+    wall_end: item.event.occurrence_details?.wall_end,
     timezone: item.event.occurrence_details?.timezone ?? item.event.start_zone ?? item.sourceZone,
+    end_timezone: item.event.occurrence_details?.end_timezone,
+    start_zone: item.event.start_zone,
     description: item.event.occurrence_details?.description,
     location: item.event.occurrence_details?.location ?? item.location,
-    attendees:
-      item.event.occurrence_details?.attendees ??
-      (fallbackAttendees && fallbackAttendees.length > 0 ? fallbackAttendees : undefined),
+    attendees: item.event.occurrence_details?.attendees,
   });
 }
 
@@ -1706,11 +1707,7 @@ function CalendarScreenInner({
             showToast({ message: 'Pending Changes unavailable.', tone: 'error' });
             return;
           }
-          const recoverySnapshot = buildRecoverySnapshotForProjectedItem(
-            plan.document,
-            plan.item,
-            plan.attendees,
-          );
+          const recoverySnapshot = buildRecoverySnapshotForProjectedItem(plan.document, plan.item);
           const queuedRecord = await enqueueCalendarEventPatch(queueEngine, wave2StagingStore, {
             serverEventId: plan.item.event.id,
             ifMatch: plan.document?.etag ?? plan.item.event.etag ?? null,

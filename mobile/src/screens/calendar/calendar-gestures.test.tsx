@@ -1855,8 +1855,8 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
       recoverySnapshot: {
         calendar_id: WORK_CAL.id,
         summary: 'Architecture Review',
-        start: '2026-12-09T09:00:00Z',
-        end: '2026-12-09T10:00:00Z',
+        start: '2026-12-09T04:00:00',
+        end: '2026-12-09T05:00:00',
         timezone: 'America/New_York',
         description: 'Bring diagrams',
         location: 'Room 201',
@@ -1884,12 +1884,37 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
       recoverySnapshot: {
         calendar_id: WORK_CAL.id,
         summary: 'Architecture Review',
-        start: '2026-12-09T09:00:00Z',
-        end: '2026-12-09T10:00:00Z',
+        start: '2026-12-09T04:00:00',
+        end: '2026-12-09T05:00:00',
         timezone: 'America/New_York',
         description: 'Bring diagrams',
         location: 'Room 201',
       },
+    });
+
+    // Also verify offline timed drag resize (only `end` in patch) recovers valid wall times in one timezone!
+    await firePan2D('calendar-grid-resize-drag-evt_drag_recovery_1712', {
+      updates: [{ translationY: 60 }],
+      end: { translationY: 60 },
+    });
+    await waitFor(async () => {
+      const pending = await queueHarness!.durable.listPendingChanges();
+      expect(pending).toHaveLength(3);
+    });
+    const resizeQueued = (await queueHarness.durable.listPendingChanges()).find(
+      (item) => item.id !== dragQueued?.id && item.id !== undoQueued?.id,
+    );
+    const resizePatch = (resizeQueued?.payload as { patch?: Record<string, unknown> } | undefined)
+      ?.patch;
+    expect(resizePatch?.start).toBeUndefined();
+    expect(typeof resizePatch?.end).toBe('string');
+    const recoveredResize = buildDefaultSaveAsNewCalendarEventInput(resizeQueued!);
+    expect(recoveredResize?.event).toMatchObject({
+      calendar_id: WORK_CAL.id,
+      summary: 'Architecture Review',
+      start: '2026-12-09T09:00:00',
+      end: '2026-12-09T11:00:00',
+      timezone: 'UTC',
     });
 
     await cleanup();
@@ -1942,8 +1967,8 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
       recoverySnapshot: {
         calendar_id: WORK_CAL.id,
         summary: 'Sprint Retro',
-        start: '2026-12-09T13:00:00Z',
-        end: '2026-12-09T14:00:00Z',
+        start: '2026-12-09T07:00:00',
+        end: '2026-12-09T08:00:00',
         timezone: 'America/Chicago',
         description: 'Retro notes',
         location: 'Conf Room B',
@@ -1954,8 +1979,8 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
     expect(recoveredMove?.event).toMatchObject({
       calendar_id: personalCal.id,
       summary: 'Sprint Retro',
-      start: '2026-12-09T13:00:00Z',
-      end: '2026-12-09T14:00:00Z',
+      start: '2026-12-09T07:00:00',
+      end: '2026-12-09T08:00:00',
       timezone: 'America/Chicago',
       description: 'Retro notes',
       location: 'Conf Room B',

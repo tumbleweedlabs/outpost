@@ -1977,22 +1977,26 @@ export function CalendarEventDetailPane({
             ifMatch: activeDoc.etag,
             patch: { calendar_id: targetCalendar.id },
             recoverySnapshot: buildCalendarEventRecoverySnapshot(
-              activeDoc,
+              hasFullEventDocument ? activeDoc : null,
               item
                 ? {
                     calendar_id: item.event.calendar_id || item.calendar.id,
                     summary: item.event.summary || item.title,
                     start: item.event.start,
                     end: item.event.end,
+                    wall_start: item.event.occurrence_details?.wall_start,
+                    wall_end: item.event.occurrence_details?.wall_end,
                     timezone:
                       item.event.occurrence_details?.timezone ??
                       item.event.start_zone ??
                       item.sourceZone,
+                    end_timezone: item.event.occurrence_details?.end_timezone,
+                    start_zone: item.event.start_zone,
                     description: item.event.occurrence_details?.description,
                     location: item.event.occurrence_details?.location ?? item.location,
                     attendees: item.event.occurrence_details?.attendees,
                   }
-                : null,
+                : activeDoc,
             ),
             isRecurring: false,
             isSyncedCalendar: Boolean(isSyncedCalendar || targetCalendar.sync_connection_id),
@@ -2045,6 +2049,7 @@ export function CalendarEventDetailPane({
       detailQuery.dataUpdatedAt,
       docScopeKey,
       hasExternalGuests,
+      hasFullEventDocument,
       invalidateCalendar,
       isOffline,
       isReadOnly,

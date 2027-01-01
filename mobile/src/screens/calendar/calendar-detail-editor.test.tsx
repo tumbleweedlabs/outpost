@@ -993,13 +993,22 @@ describe('Slice 4: CalendarQuickCreateSheet -> "More options" handoff & Calendar
         recoverySnapshot: {
           calendar_id: syncedEvent.calendar_id,
           summary: syncedEvent.summary,
-          start: syncedEvent.start,
-          end: syncedEvent.end,
+          start: syncedEvent.wall_start,
+          end: syncedEvent.wall_end,
           timezone: syncedEvent.timezone,
           description: syncedEvent.description,
           location: syncedEvent.location,
           attendees: ['partner@external.example'],
         },
+      });
+      // Title-only offline editor edit recovers valid wall-time create payload (no Z/offset).
+      const titleOnlyRecovered = buildDefaultSaveAsNewCalendarEventInput(snap.items[0]!);
+      expect(titleOnlyRecovered?.event).toMatchObject({
+        calendar_id: syncedEvent.calendar_id,
+        summary: 'Partner Review (Updated)',
+        start: '2026-12-09T23:00:00',
+        end: '2026-12-10T00:00:00',
+        timezone: 'Asia/Tokyo',
       });
     } finally {
       await harness.dispose();
@@ -2869,6 +2878,8 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
         summary: 'Quarterly Offsite',
         start: '2026-12-10T14:00:00Z',
         end: '2026-12-10T15:30:00Z',
+        wall_start: '2026-12-10T06:00:00',
+        wall_end: '2026-12-10T07:30:00',
         timezone: 'America/Los_Angeles',
         description: 'Bring slides and Q4 review deck.',
         location: 'Room 402',
@@ -2909,8 +2920,8 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
         recoverySnapshot: {
           calendar_id: WORK_CAL.id,
           summary: 'Quarterly Offsite',
-          start: '2026-12-10T14:00:00Z',
-          end: '2026-12-10T15:30:00Z',
+          start: '2026-12-10T06:00:00',
+          end: '2026-12-10T07:30:00',
           timezone: 'America/Los_Angeles',
           description: 'Bring slides and Q4 review deck.',
           location: 'Room 402',
@@ -2918,14 +2929,14 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
         },
       });
 
-      // Even with zero cached rows (no cachedEvent option), Sync Issues builds a valid Save as new
-      // create payload targeting the destination calendar with all original event timing/details.
+      // Even with zero cached rows (no cachedEvent option), Sync Issues builds a valid wall-time
+      // Save as new create payload targeting the destination calendar with all original event details.
       const recovered = buildDefaultSaveAsNewCalendarEventInput(queued!);
       expect(recovered?.event).toMatchObject({
         calendar_id: targetCalendar.id,
         summary: 'Quarterly Offsite',
-        start: '2026-12-10T14:00:00Z',
-        end: '2026-12-10T15:30:00Z',
+        start: '2026-12-10T06:00:00',
+        end: '2026-12-10T07:30:00',
         timezone: 'America/Los_Angeles',
         description: 'Bring slides and Q4 review deck.',
         location: 'Room 402',

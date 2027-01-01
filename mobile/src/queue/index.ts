@@ -80,7 +80,9 @@ export {
   getCalendarResponseCapabilityNotice,
   getCalendarRsvpV2CapabilityNotice,
   isOnlineOnlyCalendarAction,
+  normalizeCalendarEventTiming,
   registerCalendarReplayRules,
+  resolveCalendarEventCreateTiming,
   type CalendarAttendeeNotificationEnqueueFields,
   type CalendarAttendeeNotificationFields,
   type CalendarEventAlarmOffsetPayload,
@@ -103,6 +105,7 @@ export {
   type EnqueueCalendarEventDeleteInput,
   type EnqueueCalendarEventPatchInput,
   type EnqueueCalendarEventResponseInput,
+  type NormalizedCalendarEventTiming,
 } from './calendar-replay-rules';
 export {
   CONTACTS_PENDING_ACTIONS,

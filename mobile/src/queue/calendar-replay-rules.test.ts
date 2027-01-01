@@ -32,6 +32,7 @@ import {
   getCalendarRsvpV2CapabilityNotice,
   isOnlineOnlyCalendarAction,
   registerCalendarReplayRules,
+  resolveCalendarEventCreateTiming,
   type CalendarEventDeletePayload,
   type CalendarEventPatchPayload,
   type CalendarEventRecoverySnapshot,
@@ -1437,8 +1438,8 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     ).toEqual({
       calendar_id: 'cal_work',
       summary: 'Design review',
-      start: '2026-12-21T15:00:00Z',
-      end: '2026-12-21T16:00:00Z',
+      start: '2026-12-21T07:00:00',
+      end: '2026-12-21T08:00:00',
       timezone: 'America/Los_Angeles',
       description: 'Agenda notes\nLine 2',
       location: 'Room 402',
@@ -1449,15 +1450,19 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
         ((persistedWithout?.payload as Record<string, unknown> | undefined) ?? {}),
     ).toBe(false);
 
-    // buildCalendarEventRecoverySnapshot merges primary document with occurrence/item fallback.
+    // buildCalendarEventRecoverySnapshot prefers wall_start/wall_end with timezone, and converts
+    // unzoned UTC instants into UTC wall times + timezone: 'UTC' (ignoring unzoned viewer wall times).
     expect(
       buildCalendarEventRecoverySnapshot(null, {
         calendar_id: 'cal_personal',
         summary: 'Dentist',
-        start: '2026-12-22T10:00:00',
-        end: '2026-12-22T11:00:00',
+        start: '2026-12-22T17:00:00Z',
+        end: '2026-12-22T18:00:00Z',
         start_zone: 'America/Denver',
         occurrence_details: {
+          wall_start: '2026-12-22T10:00:00',
+          wall_end: '2026-12-22T11:00:00',
+          timezone: 'America/Denver',
           description: 'Bring insurance card',
           location: 'Downtown Dental',
           attendees: ['frontdesk@clinic.example'],
@@ -1472,6 +1477,47 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
       description: 'Bring insurance card',
       location: 'Downtown Dental',
       attendees: ['frontdesk@clinic.example'],
+    });
+
+    expect(
+      buildCalendarEventRecoverySnapshot({
+        calendar_id: 'cal_utc',
+        summary: 'Uncached UTC Event',
+        start: '2026-12-22T17:00:00Z',
+        end: '2026-12-22T18:00:00Z',
+        wall_start: '2026-12-22T09:00:00',
+        wall_end: '2026-12-22T10:00:00',
+      }),
+    ).toEqual({
+      calendar_id: 'cal_utc',
+      summary: 'Uncached UTC Event',
+      start: '2026-12-22T17:00:00',
+      end: '2026-12-22T18:00:00',
+      timezone: 'UTC',
+    });
+
+    // resolveCalendarEventCreateTiming keeps start & end in the same timezone on partial resize
+    // patches (even across zones) and omits timezone when converting to all-day.
+    expect(
+      resolveCalendarEventCreateTiming(
+        { end: '2026-12-09T06:00:00', timezone: 'America/New_York' },
+        { start: '2026-12-09T09:00:00', end: '2026-12-09T10:00:00', timezone: 'UTC' },
+        null,
+      ),
+    ).toEqual({
+      start: '2026-12-09T04:00:00',
+      end: '2026-12-09T06:00:00',
+      timezone: 'America/New_York',
+    });
+    expect(
+      resolveCalendarEventCreateTiming(
+        { start: '2026-12-10', end: '2026-12-11' },
+        { start: '2026-12-09T09:00:00', end: '2026-12-09T10:00:00', timezone: 'America/New_York' },
+        null,
+      ),
+    ).toEqual({
+      start: '2026-12-10',
+      end: '2026-12-11',
     });
 
     // Replaying the patch sends strictly payload.patch (never recoverySnapshot) and does not hold.
