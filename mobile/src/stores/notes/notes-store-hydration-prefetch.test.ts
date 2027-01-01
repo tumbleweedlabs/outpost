@@ -468,7 +468,12 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
     // response, so prune MUST skip it because its committed write epoch is newer!
     await harness.store.writeNoteDocument(
       toNoteDocument(
-        makeMockNote('nt_live_created', 'Live Created', 'brand new live body', '2026-12-21T00:00:00Z'),
+        makeMockNote(
+          'nt_live_created',
+          'Live Created',
+          'brand new live body',
+          '2026-12-21T00:00:00Z',
+        ),
       ),
       { confirmedMutation: true },
     );
@@ -639,7 +644,12 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
     // A newer live save commits for `nt_missing_raced` while the batch is in flight.
     await harness.store.writeNoteDocument(
       toNoteDocument(
-        makeMockNote('nt_missing_raced', 'Missing Raced', 'fresh live save', '2026-12-22T00:00:00Z'),
+        makeMockNote(
+          'nt_missing_raced',
+          'Missing Raced',
+          'fresh live save',
+          '2026-12-22T00:00:00Z',
+        ),
       ),
       { confirmedMutation: true },
     );
@@ -928,7 +938,12 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
 
     // Also verify thrown network error commits sibling in same wave via Promise.allSettled.
     singleCalls.length = 0;
-    const noteOk2 = makeMockNote('nt_ok2', 'Ok 2', 'saved despite sibling throw', '2026-12-20T12:00:00Z');
+    const noteOk2 = makeMockNote(
+      'nt_ok2',
+      'Ok 2',
+      'saved despite sibling throw',
+      '2026-12-20T12:00:00Z',
+    );
     harness.setHandler(async (req) => {
       if (req.url.pathname === '/api/v1/notes/nt_ok2' && req.method === 'GET') {
         singleCalls.push('nt_ok2');
@@ -944,13 +959,16 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
       harness.store.refreshNoteIds(['nt_ok2', 'nt_net_fail', 'nt_wave2']),
     ).rejects.toThrow('network down');
     expect(singleCalls).toEqual(['nt_ok2', 'nt_net_fail']);
-    expect((await harness.store.readNote('nt_ok2'))?.content).toBe(
-      'saved despite sibling throw',
-    );
+    expect((await harness.store.readNote('nt_ok2'))?.content).toBe('saved despite sibling throw');
   });
 
   it('retries transient truncated-only batch responses once, falls back persistent truncated-only IDs to single-note GETs, and continues remaining chunks', async () => {
-    const note1 = makeMockNote('nt_transient', 'Transient', 'transient body', '2026-12-20T10:00:00Z');
+    const note1 = makeMockNote(
+      'nt_transient',
+      'Transient',
+      'transient body',
+      '2026-12-20T10:00:00Z',
+    );
     const note2 = makeMockNote('nt_stuck', 'Stuck', 'stuck body #fallback', '2026-12-20T10:01:00Z');
     const note3 = makeMockNote('nt_rest', 'Rest', 'rest chunk body', '2026-12-20T10:02:00Z');
     const batchCalls: string[][] = [];
@@ -1028,9 +1046,7 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
       if (req.url.pathname === '/api/v1/notes' && req.method === 'GET') {
         controller.abort();
         return jsonResponse({
-          items: [
-            toListedNote(makeMockNote('nt_other', 'Other', 'other', '2026-12-20T00:00:00Z')),
-          ],
+          items: [toListedNote(makeMockNote('nt_other', 'Other', 'other', '2026-12-20T00:00:00Z'))],
           has_more: true,
           next_cursor: 'cur_2',
         });
@@ -1081,7 +1097,10 @@ describe('NotesReadThroughStore — two-table Drive filtering, coalesced sync re
 
   it('filters refreshNoteIds through the canonical two-table lookupKnownNonNoteDriveIds seam (drive_cached_items + drive_search_items, bulk precedence, empty extension preserved)', async () => {
     const notes = new Map<string, MockServerNote>([
-      ['nt_md_bulk', makeMockNote('nt_md_bulk', 'Bulk MD', 'markdown body', '2026-12-20T10:00:00Z')],
+      [
+        'nt_md_bulk',
+        makeMockNote('nt_md_bulk', 'Bulk MD', 'markdown body', '2026-12-20T10:00:00Z'),
+      ],
       ['nt_no_ext', makeMockNote('nt_no_ext', 'No Ext', 'no ext body', '2026-12-20T10:00:00Z')],
       ['nt_uncached', makeMockNote('nt_uncached', 'Uncached', 'new note', '2026-12-20T10:00:00Z')],
     ]);
@@ -1642,9 +1661,9 @@ describe('NotesReadThroughStore — 5-step prefetchBackground (#1764)', () => {
     // Only Step 2 called GET /api/v1/notes (limit=100), never hydrateAll (limit=200).
     expect(notesListLimits).toEqual(['100']);
     const offlineEvent = events.find((e) => e.kind === 'offline_summaries');
-    expect(offlineEvent?.kind === 'offline_summaries' && offlineEvent.summaries.map((s) => s.noteId)).toEqual([
-      'nt_cached',
-    ]);
+    expect(
+      offlineEvent?.kind === 'offline_summaries' && offlineEvent.summaries.map((s) => s.noteId),
+    ).toEqual(['nt_cached']);
 
     // When `hydrateAllBodies: false` is waiting on an unrelated in-flight refresh,
     // aborting the caller's signal resolves prefetch immediately instead of hanging.

@@ -684,7 +684,10 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
       1,
     );
     assert.ok(await getServerNote(session, sharedNote.id), 'held delete never reached the server');
-    assert.ok(await stores.notes.readNote(sharedNote.id), 'held delete stays cached in stores.notes');
+    assert.ok(
+      await stores.notes.readNote(sharedNote.id),
+      'held delete stays cached in stores.notes',
+    );
     await confirmNoteDeleteRevokesShares(engine, heldDelete.id);
     assert.equal((await engine.flush({ ignoreBackoff: true })).counts.total, 0);
     assert.equal(await getServerNote(session, sharedNote.id), null);

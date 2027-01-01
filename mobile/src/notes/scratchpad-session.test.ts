@@ -980,7 +980,11 @@ describe('ScratchpadSession', () => {
         }
         getStarted();
         await getGate;
-        return { content: 'Stale GET after upgrade', etag: '"s1"', updated_at: '2026-12-20T08:01:00Z' };
+        return {
+          content: 'Stale GET after upgrade',
+          etag: '"s1"',
+          updated_at: '2026-12-20T08:01:00Z',
+        };
       },
     };
     const tokenlessCache: ScratchpadOfflineCache = {
@@ -1174,8 +1178,9 @@ describe('useScratchpadSession', () => {
         children,
       );
 
-    let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useScratchpadSession>, unknown>>> | null =
-      null;
+    let hook: Awaited<
+      ReturnType<typeof renderHook<ReturnType<typeof useScratchpadSession>, unknown>>
+    > | null = null;
     try {
       hook = await renderHook(() => useScratchpadSession(), { wrapper });
       // Opens immediately from stores.notes cache while the network GET is still gated.

@@ -38,10 +38,7 @@ import {
   upsertNotesOfflineTextTx,
   type NoteOfflineUpsertInput,
 } from './notes-sqlite';
-import {
-  createNotesWriteOrderTracker,
-  type NotesWriteOrderTracker,
-} from './notes-write-epoch';
+import { createNotesWriteOrderTracker, type NotesWriteOrderTracker } from './notes-write-epoch';
 
 function jsonResponse(
   body: unknown,
@@ -56,9 +53,7 @@ function jsonResponse(
   });
 }
 
-function makeNoteDoc(
-  overrides: Partial<NoteDocument> & Pick<NoteDocument, 'id'>,
-): NoteDocument {
+function makeNoteDoc(overrides: Partial<NoteDocument> & Pick<NoteDocument, 'id'>): NoteDocument {
   const content = overrides.content ?? `# Title\n\nBody for ${overrides.id}`;
   return {
     title: overrides.title ?? `Note ${overrides.id}`,
@@ -373,24 +368,24 @@ describe('Notes store Instance fetch-and-cache operations (#1762)', () => {
           next_cursor: null,
         }),
       );
-      level1Gates.get('sub_b')!.resolve(
-        jsonResponse({ detail: 'Folder vanished' }, { status: 404 }),
-      );
+      level1Gates
+        .get('sub_b')!
+        .resolve(jsonResponse({ detail: 'Folder vanished' }, { status: 404 }));
       await subCStarted.promise;
 
       // Now sub_c is dispatched.
       expect(activeSubfolderRequests).toBe(1);
-      level1Gates.get('sub_c')!.resolve(
-        jsonResponse({ items: [], has_more: false, next_cursor: null }),
-      );
+      level1Gates
+        .get('sub_c')!
+        .resolve(jsonResponse({ items: [], has_more: false, next_cursor: null }));
 
       const res = await fetchPromise;
       expect(peakSubfolderConcurrency).toBe(2);
       expect(subfolderPriorityHeaders.every((v) => v === 'background')).toBe(true);
       // sub_leaf had has_subfolders: false so it was never queried for children.
-      expect(
-        fgRequests.some((r) => r.url.searchParams.get('parent_id') === 'sub_leaf'),
-      ).toBe(false);
+      expect(fgRequests.some((r) => r.url.searchParams.get('parent_id') === 'sub_leaf')).toBe(
+        false,
+      );
       expect(bgRequests).toHaveLength(0);
 
       expect(res.latestSeq).toBe('498');
@@ -1237,7 +1232,10 @@ describe('Notes store Instance fetch-and-cache operations (#1762)', () => {
         etag: '"sp-2"',
         updated_at: '2026-04-12T09:00:00.000Z',
       };
-      const saveOutcome = await writeScratchpadInStore({ core: env.core, writeOrder }, newerSaveDoc);
+      const saveOutcome = await writeScratchpadInStore(
+        { core: env.core, writeOrder },
+        newerSaveDoc,
+      );
       expect(saveOutcome.ok).toBe(true);
       expect(saveOutcome.written).toBe(true);
       expect(await readScratchpadFromStore(env.core)).toEqual(newerSaveDoc);

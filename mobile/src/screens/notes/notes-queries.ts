@@ -14,15 +14,17 @@ import {
   useSeedQueryFromCache,
   type WorkspaceRuntimeSnapshot,
 } from '@/core';
-import { MOBILE_REQUEST_PRIORITY_HEADER } from '@/core/http';
 import { useMeCapabilitiesQuery } from '@/settings/me-capabilities';
-import type { NotesReadThroughStore } from '@/stores';
+import {
+  fetchNoteFolderTreeOnline,
+  fetchNoteTagsInStore,
+  fetchNotesPageInStore,
+  type NotesReadThroughStore,
+} from '@/stores';
 
 import {
   ALL_NOTES_SCOPE,
   NEEDS_CONNECTION_LABEL,
-  NOTE_FOLDER_LISTING_CONCURRENCY,
-  NOTE_FOLDER_TREE_LIMIT,
   NOTES_FOLDERS_SNAPSHOT_KEY,
   NOTES_LAST_NOTE_KEY,
   NOTES_LAST_SCOPE_KEY,
@@ -72,8 +74,6 @@ import {
 export {
   ALL_NOTES_SCOPE,
   NEEDS_CONNECTION_LABEL,
-  NOTE_FOLDER_LISTING_CONCURRENCY,
-  NOTE_FOLDER_TREE_LIMIT,
   NOTES_FOLDERS_SNAPSHOT_KEY,
   NOTES_LAST_NOTE_KEY,
   NOTES_LAST_SCOPE_KEY,
@@ -131,134 +131,6 @@ function timeMs(value: string | null | undefined): number {
 // -----------------------------------------------------------------------------
 // Network
 // -----------------------------------------------------------------------------
-
-export async function fetchNoteFolders(
-  apiClient: OutpostApiClient,
-  signal?: AbortSignal,
-): Promise<NoteFolderList> {
-  const result = await apiClient.GET('/api/v1/notes/folders', { signal });
-  if (!result.response.ok || !result.data) {
-    throw new NotesRequestError(
-      result.response.status,
-      notesProblemMessage(result.error, 'Could not load Note folders.'),
-    );
-  }
-  return result.data;
-}
-
-type FolderListingItem = { id: string; name: string; path: string; has_subfolders?: boolean };
-
-async function fetchSubfolders(
-  apiClient: OutpostApiClient,
-  parentId: string,
-  signal?: AbortSignal,
-): Promise<FolderListingItem[]> {
-  const out: FolderListingItem[] = [];
-  let cursor: string | undefined;
-  do {
-    const result = await apiClient.GET('/api/v1/drive/items', {
-      signal,
-      headers: { [MOBILE_REQUEST_PRIORITY_HEADER]: 'background' },
-      params: { query: { parent_id: parentId, folders_only: true, ...(cursor ? { cursor } : {}) } },
-    });
-    if (result.response.status === 404) {
-      // The folder went away between levels: skip it, keep the rest of the tree.
-      return out;
-    }
-    if (!result.response.ok || !result.data) {
-      throw new NotesRequestError(
-        result.response.status,
-        notesProblemMessage(result.error, 'Could not load Note folders.'),
-      );
-    }
-    for (const item of result.data.items ?? []) {
-      if (item.kind === 'folder') {
-        out.push({
-          id: item.id,
-          name: item.name,
-          path: item.path,
-          has_subfolders: item.has_subfolders,
-        });
-      }
-    }
-    cursor = result.data.next_cursor ?? undefined;
-  } while (cursor);
-  return out;
-}
-
-/**
- * The registered Note Folders (from `/api/v1/notes/folders`, with note counts)
- * followed by every folder inside them. The Notes endpoint lists only the
- * registered roots, so the folders inside come from the Drive folder listing,
- * level by level, as the web Notes tree loads them.
- */
-export async function fetchNoteFolderTree(
-  apiClient: OutpostApiClient,
-  signal?: AbortSignal,
-): Promise<NoteFolderList> {
-  const list = await fetchNoteFolders(apiClient, signal);
-  const roots = list.items ?? [];
-  const seen = new Set(roots.map((folder) => folder.id));
-  const inside: NoteFolder[] = [];
-  let frontier = roots.map((folder) => folder.id);
-  while (frontier.length > 0 && seen.size < NOTE_FOLDER_TREE_LIMIT) {
-    const next: string[] = [];
-    for (let i = 0; i < frontier.length; i += NOTE_FOLDER_LISTING_CONCURRENCY) {
-      const batch = frontier.slice(i, i + NOTE_FOLDER_LISTING_CONCURRENCY);
-      const levels = await Promise.all(batch.map((id) => fetchSubfolders(apiClient, id, signal)));
-      for (const child of levels.flat()) {
-        if (seen.has(child.id) || seen.size >= NOTE_FOLDER_TREE_LIMIT) {
-          continue;
-        }
-        seen.add(child.id);
-        inside.push({ id: child.id, name: child.name, path: child.path });
-        if (child.has_subfolders !== false) {
-          next.push(child.id);
-        }
-      }
-    }
-    frontier = next;
-  }
-  return { ...list, items: [...roots, ...inside] };
-}
-
-export async function fetchNotesPage(
-  apiClient: OutpostApiClient,
-  request: NotesListRequest,
-  cursor: string | undefined,
-  signal?: AbortSignal,
-): Promise<components['schemas']['NoteList']> {
-  const result = await apiClient.GET('/api/v1/notes', {
-    signal,
-    params: {
-      query: buildNotesListQueryParams(request, cursor),
-    },
-  });
-  if (!result.response.ok || !result.data) {
-    throw new NotesRequestError(
-      result.response.status,
-      notesProblemMessage(result.error, 'Could not load notes.'),
-    );
-  }
-  return result.data;
-}
-
-export async function fetchNoteTags(
-  apiClient: OutpostApiClient,
-  signal?: AbortSignal,
-): Promise<NotesTagCount[]> {
-  const result = await apiClient.GET('/api/v1/notes/tags', {
-    signal,
-    params: { query: { sort: 'count', limit: 200 } },
-  });
-  if (!result.response.ok || !result.data) {
-    throw new NotesRequestError(
-      result.response.status,
-      notesProblemMessage(result.error, 'Could not load tags.'),
-    );
-  }
-  return (result.data.items ?? []).map((tag) => ({ tag: tag.path, count: tag.count }));
-}
 
 const TRASH_PAGE_CAP = 10;
 
@@ -436,7 +308,7 @@ export function useNotesLibrary({
                 backgroundCacheWrite: true,
               })
             ).data
-          : await fetchNoteFolderTree(apiClient!, signal);
+          : (await fetchNoteFolderTreeOnline(apiClient!, { signal })).data;
         queryClient.setQueryData(foldersSnapshotKey, list);
         return list;
       } catch (error) {
@@ -539,7 +411,17 @@ export function useNotesLibrary({
               capabilities: effectiveCapabilities,
             })
           ).data
-        : await fetchNotesPage(apiClient!, request, pageParam, signal),
+        : (
+            await fetchNotesPageInStore(
+              { apiClient: apiClient!, backgroundApiClient: apiClient! },
+              {
+                request,
+                cursor: pageParam,
+                signal,
+                capabilities: effectiveCapabilities,
+              },
+            )
+          ).data,
   });
 
   useSeedQueryFromCache<NotesTagCount[]>({
@@ -565,7 +447,12 @@ export function useNotesLibrary({
     queryFn: async ({ signal }) =>
       notesStore
         ? (await notesStore.fetchTags({ signal })).data
-        : await fetchNoteTags(apiClient!, signal),
+        : (
+            await fetchNoteTagsInStore(
+              { apiClient: apiClient!, backgroundApiClient: apiClient! },
+              { signal },
+            )
+          ).data,
   });
 
   const offlineItems = offlineQuery.data;
@@ -694,12 +581,12 @@ export function useNotesLibrary({
 
   const handleRefetch = useCallback(async () => {
     await Promise.all([
-      refetchOffline(),
-      live ? refetchFolders() : Promise.resolve(),
+      notesStore !== null ? refetchOffline() : Promise.resolve(),
+      live || notesStore !== null ? refetchFolders() : Promise.resolve(),
       listEnabled ? refetchList() : Promise.resolve(),
       live ? refetchTags() : Promise.resolve(),
     ]);
-  }, [listEnabled, live, refetchFolders, refetchList, refetchOffline, refetchTags]);
+  }, [listEnabled, live, notesStore, refetchFolders, refetchList, refetchOffline, refetchTags]);
 
   return {
     folders,

@@ -673,10 +673,7 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
       },
     }).notes;
 
-    const { view } = await renderOverlay(
-      { apiClient: server.apiClient, notesStore },
-      queryClient,
-    );
+    const { view } = await renderOverlay({ apiClient: server.apiClient, notesStore }, queryClient);
 
     try {
       await fireEvent.press(screen.getByTestId('note-editor-menu'));
@@ -778,10 +775,7 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
       },
     }).notes;
 
-    const { view } = await renderOverlay(
-      { apiClient: server.apiClient, notesStore },
-      queryClient,
-    );
+    const { view } = await renderOverlay({ apiClient: server.apiClient, notesStore }, queryClient);
 
     try {
       await waitFor(() => {
@@ -796,6 +790,90 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
 
       await fireEvent.press(screen.getByTestId('note-editor-menu'));
       await waitFor(() => expect(screen.getByTestId('note-actions-sheet-unpin')).toBeTruthy());
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
+  });
+
+  it('loads overlay folders online when notesStore === null (storage_error / signed_in_hydrating)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const request = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(request.url);
+      if (request.method === 'GET' && url.pathname === '/api/v1/notes/nte_plan') {
+        return new Response(
+          JSON.stringify({
+            id: 'nte_plan',
+            title: 'Launch plan',
+            name: 'Launch plan.md',
+            path: 'Notes/Work/Launch plan.md',
+            rel_path: 'Work/Launch plan.md',
+            parent_id: 'itm_work',
+            note_folder_id: 'itm_root',
+            in_note_folder: true,
+            content: PLAN_CONTENT,
+            etag: '"v1"',
+            modified_at: '2026-12-10T10:00:00Z',
+            size_bytes: PLAN_CONTENT.length,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"v1"' } },
+        );
+      }
+      if (request.method === 'GET' && url.pathname === '/api/v1/notes/folders') {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: 'itm_root', name: 'Notes', path: 'Notes' }],
+            note_counts: [],
+            pinned_count: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (request.method === 'GET' && url.pathname === '/api/v1/drive/items') {
+        const parentId = url.searchParams.get('parent_id');
+        return new Response(
+          JSON.stringify({
+            items:
+              parentId === 'itm_root'
+                ? [
+                    {
+                      id: 'itm_online_only',
+                      kind: 'folder',
+                      name: 'Online Recovery',
+                      path: 'Notes/Online Recovery',
+                      has_subfolders: false,
+                    },
+                  ]
+                : [],
+            next_cursor: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ title: 'Not found', status: 404 }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+    });
+
+    const { view } = await renderOverlay(
+      { apiClient, notesStore: null, cacheStore: null },
+      queryClient,
+    );
+
+    try {
+      await fireEvent.press(screen.getByTestId('note-editor-menu'));
+      await fireEvent.press(await screen.findByTestId('note-actions-sheet-move'));
+      await waitFor(() =>
+        expect(screen.getByTestId('note-move-sheet-itm_online_only')).toBeTruthy(),
+      );
     } finally {
       await view.unmount();
       queryClient.clear();

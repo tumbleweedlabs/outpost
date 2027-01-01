@@ -6,10 +6,7 @@ import {
   createSyncReconcileCoordinator,
   type SyncReconcileCoordinator,
 } from '../core/reconcile-coordinator';
-import {
-  createStoreCoreTestContext,
-  type StoreCoreTestContext,
-} from '../core/test-harness';
+import { createStoreCoreTestContext, type StoreCoreTestContext } from '../core/test-harness';
 import { createDriveReadThroughStore } from '../drive/drive-store';
 import { readNoteFromStore } from './notes-reads';
 import {
@@ -17,10 +14,7 @@ import {
   type NotesProjectionOperations,
 } from './notes-projections-reconcile';
 import type { NoteOfflineUpsertInput } from './notes-sqlite';
-import {
-  createNotesWriteOrderTracker,
-  type NotesWriteOrderTracker,
-} from './notes-write-epoch';
+import { createNotesWriteOrderTracker, type NotesWriteOrderTracker } from './notes-write-epoch';
 
 type NoteDocument = components['schemas']['NoteDocument'];
 
@@ -327,7 +321,12 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
   it('upsertOfflineNotes deduplicates last-wins, enforces maxBytes LRU, and supports offline Trash + Undo restore superseding delete fences', async () => {
     const seeded = await ops.upsertOfflineNotes([
       makeOfflineNoteInput({ noteId: 'nte_1', title: 'Draft 1', content: 'first' }),
-      makeOfflineNoteInput({ noteId: 'nte_1', title: 'Final 1', content: 'second', tags: ['undo'] }),
+      makeOfflineNoteInput({
+        noteId: 'nte_1',
+        title: 'Final 1',
+        content: 'second',
+        tags: ['undo'],
+      }),
       makeOfflineNoteInput({ noteId: 'nte_2', title: 'Keep 2', content: 'keep' }),
     ]);
     expect(seeded).toMatchObject({
@@ -423,7 +422,13 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
     // When maxBytes immediately evicts the just-written row in the same tx,
     // writtenCount reflects retained rows (0) and evictedIds reports the evicted ID.
     const overCap = await ops.upsertOfflineNotes(
-      [makeOfflineNoteInput({ noteId: 'nte_too_big', content: '0123456789abcdef', contentBytes: 64 })],
+      [
+        makeOfflineNoteInput({
+          noteId: 'nte_too_big',
+          content: '0123456789abcdef',
+          contentBytes: 64,
+        }),
+      ],
       { maxBytes: 16 },
     );
     expect(overCap).toMatchObject({
@@ -547,9 +552,7 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
 
     // Non-fenced eviction with clearRecents: false removes notes_offline_text only and leaves fence + recents untouched.
     const beforeNonFenced = env.core.fences.captureFetchToken();
-    expect(
-      await ops.evictNotes(['nte_keep_rec'], { fence: false, clearRecents: false }),
-    ).toBe(1);
+    expect(await ops.evictNotes(['nte_keep_rec'], { fence: false, clearRecents: false })).toBe(1);
     expect(await readNoteFromStore({ cache: env.cache }, 'nte_keep_rec')).toBeNull();
     expect(env.core.fences.isIdFenced('notes', 'nte_keep_rec', beforeNonFenced)).toBe(false);
     const keepRecentRows = await env.cache.withDatabase((db) =>
@@ -1100,13 +1103,37 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
 
     // 1. note_pin upsert sets pinned=1 without deleting or fencing, and records markEpoch post-commit.
     const pinMark = coordinator.markSyncTombstones([
-      { seq: 1, pillar: 'notes', resource_type: 'note_pin', resource_id: 'nte_pin_1', op: 'upsert' },
-      { seq: 2, pillar: 'notes', resource_type: 'note_pin', resource_id: 'nte_pin_2', op: 'delete' },
+      {
+        seq: 1,
+        pillar: 'notes',
+        resource_type: 'note_pin',
+        resource_id: 'nte_pin_1',
+        op: 'upsert',
+      },
+      {
+        seq: 2,
+        pillar: 'notes',
+        resource_type: 'note_pin',
+        resource_id: 'nte_pin_2',
+        op: 'delete',
+      },
     ]);
     const reconcileRes = await coordinator.reconcileSyncChanges(
       [
-        { seq: 1, pillar: 'notes', resource_type: 'note_pin', resource_id: 'nte_pin_1', op: 'upsert' },
-        { seq: 2, pillar: 'notes', resource_type: 'note_pin', resource_id: 'nte_pin_2', op: 'delete' },
+        {
+          seq: 1,
+          pillar: 'notes',
+          resource_type: 'note_pin',
+          resource_id: 'nte_pin_1',
+          op: 'upsert',
+        },
+        {
+          seq: 2,
+          pillar: 'notes',
+          resource_type: 'note_pin',
+          resource_id: 'nte_pin_2',
+          op: 'delete',
+        },
       ],
       { tombstoneMark: pinMark },
     );
@@ -1178,7 +1205,13 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
       },
     });
     const rbRes = await rbCoordinator.reconcileSyncChanges([
-      { seq: 10, pillar: 'notes', resource_type: 'note_pin', resource_id: 'nte_pin_rb', op: 'upsert' },
+      {
+        seq: 10,
+        pillar: 'notes',
+        resource_type: 'note_pin',
+        resource_id: 'nte_pin_rb',
+        op: 'upsert',
+      },
       { seq: 11, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_boom', op: 'delete' },
     ]);
     expect(rbRes).toMatchObject({ ok: false, skipped: true, stoppedReason: 'disk_full' });
@@ -1461,9 +1494,9 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
     expect((await readNoteFromStore({ cache: env.cache }, 'nte_m2_single'))?.content).toBe(
       'restored single body',
     );
-    expect(
-      (await readNoteFromStore({ cache: env.cache }, 'nte_m2_folder_restored'))?.content,
-    ).toBe('restored folder child body');
+    expect((await readNoteFromStore({ cache: env.cache }, 'nte_m2_folder_restored'))?.content).toBe(
+      'restored folder child body',
+    );
     expect(await readNoteFromStore({ cache: env.cache }, 'nte_m2_folder_stale')).toBeNull();
     expect(
       env.core.fences.isIdFenced('notes', 'nte_m2_folder_restored', staleDeleteMark.markEpoch),

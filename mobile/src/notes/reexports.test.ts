@@ -32,21 +32,11 @@ import {
   trashEntryFolder as screenTrashEntryFolder,
   trashEntryName as screenTrashEntryName,
 } from '../screens/notes/notes-queries';
-import {
-  DEFAULT_NOTES_BATCH_SIZE as HYDRATOR_DEFAULT_NOTES_BATCH_SIZE,
-  DEFAULT_NOTES_FALLBACK_CONCURRENCY as HYDRATOR_DEFAULT_NOTES_FALLBACK_CONCURRENCY,
-  DEFAULT_OFFLINE_NOTES_MAX_BYTES as HYDRATOR_DEFAULT_OFFLINE_NOTES_MAX_BYTES,
-} from '../storage/notes-offline-hydrator';
-import { OFFLINE_NOTE_PREVIEW_CHARS as LIST_OFFLINE_NOTE_PREVIEW_CHARS } from '../storage/notes-offline-list';
 import { SCRATCHPAD_OFFLINE_CACHE_KEY as SCRATCHPAD_SESSION_CACHE_KEY } from './scratchpad-session';
 
 import {
-  DEFAULT_NOTES_BATCH_SIZE,
-  DEFAULT_NOTES_FALLBACK_CONCURRENCY,
-  DEFAULT_OFFLINE_NOTES_MAX_BYTES,
   NOTES_QUERY_KEYS,
   NotesRequestError,
-  OFFLINE_NOTE_PREVIEW_CHARS,
   SCRATCHPAD_OFFLINE_CACHE_KEY,
   aggregateNoteTags,
   applyInlineNoteTags,
@@ -78,7 +68,7 @@ import {
 } from './index';
 
 describe('Notes pure module re-exports preserve zero-churn caller compatibility (#1759)', () => {
-  it('re-exports identical symbol references from screens, formatting, tags, replay rules, scratchpad, and storage', () => {
+  it('re-exports identical symbol references from screens, formatting, tags, replay rules, and scratchpad', () => {
     expect(SCREEN_NOTES_QUERY_KEYS).toBe(NOTES_QUERY_KEYS);
     expect(ScreenNotesRequestError).toBe(NotesRequestError);
     expect(screenIsLikelyNotesNetworkError).toBe(isLikelyNotesNetworkError);
@@ -112,10 +102,5 @@ describe('Notes pure module re-exports preserve zero-churn caller compatibility 
 
     expect(REPLAY_SCRATCHPAD_OFFLINE_CACHE_KEY).toBe(SCRATCHPAD_OFFLINE_CACHE_KEY);
     expect(SCRATCHPAD_SESSION_CACHE_KEY).toBe(SCRATCHPAD_OFFLINE_CACHE_KEY);
-
-    expect(HYDRATOR_DEFAULT_OFFLINE_NOTES_MAX_BYTES).toBe(DEFAULT_OFFLINE_NOTES_MAX_BYTES);
-    expect(HYDRATOR_DEFAULT_NOTES_BATCH_SIZE).toBe(DEFAULT_NOTES_BATCH_SIZE);
-    expect(HYDRATOR_DEFAULT_NOTES_FALLBACK_CONCURRENCY).toBe(DEFAULT_NOTES_FALLBACK_CONCURRENCY);
-    expect(LIST_OFFLINE_NOTE_PREVIEW_CHARS).toBe(OFFLINE_NOTE_PREVIEW_CHARS);
   });
 });

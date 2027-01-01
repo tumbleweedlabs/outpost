@@ -22,24 +22,6 @@ export {
   type RegisterAutomaticCacheFileInput,
 } from './automatic-file-cache';
 export {
-  DEFAULT_NOTES_BATCH_SIZE,
-  DEFAULT_NOTES_FALLBACK_CONCURRENCY,
-  DEFAULT_OFFLINE_NOTES_MAX_BYTES,
-  createOfflineNotesHydrator,
-  extractNoteIdsToRefreshFromSyncChanges,
-  type CreateOfflineNotesHydratorOptions,
-  type HydrateNotesResult,
-  type NoteHydrationMode,
-  type OfflineNotesHydrator,
-  type OfflineNotesUsage,
-} from './notes-offline-hydrator';
-export {
-  OFFLINE_NOTE_PREVIEW_CHARS,
-  listOfflineNoteSummaries,
-  setOfflineNotePinned,
-  type NoteOfflineSummary,
-} from './notes-offline-list';
-export {
   createDiskFullGuard,
   isDiskFullError,
   runWithDiskFullGuard,

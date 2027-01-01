@@ -1706,7 +1706,9 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
         if (url.pathname === '/api/v1/notes/folders') {
           alphaFolderCall += 1;
           return jsonResponse(
-            makeNoteFolderList(alphaFolderCall === 1 ? 'Alpha Folders v2' : 'Alpha Folders Stale v1'),
+            makeNoteFolderList(
+              alphaFolderCall === 1 ? 'Alpha Folders v2' : 'Alpha Folders Stale v1',
+            ),
           );
         }
         return jsonResponse({}, 404);
@@ -1792,9 +1794,7 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       ).toEqual(['nt_fence_shared']);
 
       // Confirmed HTTP 404 on bundle A must not fence bundle B's identical Note ID.
-      await expect(
-        bundleA.stores.notes.fetchNote({ noteId: 'nt_404_shared' }),
-      ).rejects.toThrow();
+      await expect(bundleA.stores.notes.fetchNote({ noteId: 'nt_404_shared' })).rejects.toThrow();
       const res404B = await bundleB.stores.notes.fetchNote({ noteId: 'nt_404_shared' });
       expect(res404B.cacheWrite.committed).toBe(true);
       expect((await bundleB.stores.notes.readNote('nt_404_shared'))?.title).toBe(
@@ -1869,9 +1869,7 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       expect(independentUpsertB.ok).toBe(true);
       expect(independentUpsertB.staleDroppedCount).toBe(0);
       expect(independentUpsertB.writtenCount).toBe(1);
-      expect((await bundleB.stores.notes.readNote('nt_epoch_shared'))?.title).toBe(
-        'Beta Fresh v1',
-      );
+      expect((await bundleB.stores.notes.readNote('nt_epoch_shared'))?.title).toBe('Beta Fresh v1');
 
       // 3. Metadata write-order epoch isolation (`notes.folders_snapshot`).
       const olderMetaTokenA = bundleA.stores.notes.captureFenceToken();

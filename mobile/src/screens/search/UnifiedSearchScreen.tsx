@@ -49,6 +49,7 @@ import {
 } from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import { openInAppLink } from '@/navigation';
+import { NOTES_QUERY_KEYS } from '@/notes';
 import {
   clearRecentActivity,
   listRecentOpenedItems,
@@ -62,6 +63,7 @@ import {
   type RecentSearchRecord,
   type TaskSearchPriority,
 } from '@/storage';
+import { fetchNoteTagsInStore } from '@/stores';
 import {
   HairlineDivider,
   InlineNoticeBanner,
@@ -121,7 +123,6 @@ import {
   type UnifiedDriveResultItem,
   type UnifiedNoteResultItem,
 } from './notes-drive-search';
-import { fetchNoteTags, NOTES_QUERY_KEYS } from '../notes/notes-queries';
 import {
   ALL_SCOPE_PREVIEW_LIMIT,
   buildCalendarEventOverlayTarget,
@@ -467,7 +468,9 @@ export function UnifiedSearchScreen({
     explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const cacheStore =
     explicitCacheStore !== undefined ? explicitCacheStore : (workspace?.storage?.cache ?? null);
-  const stores = explicitStores !== undefined ? explicitStores : workspaceStores;
+  const stores =
+    explicitStores !== undefined ? explicitStores : (workspaceStores ?? workspace?.stores ?? null);
+  const notesStore = stores?.notes ?? null;
   const storesQueryKey = stores ? (cacheStore?.dbPath ?? 'stores') : 'none';
   const isOffline =
     explicitIsOffline !== undefined ? explicitIsOffline : reachabilityStatus === 'offline';
@@ -1347,11 +1350,21 @@ export function UnifiedSearchScreen({
   );
 
   // The Workspace's tags (same query as the Notes screen), so the Notes scope
-  // offers tag chips before anything is typed.
+  // offers tag chips before anything is typed. Routes through `stores.notes.fetchTags`
+  // when ready, falling back to stateless `fetchNoteTagsInStore` during `storage_error`
+  // or `signed_in_hydrating` when `stores` is unavailable.
   const noteTagsQuery = useQuery({
     queryKey: NOTES_QUERY_KEYS.tags,
-    enabled: scope === 'notes' && Boolean(apiClient) && !isOffline,
-    queryFn: ({ signal }) => fetchNoteTags(apiClient!, signal),
+    enabled: scope === 'notes' && !isOffline && (Boolean(notesStore) || Boolean(apiClient)),
+    queryFn: async ({ signal }) =>
+      notesStore
+        ? (await notesStore.fetchTags({ signal })).data
+        : (
+            await fetchNoteTagsInStore(
+              { apiClient: apiClient!, backgroundApiClient: apiClient! },
+              { signal },
+            )
+          ).data,
   });
   const workspaceNoteTags = noteTagsQuery.data;
   const noteTagChips = useMemo(

@@ -73,9 +73,7 @@ async function createStoreBackedNotesQueueHarness(options?: {
     core,
     apiClient,
     backgroundApiClient: apiClient,
-    ...(options?.capabilities !== undefined
-      ? { getCapabilities: () => options.capabilities }
-      : {}),
+    ...(options?.capabilities !== undefined ? { getCapabilities: () => options.capabilities } : {}),
   });
   const notesStore = options?.wrapNotesStore
     ? options.wrapNotesStore(baseNotesStore)

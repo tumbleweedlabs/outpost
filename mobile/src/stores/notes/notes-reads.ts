@@ -217,9 +217,7 @@ export function readFolderTreeSnapshotFromStore(
  * supporting both `{ data, cachedAt }` envelopes and legacy bare values while
  * validating `typeof doc.content === 'string'`.
  */
-export function readScratchpadFromStore(
-  deps: NotesReadDeps,
-): Promise<ScratchpadDocument | null> {
+export function readScratchpadFromStore(deps: NotesReadDeps): Promise<ScratchpadDocument | null> {
   return readCachedScratchpad(deps.cache);
 }
 
