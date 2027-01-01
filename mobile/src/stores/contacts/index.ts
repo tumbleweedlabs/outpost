@@ -47,3 +47,15 @@ export {
   type ReadContactsIndexOptions,
   type ReadContactsPageOptions,
 } from './contacts-read-fetch';
+
+export {
+  CONTACTS_FULL_BUDGET_MAX_PAGES,
+  CONTACTS_SHORT_BUDGET_MAX_PAGES,
+  DEFAULT_CONTACT_DETAIL_CONCURRENCY,
+  MAX_DELTA_CONTACT_DETAIL_FETCHES,
+  type ContactsBackgroundPrefetchOptions,
+  type ContactsBackgroundPrefetchResult,
+  type ContactsBackgroundPrefetchStatus,
+  type ContactsPrefetchBudget,
+  type ContactsPrefetchStepEvent,
+} from './contacts-prefetch';
