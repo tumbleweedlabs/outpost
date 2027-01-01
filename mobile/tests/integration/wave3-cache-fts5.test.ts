@@ -14,9 +14,6 @@ import {
   CACHE_SCHEMA_VERSION,
   createAutomaticFileCache,
   createDiskFullGuard,
-  createOfflineNotesHydrator,
-  getOfflineNoteText,
-  listOfflineNotes,
   listRecentOpenedItems,
   openMobileStorage,
   recordRecentOpenedItem,
@@ -28,9 +25,10 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
-import { createMobileAppStores } from '../../src/stores';
+import { createMobileAppStores, type CreateMobileAppStoresOptions } from '../../src/stores';
 import {
   connectMobileSseStream,
+  createMobileWarmupCoordinator,
   createNotesHydratorInvalidationRegistry,
   runDeltaCatchUp,
   type SyncAuthSession,
@@ -43,36 +41,67 @@ import {
   type TestOutpostServer,
 } from './harness';
 
+function createLifoCleanup(registerAfter: (fn: () => Promise<void>) => void) {
+  const cleanups: (() => void | Promise<void>)[] = [];
+  registerAfter(async () => {
+    let firstError: unknown;
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      try {
+        await cleanups[i]!();
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError !== undefined) {
+      throw firstError;
+    }
+  });
+  return (fn: () => void | Promise<void>) => {
+    cleanups.push(fn);
+  };
+}
+
 function createTestStoresForSession(
   instanceUrl: string,
   session: TestMobileSession,
   cacheStore: CacheStore,
+  options?: {
+    readonly getCapabilities?: () => readonly string[];
+    readonly storeOptions?: CreateMobileAppStoresOptions;
+  },
 ) {
+  const teardownController = new AbortController();
   const teardowns = new Set<SessionTeardownCallback>();
-  const stores = createMobileAppStores({
-    scope: { instanceUrl, familyId: session.familyId, userId: session.userId },
-    storage: { cache: cacheStore },
-    apiClient: session.apiClient,
-    backgroundApiClient: session.apiClient,
-    getCapabilities: () => [],
-    httpTransport: {
-      instanceUrl,
-      getAccessToken: async () => session.accessToken,
-      fetchImpl: globalThis.fetch,
-      protocolRevision: 1,
+  const stores = createMobileAppStores(
+    {
+      scope: { instanceUrl, familyId: session.familyId, userId: session.userId },
+      storage: { cache: cacheStore },
+      apiClient: session.apiClient,
+      backgroundApiClient: session.apiClient,
+      getCapabilities: options?.getCapabilities ?? (() => []),
+      httpTransport: {
+        instanceUrl,
+        getAccessToken: async () => session.accessToken,
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+      teardownSignal: teardownController.signal,
     },
-    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
-    getPreferences: async () => DEFAULT_APP_PREFERENCES,
-    registerSessionTeardown: (fn) => {
-      teardowns.add(fn);
-      return () => {
-        teardowns.delete(fn);
-      };
-    },
-  });
+    options?.storeOptions,
+  );
   return {
     stores,
     dispose: async () => {
+      teardownController.abort();
+      await stores.notes.waitForIdle().catch(() => undefined);
       for (const fn of teardowns) {
         await Promise.resolve(fn()).catch(() => undefined);
       }
@@ -263,11 +292,10 @@ async function syncAndWaitForMessages(
 }
 
 describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrator, and FTS5 over real TLS', () => {
-  it('enforces LRU eviction + real If-None-Match 304 + orphan-free 410 rebuild (re-hydrating notes while preserving durable.db and available-offline/)', async (t) => {
+  it('enforces LRU eviction + real If-None-Match 304 + orphan-free 410 rebuild (re-hydrating notes via WarmupCoordinator while preserving durable.db and available-offline/)', async (t) => {
+    const addCleanup = createLifoCleanup((fn) => t.after(fn));
     const server = await startTestOutpostServer({ signal: t.signal });
-    t.after(async () => {
-      await server.stop();
-    });
+    addCleanup(() => server.stop());
 
     const session = await server.bootstrapMobileSession({
       email: 'lru410@example.test',
@@ -291,9 +319,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     );
 
     const storageRoots = await createTempMobileStorageRoots();
-    t.after(async () => {
-      await storageRoots.cleanup();
-    });
+    addCleanup(() => storageRoots.cleanup());
 
     const driver = createNodeSqliteDriver();
     const filesystem = createNodeStorageFilesystem();
@@ -305,15 +331,14 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       driver,
       filesystem,
     });
+    addCleanup(() => storage.close());
     const { stores, dispose: disposeStores } = createTestStoresForSession(
       server.baseUrl,
       session,
       storage.cache,
+      { getCapabilities: () => ['notes_batch_content'] },
     );
-    t.after(async () => {
-      await disposeStores();
-      await storage.close();
-    });
+    addCleanup(() => disposeStores());
 
     assert.equal(storage.cache.schemaVersion, CACHE_SCHEMA_VERSION);
     assert.equal(CACHE_SCHEMA_VERSION, 6);
@@ -400,7 +425,8 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     assert.equal((await lru.readBytes(`drive:file:${alpha.item.id}`))?.byteLength, 110);
 
     // 2. Seed durable.db pending change + available-offline/ file + untracked orphan in automatic-cache/
-    //    + attach OfflineNotesHydrator, then trigger a REAL HTTP 410 sync_cursor_expired rebuild!
+    //    + wire WarmupCoordinator onto storage.onCacheRebuild -> stores.notes.hydrateAll(),
+    //    then trigger a REAL HTTP 410 sync_cursor_expired rebuild!
     await storage.durable.enqueuePendingChange({
       id: 'chg_wave3_410_keep',
       itemKey: `note:${seededNote.id}`,
@@ -416,16 +442,34 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     const orphanAutoPath = path.join(storage.layout.automaticCacheDir, 'untracked-orphan.bin');
     await binaryFiles.writeBytes(orphanAutoPath, new Uint8Array(64).fill(3));
 
-    const hydrator = createOfflineNotesHydrator({
-      cacheStore: storage.cache,
-      apiClient: session.apiClient,
-      getCapabilities: () => ['notes_batch_content'],
+    const warmup = createMobileWarmupCoordinator({
+      runners: {
+        notes: async ({ signal }) => {
+          const res = await stores.notes.hydrateAll({ signal });
+          return {
+            ok: !res.aborted && !res.staleGeneration && !res.stoppedOnDiskFull,
+            stoppedOnDiskFull: res.stoppedOnDiskFull,
+          };
+        },
+      },
+      getActivePillar: () => 'notes',
+      readPowerState: async () => ({
+        batteryLevel: 1,
+        charging: true,
+        lowPowerMode: false,
+      }),
     });
-    const detachRebuild = hydrator.attachToCacheRebuilds();
-    t.after(() => detachRebuild());
+    const detachRebuild = storage.onCacheRebuild(() => {
+      void warmup.handleCacheRebuild();
+    });
+    addCleanup(async () => {
+      detachRebuild();
+      warmup.dispose();
+      await warmup.waitForIdle();
+    });
 
-    await hydrator.hydrateAll();
-    assert.ok(await getOfflineNoteText(storage.cache, seededNote.id));
+    await warmup.runSignInHydration();
+    assert.ok(await stores.notes.readNote(seededNote.id));
 
     // Seed sync cursor at current seq, then advance server's pruned_before_seq so server returns real HTTP 410!
     const syncBaseline = requireData(
@@ -453,7 +497,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     }
 
     const queryClient = new QueryClient();
-    t.after(() => queryClient.clear());
+    addCleanup(() => queryClient.clear());
 
     const catchUpRes = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
@@ -477,21 +521,21 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       'chg_wave3_410_keep',
     );
 
-    // Attached hydrator automatically re-hydrated notes_offline_text after the 410 rebuild!
-    await hydrator.waitForIdle();
-    const rehydratedNote = await getOfflineNoteText(storage.cache, seededNote.id);
+    // WarmupCoordinator automatically re-hydrated notes_offline_text via stores.notes after the 410 rebuild!
+    await warmup.waitForIdle();
+    await stores.notes.waitForIdle();
+    const rehydratedNote = await stores.notes.readNote(seededNote.id);
     assert.ok(
       rehydratedNote,
-      'notes_offline_text must be re-hydrated automatically after 410 rebuild',
+      'notes_offline_text must be re-hydrated automatically via WarmupCoordinator after 410 rebuild',
     );
     assert.ok(rehydratedNote.content.includes('Harbor recovery checklist'));
   });
 
   it('hydrates 500 MiB note store via POST /api/v1/notes/batch with oldest-modified eviction, delta refresh, and single-note capability fallback', async (t) => {
+    const addCleanup = createLifoCleanup((fn) => t.after(fn));
     const server = await startTestOutpostServer({ signal: t.signal });
-    t.after(async () => {
-      await server.stop();
-    });
+    addCleanup(() => server.stop());
 
     const session = await server.bootstrapMobileSession({
       email: 'notes-hydrate@example.test',
@@ -527,9 +571,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     const keptTwoIds = orderedIdsDesc.slice(0, 2).sort();
 
     const storageRoots = await createTempMobileStorageRoots();
-    t.after(async () => {
-      await storageRoots.cleanup();
-    });
+    addCleanup(() => storageRoots.cleanup());
 
     const storage = await openMobileStorage({
       roots: storageRoots.roots,
@@ -537,32 +579,28 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    addCleanup(() => storage.close());
     const { stores, dispose: disposeStores } = createTestStoresForSession(
       server.baseUrl,
       session,
       storage.cache,
+      {
+        getCapabilities: () => caps.capabilities ?? [],
+        storeOptions: { notes: { maxBytes: 280 } },
+      },
     );
-    t.after(async () => {
-      await disposeStores();
-      await storage.close();
-    });
+    addCleanup(() => disposeStores());
 
     // 1. Batch hydration with configurable 280-byte ceiling: 2 notes (~256B) fit, 3rd (~384B) evicts oldest!
-    const hydrator = createOfflineNotesHydrator({
-      cacheStore: storage.cache,
-      apiClient: session.apiClient,
-      getCapabilities: () => caps.capabilities ?? [],
-      maxBytes: 280,
-    });
-    const batchRes = await hydrator.hydrateAll();
+    const batchRes = await stores.notes.hydrateAll();
     assert.equal(batchRes.mode, 'batch');
     assert.ok(batchRes.totalBytes <= 280);
     assert.equal(batchRes.noteCount, 2);
     assert.deepEqual(
-      (await listOfflineNotes(storage.cache)).map((n) => n.noteId).sort(),
+      (await stores.notes.readOfflineSummaries()).map((n) => n.noteId).sort(),
       keptTwoIds,
     );
-    assert.equal(await getOfflineNoteText(storage.cache, oldestId), null);
+    assert.equal(await stores.notes.readNote(oldestId), null);
 
     // 2. Edit the previously-evicted oldest note on the server and catch up via real `/api/v1/sync/changes`!
     const baseline = requireData(
@@ -581,7 +619,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     });
 
     const queryClient = new QueryClient();
-    t.after(() => queryClient.clear());
+    addCleanup(() => queryClient.clear());
 
     const deltaRes = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
@@ -589,47 +627,40 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       stores,
       queryClient,
       authSession: createSignedInAuthSession(server.baseUrl, session),
-      invalidationRegistry: createNotesHydratorInvalidationRegistry(hydrator),
+      invalidationRegistry: createNotesHydratorInvalidationRegistry(stores.notes),
     });
     assert.equal(deltaRes.status, 'caught_up');
-    await hydrator.waitForIdle();
+    await stores.notes.waitForIdle();
 
     const refreshedHits = await stores.search.searchNotes('spinnaker');
     assert.deepEqual(
       refreshedHits.map((h) => h.noteId),
       [oldestId],
     );
-    assert.ok((await hydrator.getUsage()).totalBytes <= 280);
+    assert.ok((await stores.notes.readStorageUsage()).totalBytes <= 280);
 
     // 3. Capability fallback when `notes_batch_content` is absent: uses bounded single-note GET /api/v1/notes/{id}.
     const fallbackRoots = await createTempMobileStorageRoots();
-    t.after(async () => {
-      await fallbackRoots.cleanup();
-    });
+    addCleanup(() => fallbackRoots.cleanup());
     const fallbackStorage = await openMobileStorage({
       roots: fallbackRoots.roots,
       scope: { instanceUrl: server.baseUrl, userId: session.userId },
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    addCleanup(() => fallbackStorage.close());
     const { stores: fallbackStores, dispose: disposeFallbackStores } = createTestStoresForSession(
       server.baseUrl,
       session,
       fallbackStorage.cache,
+      {
+        getCapabilities: () => ['mobile_pairing'], // notes_batch_content absent
+        storeOptions: { notes: { maxBytes: 1024 * 1024, fallbackConcurrency: 2 } },
+      },
     );
-    t.after(async () => {
-      await disposeFallbackStores();
-      await fallbackStorage.close();
-    });
+    addCleanup(() => disposeFallbackStores());
 
-    const fallbackHydrator = createOfflineNotesHydrator({
-      cacheStore: fallbackStorage.cache,
-      apiClient: session.apiClient,
-      getCapabilities: () => ['mobile_pairing'], // notes_batch_content absent
-      maxBytes: 1024 * 1024,
-      fallbackConcurrency: 2,
-    });
-    const fallbackRes = await fallbackHydrator.hydrateAll();
+    const fallbackRes = await fallbackStores.notes.hydrateAll();
     assert.equal(fallbackRes.mode, 'single_fallback');
     assert.equal(fallbackRes.noteCount, 3);
     const expectedKeywordById = new Map<string, string>([
@@ -641,16 +672,15 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       const hits = await fallbackStores.search.searchNotes(keyword);
       assert.ok(
         hits.some((h) => h.noteId === noteId),
-        `expected fallback hydrator to index note ${noteId} with keyword "${keyword}"`,
+        `expected fallback store hydration to index note ${noteId} with keyword "${keyword}"`,
       );
     }
   });
 
   it('indexes Mail snippet ("boat") + Notes full text + Drive names/paths/tags in FTS5 and evicts tombstones/moves from real /api/v1/sync/changes', async (t) => {
+    const addCleanup = createLifoCleanup((fn) => t.after(fn));
     const server = await startTestOutpostServer({ signal: t.signal, fakeMail: true });
-    t.after(async () => {
-      await server.stop();
-    });
+    addCleanup(() => server.stop());
 
     const session = await server.bootstrapMobileSession({
       email: 'fts5-wave3@example.test',
@@ -752,34 +782,25 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     );
 
     const storageRoots = await createTempMobileStorageRoots();
-    t.after(async () => {
-      await storageRoots.cleanup();
-    });
+    addCleanup(() => storageRoots.cleanup());
     const storage = await openMobileStorage({
       roots: storageRoots.roots,
       scope: { instanceUrl: server.baseUrl, userId: session.userId },
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    addCleanup(() => storage.close());
     const { stores, dispose: disposeStores } = createTestStoresForSession(
       server.baseUrl,
       session,
       storage.cache,
+      { getCapabilities: () => ['notes_batch_content'] },
     );
-    t.after(async () => {
-      await disposeStores();
-      await storage.close();
-    });
+    addCleanup(() => disposeStores());
 
-    // Hydrate Mail, Notes, Drive (via stores.drive), and Tasks (via stores.tasks) into cache.db!
+    // Hydrate Mail, Notes (via stores.notes), Drive (via stores.drive), and Tasks (via stores.tasks) into cache.db!
     await upsertMailMessagesFromSummaries(storage.cache, syncedMessages);
-
-    const hydrator = createOfflineNotesHydrator({
-      cacheStore: storage.cache,
-      apiClient: session.apiClient,
-      getCapabilities: () => ['notes_batch_content'],
-    });
-    await hydrator.hydrateAll();
+    await stores.notes.hydrateAll();
 
     await stores.drive.fetchListing({ view: 'folder', folderId: null, limit: 100 });
     await stores.drive.fetchListing({ view: 'folder', folderId: projectsFolder.id, limit: 100 });
@@ -899,7 +920,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
 
     // Catch up real `/api/v1/sync/changes` and reconcile via `stores.reconcileSyncChanges`!
     const queryClient = new QueryClient();
-    t.after(() => queryClient.clear());
+    addCleanup(() => queryClient.clear());
     const delta = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
@@ -910,9 +931,9 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     assert.equal(delta.status, 'caught_up');
     assert.ok(delta.changesApplied > 0);
 
-    // Verify all 4 delta reconciliation outcomes via stores.search, stores.drive & stores.tasks:
-    assert.equal((await getOfflineNoteText(storage.cache, keepNote.id))?.pinned, false);
-    assert.equal(await getOfflineNoteText(storage.cache, trashNote.id), null);
+    // Verify all 4 delta reconciliation outcomes via stores.notes, stores.search, stores.drive & stores.tasks:
+    assert.equal((await stores.notes.readNote(keepNote.id))?.pinned, false);
+    assert.equal(await stores.notes.readNote(trashNote.id), null);
     assert.deepEqual(await stores.search.searchNotes('zeppelin'), []);
     assert.equal(await stores.drive.readItem(trashDriveFile.item.id), null);
     assert.deepEqual(await stores.search.searchDrive('zeppelin'), []);

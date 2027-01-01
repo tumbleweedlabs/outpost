@@ -11,7 +11,11 @@ import {
   type SyncReconcileStoreDelegates,
 } from './core';
 import { createDriveReadThroughStore, type DriveReadThroughStore } from './drive';
-import { createNotesReadThroughStore, type NotesReadThroughStore } from './notes';
+import {
+  createNotesReadThroughStore,
+  type NotesReadThroughStore,
+  type NotesReadThroughStoreDeps,
+} from './notes';
 import { createOfflineSearchStore } from './search';
 import { createTasksReadThroughStore } from './tasks';
 
@@ -48,6 +52,11 @@ export interface CreateMobileAppStoresOptions {
   readonly onDriveLiveUpserts?: DriveLiveUpsertHook;
   /** Optional observer for non-disk-full background cache write failures. */
   readonly onBackgroundError?: (error: unknown) => void;
+  /** Optional Notes store hydration configuration overrides (e.g., byte budget or concurrency in tests). */
+  readonly notes?: Pick<
+    NotesReadThroughStoreDeps,
+    'maxBytes' | 'batchSize' | 'fallbackConcurrency'
+  >;
   /** Pre-wired optional per-App read-through store instances (Spec 16). */
   readonly appStores?: OptionalMobileAppStoreSlots;
 }
@@ -155,6 +164,11 @@ export function createMobileAppStores(
     getCapabilities: ctx.getCapabilities,
     lookupKnownNonNoteDriveIds: drive.lookupKnownNonNoteDriveIds,
     registerSessionTeardown: ctx.registerSessionTeardown,
+    ...(options?.notes?.maxBytes !== undefined ? { maxBytes: options.notes.maxBytes } : {}),
+    ...(options?.notes?.batchSize !== undefined ? { batchSize: options.notes.batchSize } : {}),
+    ...(options?.notes?.fallbackConcurrency !== undefined
+      ? { fallbackConcurrency: options.notes.fallbackConcurrency }
+      : {}),
     ...(onBackgroundError ? { onBackgroundError } : {}),
   });
   notesRef = notes;
