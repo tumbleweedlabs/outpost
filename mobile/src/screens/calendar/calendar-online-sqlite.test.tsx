@@ -523,9 +523,9 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
       // 3. Background ±1y prefetch uses 2 batched 370-day chunks (+ batched birthdays) when capability is present.
       occCalls.length = 0;
       bdayCalls.length = 0;
+      const prefetchStores = createTestCalendarAppStores(cacheStore, apiClient);
       const prefetchRes = await runCalendarBackgroundPrefetch({
-        apiClient,
-        cacheStore,
+        stores: prefetchStores,
         timezone: 'UTC',
         budget: 'full',
         now: () => Date.parse('2026-12-20T12:00:00.000Z'),

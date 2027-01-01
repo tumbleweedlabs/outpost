@@ -3,31 +3,35 @@ import { isAPIError, requireData } from '@outpost/api-client';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 
 import { supportsCalendarOccurrenceBatch, type CapabilitySource } from '../auth/capabilities';
-import type { AppTooOldDetails } from '../core/contracts';
-import { parseAppTooOldResponse } from '../core/http';
-import { resolvePushTargetFields } from '../navigation/link-router';
 import { fetchCalendars } from '../calendar-primitives/calendars';
+import {
+  calendarEventOverlapsRange,
+  filterOccurrencesForRange,
+} from '../calendar-primitives/projection';
+import { CALENDAR_QUERY_KEYS } from '../calendar-primitives/query-keys';
 import {
   getDeviceTimeZone,
   resolveTimeZone,
   wallClockToInstant,
 } from '../calendar-primitives/timezone';
-import type { CalendarResource } from '../calendar-primitives/types';
+import type {
+  BirthdayOccurrence,
+  CalendarEventResource,
+  CalendarOccurrencesRangeResult,
+  CalendarResource,
+} from '../calendar-primitives/types';
 import { addCivilDays, isValidCivilDate } from '../calendar-primitives/wall-clock';
+import type { AppTooOldDetails } from '../core/contracts';
+import { parseAppTooOldResponse } from '../core/http';
+import type { MobileAppStores } from '../core/runtime/app-stores';
+import { resolvePushTargetFields } from '../navigation/link-router';
 import {
-  filterOccurrencesForRange,
-  type CalendarEventResource,
-} from '../screens/calendar/calendar-projection';
-import {
-  CALENDAR_QUERY_KEYS,
   fetchBirthdayOccurrencesRange,
   fetchCalendarEventDetail,
   readCachedCalendarsFromDb,
   toCalendarCachedOccurrenceInput,
   writeCachedCalendarsToDb,
-  type CalendarOccurrencesRangeResult,
 } from '../screens/calendar/calendar-cache';
-import { todayDateKeyInTimeZone } from '../tasks';
 import {
   createDiskFullGuard,
   deleteCachedCalendarEvent,
@@ -36,30 +40,42 @@ import {
   deleteCachedCalendarOccurrencesByEvent,
   isDiskFullError,
   pruneStaleCachedCalendarEvent,
-  replaceCachedCalendarOccurrencesInRange,
   runWithDiskFullGuard,
   sweepStaleCachedCalendarOccurrencesInRange,
-  upsertCachedCalendarEvents,
   upsertCachedCalendarOccurrences,
   type DiskFullGuard,
 } from '../storage/bulk-cache';
 import type { CacheStore } from '../storage/cache-db';
 import { upsertCalendarOccurrences } from '../storage/search-index';
+import {
+  CALENDAR_PREFETCH_FUTURE_DAYS,
+  CALENDAR_PREFETCH_PAST_DAYS,
+  CALENDAR_SHORT_BUDGET_FUTURE_DAYS,
+  CALENDAR_SHORT_BUDGET_PAST_DAYS,
+  resolveCalendarPrefetchRange,
+  type CalendarBackgroundPrefetchResult,
+  type CalendarPrefetchBudget,
+  type CalendarPrefetchRange,
+  type CalendarPrefetchStepEvent,
+} from '../stores';
 import type { SyncChangeItem } from './types';
 
-/** Full Calendar background prefetch spans 1 year back and 1 year ahead (#1326). */
-export const CALENDAR_PREFETCH_PAST_DAYS = 365;
-export const CALENDAR_PREFETCH_FUTURE_DAYS = 365;
-/** Short daytime `BGAppRefreshTask` / quiet delta burst covers the near window. */
-export const CALENDAR_SHORT_BUDGET_PAST_DAYS = 45;
-export const CALENDAR_SHORT_BUDGET_FUTURE_DAYS = 45;
+export {
+  CALENDAR_PREFETCH_FUTURE_DAYS,
+  CALENDAR_PREFETCH_PAST_DAYS,
+  CALENDAR_SHORT_BUDGET_FUTURE_DAYS,
+  CALENDAR_SHORT_BUDGET_PAST_DAYS,
+  resolveCalendarPrefetchRange,
+  type CalendarBackgroundPrefetchResult,
+  type CalendarPrefetchBudget,
+  type CalendarPrefetchRange,
+};
+
 /** Max days per legacy `/api/v1/calendar/occurrences` request (API limit is 93). */
 const CALENDAR_PREFETCH_CHUNK_DAYS = 90;
 /** Max days per batched `/api/v1/calendar/occurrences` request (`calendar_occurrence_batch`). */
 const CALENDAR_BATCHED_PREFETCH_CHUNK_DAYS = 370;
 const CALENDAR_BATCHED_PREFETCH_LIMIT = 1000;
-const MAX_DELTA_EVENT_DETAIL_FETCHES = 10;
-const ME_PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const;
 
 let calendarRunGenerationCounter = 0;
 
@@ -68,18 +84,229 @@ function nextCalendarRunGeneration(nowIso: string): string {
   return `cal:${nowIso}#${calendarRunGenerationCounter}`;
 }
 
-export type CalendarPrefetchBudget = 'short' | 'full';
-
-export interface CalendarPrefetchRange {
-  readonly today: string;
-  /** Inclusive civil date (`YYYY-MM-DD`). */
-  readonly start: string;
-  /** Exclusive civil date (`YYYY-MM-DD`). */
-  readonly end: string;
-  readonly timezone: string;
+function resolveTimezoneHint(
+  queryClient: QueryClient | undefined,
+  explicitTimezone?: string | null,
+): string | null | undefined {
+  if (explicitTimezone && explicitTimezone.trim()) {
+    return explicitTimezone;
+  }
+  return queryClient?.getQueryData<{ readonly calendar_timezone?: string | null }>(
+    CALENDAR_QUERY_KEYS.preferences,
+  )?.calendar_timezone;
 }
 
-export function resolveCalendarPrefetchTimezone(
+/**
+ * Bridges incremental `stores.calendar` prefetch step completions into
+ * `QueryClient` (patching all overlapping cached occurrence and birthday
+ * windows with true `incomplete` status) and persists compact launch snapshots
+ * immediately after each step so an OS background wake expiry never loses
+ * partial progress.
+ */
+function createCalendarPrefetchStepBridge(
+  queryClient: QueryClient | undefined,
+  onPersistQueryKey: ((queryKey: QueryKey) => Promise<void>) | undefined,
+): ((step: CalendarPrefetchStepEvent) => Promise<void>) | undefined {
+  if (!queryClient) {
+    return undefined;
+  }
+  const occurrenceIdentityKey = (
+    event: Pick<CalendarEventResource, 'id' | 'recurrence_id'>,
+  ): string => `${event.id}\u0000${(event.recurrence_id ?? '').trim()}`;
+
+  const patchPartiallyCoveredQuery = async <T>(key: QueryKey, next: T): Promise<void> => {
+    const prior = queryClient.getQueryState(key);
+    queryClient.setQueryData<T>(key, next, { updatedAt: prior?.dataUpdatedAt });
+    if (prior?.isInvalidated) {
+      await queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
+    }
+  };
+
+  return async (step) => {
+    switch (step.kind) {
+      case 'calendars':
+        queryClient.setQueryData(CALENDAR_QUERY_KEYS.calendars, step.calendars);
+        await onPersistQueryKey?.(CALENDAR_QUERY_KEYS.calendars);
+        return;
+
+      case 'eventDetail':
+        queryClient.setQueryData(
+          CALENDAR_QUERY_KEYS.eventDetail(step.eventId, step.requestedRecurrenceId),
+          step.document,
+        );
+        if (step.document.id && step.document.id !== step.eventId) {
+          queryClient.setQueryData(
+            CALENDAR_QUERY_KEYS.eventDetail(step.document.id, step.requestedRecurrenceId),
+            step.document,
+          );
+        }
+        return;
+
+      case 'occurrences': {
+        const cachedQueries = queryClient.getQueriesData<CalendarOccurrencesRangeResult>({
+          queryKey: CALENDAR_QUERY_KEYS.occurrencesRoot,
+        });
+        const stepIdentityKeys = new Set(step.items.map(occurrenceIdentityKey));
+        for (const [key, existing] of cachedQueries) {
+          if (!Array.isArray(key) || key.length < 5) {
+            continue;
+          }
+          const qStart = typeof key[2] === 'string' ? key[2] : '';
+          const qEnd = typeof key[3] === 'string' ? key[3] : '';
+          const qTz = typeof key[4] === 'string' ? key[4] : step.timezone;
+          if (
+            !isValidCivilDate(qStart) ||
+            !isValidCivilDate(qEnd) ||
+            qStart >= qEnd ||
+            qEnd <= step.rangeStart ||
+            qStart >= step.rangeEnd
+          ) {
+            continue;
+          }
+          const fullyCovered = qStart >= step.rangeStart && qEnd <= step.rangeEnd;
+          if (!fullyCovered && existing === undefined) {
+            continue;
+          }
+          if (fullyCovered) {
+            const filtered = filterOccurrencesForRange(step.items, qStart, qEnd, qTz);
+            queryClient.setQueryData<CalendarOccurrencesRangeResult>(key, {
+              items: filtered,
+              incomplete: step.incomplete,
+            });
+          } else {
+            const retained = step.incomplete
+              ? (existing?.items ?? []).filter(
+                  (event) => !stepIdentityKeys.has(occurrenceIdentityKey(event)),
+                )
+              : (existing?.items ?? []).filter(
+                  (event) =>
+                    !stepIdentityKeys.has(occurrenceIdentityKey(event)) &&
+                    !calendarEventOverlapsRange(
+                      event,
+                      step.rangeStart,
+                      step.rangeEnd,
+                      step.timezone,
+                    ),
+                );
+            const merged = filterOccurrencesForRange(
+              [...step.items, ...retained],
+              qStart,
+              qEnd,
+              qTz,
+            );
+            await patchPartiallyCoveredQuery<CalendarOccurrencesRangeResult>(key, {
+              items: merged,
+              incomplete: Boolean(existing?.incomplete) || step.incomplete,
+            });
+          }
+          await onPersistQueryKey?.(key);
+        }
+        return;
+      }
+
+      case 'birthdays': {
+        const cachedBirthdays = queryClient.getQueriesData<readonly BirthdayOccurrence[]>({
+          queryKey: CALENDAR_QUERY_KEYS.birthdaysRoot,
+        });
+        for (const [key, existing] of cachedBirthdays) {
+          if (!Array.isArray(key) || key.length < 3) {
+            continue;
+          }
+          const qFrom = typeof key[1] === 'string' ? key[1] : '';
+          const qTo = typeof key[2] === 'string' ? key[2] : '';
+          if (
+            !isValidCivilDate(qFrom) ||
+            !isValidCivilDate(qTo) ||
+            qFrom > qTo ||
+            qTo < step.from ||
+            qFrom > step.to
+          ) {
+            continue;
+          }
+          const fullyCovered = qFrom >= step.from && qTo <= step.to;
+          if (!fullyCovered && existing === undefined) {
+            continue;
+          }
+          const stepMatches = step.items.filter((item) => item.date >= qFrom && item.date <= qTo);
+          if (fullyCovered) {
+            queryClient.setQueryData<readonly BirthdayOccurrence[]>(key, stepMatches);
+          } else {
+            const next = [
+              ...(existing ?? []).filter(
+                (item) =>
+                  item.date >= qFrom &&
+                  item.date <= qTo &&
+                  (item.date < step.from || item.date > step.to),
+              ),
+              ...stepMatches,
+            ];
+            await patchPartiallyCoveredQuery<readonly BirthdayOccurrence[]>(key, next);
+          }
+          await onPersistQueryKey?.(key);
+        }
+        return;
+      }
+    }
+  };
+}
+
+export interface RunCalendarBackgroundPrefetchOptions {
+  readonly stores: Pick<MobileAppStores, 'calendar'>;
+  readonly queryClient?: QueryClient;
+  readonly capabilities?: CapabilitySource;
+  readonly timezone?: string | null;
+  readonly budget?: CalendarPrefetchBudget;
+  readonly signal?: AbortSignal;
+  readonly now?: () => number;
+  readonly diskFullGuard?: DiskFullGuard;
+  readonly isForeground?: () => boolean;
+  readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
+  readonly onAppTooOld?: (details: AppTooOldDetails) => void;
+  /** Optional changed event IDs from foreground delta catch-up to refresh directly. */
+  readonly targetEventIds?: readonly string[];
+}
+
+/**
+ * Thin snapshot-bridge adapter delegating Calendar background prefetch to
+ * `stores.calendar.prefetchBackground`, bridging typed `onStep` events into
+ * `QueryClient` + `onPersistQueryKey` incrementally, and surfacing fatal
+ * `unauthorized` / `app_too_old` / `stale_generation` outcomes in `failedSteps`.
+ */
+export async function runCalendarBackgroundPrefetch(
+  options: RunCalendarBackgroundPrefetchOptions,
+): Promise<CalendarBackgroundPrefetchResult> {
+  const res = await options.stores.calendar.prefetchBackground({
+    capabilities: options.capabilities,
+    timezone: resolveTimezoneHint(options.queryClient, options.timezone),
+    budget: options.budget,
+    signal: options.signal,
+    now: options.now,
+    diskFullGuard: options.diskFullGuard,
+    isForeground: options.isForeground,
+    targetEventIds: options.targetEventIds,
+    onAppTooOld: options.onAppTooOld,
+    onStep: createCalendarPrefetchStepBridge(options.queryClient, options.onPersistQueryKey),
+  });
+  const statusFailureStep =
+    res.status === 'unauthorized' ||
+    res.status === 'app_too_old' ||
+    res.status === 'stale_generation'
+      ? `calendar:${res.status}`
+      : null;
+  if (statusFailureStep && !res.failedSteps.includes(statusFailureStep)) {
+    return {
+      ...res,
+      failedSteps: [...res.failedSteps, statusFailureStep],
+    };
+  }
+  return res;
+}
+
+// Temporary legacy helper retained solely for `runPushCalendarReminderPrefetch`
+// until Ticket #1719 migrates `runPushCalendarReminderPrefetch` onto
+// `stores.calendar.warmReminderPush` and deletes this block alongside
+// `reconcileCalendarBulkCacheForSyncChanges`.
+function resolveLegacyCalendarPrefetchTimezone(
   queryClient: QueryClient | undefined,
   explicitTimezone?: string | null,
 ): string {
@@ -87,34 +314,9 @@ export function resolveCalendarPrefetchTimezone(
     return resolveTimeZone(explicitTimezone);
   }
   const prefs = queryClient?.getQueryData<{ readonly calendar_timezone?: string | null }>(
-    ME_PREFERENCES_QUERY_KEY,
+    CALENDAR_QUERY_KEYS.preferences,
   );
   return resolveTimeZone(prefs?.calendar_timezone ?? getDeviceTimeZone());
-}
-
-/**
- * Resolves the inclusive-start / exclusive-end civil date window for Calendar
- * prefetch: ±1 year (`[-365d, +366d)`) on `'full'` budget, or near window
- * (`[-45d, +46d)`) on `'short'` daytime bursts.
- */
-export function resolveCalendarPrefetchRange(
-  nowMs: number,
-  timezone: string,
-  budget: CalendarPrefetchBudget = 'full',
-): CalendarPrefetchRange {
-  const tz = resolveTimeZone(timezone);
-  const today = todayDateKeyInTimeZone(tz, new Date(nowMs));
-  const pastDays =
-    budget === 'short' ? CALENDAR_SHORT_BUDGET_PAST_DAYS : CALENDAR_PREFETCH_PAST_DAYS;
-  const futureDays =
-    budget === 'short' ? CALENDAR_SHORT_BUDGET_FUTURE_DAYS : CALENDAR_PREFETCH_FUTURE_DAYS;
-  return {
-    today,
-    start: addCivilDays(today, -pastDays),
-    // Exclusive end = today + futureDays + 1 so events on `today + futureDays` are included.
-    end: addCivilDays(today, futureDays + 1),
-    timezone: tz,
-  };
 }
 
 function buildChunks(
@@ -157,8 +359,6 @@ function resolveOuterSweepBoundsMs(
   const utcEndMs = Date.parse(`${end}T00:00:00.000Z`);
   const zonedStartMs = safeWallClockToInstantMs(`${start}T00:00:00`, timezone, utcStartMs);
   const zonedEndMs = safeWallClockToInstantMs(`${end}T00:00:00`, timezone, utcEndMs);
-  // Clamp inward ONLY on the outermost window edges so neither UTC-midnight all-day
-  // events nor UTC±14 zoned events from strictly outside `[start, end)` are evicted.
   const rangeStartMs = Math.max(utcStartMs, zonedStartMs);
   const rangeEndMs = Math.min(utcEndMs, zonedEndMs);
   return rangeEndMs > rangeStartMs
@@ -206,43 +406,23 @@ async function fetchOccurrencesChunk(
   return { items, incomplete };
 }
 
-export interface RunCalendarBackgroundPrefetchOptions {
+async function runLegacyShortCalendarPrefetchForPush(options: {
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
   readonly queryClient?: QueryClient;
   readonly capabilities?: CapabilitySource;
   readonly timezone?: string | null;
-  readonly budget?: CalendarPrefetchBudget;
   readonly signal?: AbortSignal;
   readonly now?: () => number;
   readonly diskFullGuard?: DiskFullGuard;
   readonly isForeground?: () => boolean;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
-  /** Optional changed event IDs from foreground delta catch-up to refresh directly. */
-  readonly targetEventIds?: readonly string[];
-}
-
-export interface CalendarBackgroundPrefetchResult {
+}): Promise<{
   readonly calendarsCount: number;
   readonly occurrencesCached: number;
-  readonly eventsHydrated: number;
-  readonly rangeStart: string;
-  readonly rangeEnd: string;
   readonly stoppedOnDiskFull: boolean;
   readonly failedSteps: readonly string[];
-}
-
-/**
- * Prefetches the calendars list plus occurrences across ±1 year (on `'full'` budget)
- * or the active near window (on `'short'` budget) into `cache.db`'s indexed
- * `calendar_cached_occurrences` table and `cache_values`, even when the Calendar
- * tab has never been visited. Never evicts past events once cached, sweeps stale
- * rows across the full completed range without interior chunk-boundary gaps, and
- * halts cleanly on disk-full (`SQLITE_FULL` / `ENOSPC`) errors.
- */
-export async function runCalendarBackgroundPrefetch(
-  options: RunCalendarBackgroundPrefetchOptions,
-): Promise<CalendarBackgroundPrefetchResult> {
+}> {
   const {
     apiClient,
     cacheStore,
@@ -252,6 +432,7 @@ export async function runCalendarBackgroundPrefetch(
     isForeground,
     onPersistQueryKey,
   } = options;
+  const diskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
   const shouldStop = (): boolean =>
     Boolean(signal?.aborted) || diskFullGuard.isDiskFull() || Boolean(isForeground?.());
   const useBatched = supportsCalendarOccurrenceBatch(capabilities);
@@ -260,34 +441,16 @@ export async function runCalendarBackgroundPrefetch(
     : CALENDAR_PREFETCH_CHUNK_DAYS;
   const nowMs = (options.now ?? Date.now)();
   const nowIso = new Date(nowMs).toISOString();
-  const requestedBudget: CalendarPrefetchBudget = options.budget ?? 'full';
-  const diskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
-  const timezone = resolveCalendarPrefetchTimezone(queryClient, options.timezone);
-
-  const allUniqueTargetEventIds = Array.from(
-    new Set((options.targetEventIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0)),
-  );
-  // If more than MAX_DELTA_EVENT_DETAIL_FETCHES events changed in a quiet foreground
-  // delta batch, widen to the full ±1y window so changes beyond the first 10 are never missed.
-  const effectiveBudget: CalendarPrefetchBudget =
-    requestedBudget === 'short' && allUniqueTargetEventIds.length > MAX_DELTA_EVENT_DETAIL_FETCHES
-      ? 'full'
-      : requestedBudget;
-
-  let range = resolveCalendarPrefetchRange(nowMs, timezone, effectiveBudget);
-  const fullRange = resolveCalendarPrefetchRange(nowMs, timezone, 'full');
+  const timezone = resolveLegacyCalendarPrefetchTimezone(queryClient, options.timezone);
+  const range = resolveCalendarPrefetchRange(nowMs, timezone, 'short');
 
   const failedSteps: string[] = [];
   let calendarsCount = 0;
   let occurrencesCached = 0;
-  let eventsHydrated = 0;
 
-  const makeResult = (stoppedOnDiskFull: boolean): CalendarBackgroundPrefetchResult => ({
+  const makeResult = (stoppedOnDiskFull: boolean) => ({
     calendarsCount,
     occurrencesCached,
-    eventsHydrated,
-    rangeStart: range.start,
-    rangeEnd: range.end,
     stoppedOnDiskFull,
     failedSteps,
   });
@@ -335,231 +498,76 @@ export async function runCalendarBackgroundPrefetch(
     }
   }
 
-  const runWindowRange = async (
-    targetRange: CalendarPrefetchRange,
-  ): Promise<{
-    readonly items: CalendarEventResource[];
-    readonly stoppedOnDiskFull: boolean;
-    readonly completedAllChunks: boolean;
-  }> => {
-    const runGeneration = nextCalendarRunGeneration(nowIso);
-    const collected: CalendarEventResource[] = [];
-    const chunks = buildChunks(targetRange.start, targetRange.end, chunkDays);
-    let completedAllChunks = true;
-    let anyIncomplete = false;
+  const runGeneration = nextCalendarRunGeneration(nowIso);
+  const collected: CalendarEventResource[] = [];
+  const chunks = buildChunks(range.start, range.end, chunkDays);
+  let completedAllChunks = true;
+  let anyIncomplete = false;
 
-    for (const chunk of chunks) {
+  for (const chunk of chunks) {
+    if (shouldStop()) {
+      completedAllChunks = false;
+      break;
+    }
+    try {
+      const chunkRes = await fetchOccurrencesChunk(apiClient, chunk, timezone, signal, useBatched);
       if (shouldStop()) {
         completedAllChunks = false;
         break;
       }
-      try {
-        const chunkRes = await fetchOccurrencesChunk(
-          apiClient,
-          chunk,
-          timezone,
-          signal,
-          useBatched,
-        );
-        if (shouldStop()) {
-          completedAllChunks = false;
-          break;
-        }
-        anyIncomplete ||= chunkRes.incomplete;
-        const mapped = chunkRes.items.map((item) =>
-          toCalendarCachedOccurrenceInput(item, timezone),
-        );
-        const writeRes = await upsertCachedCalendarOccurrences(cacheStore, mapped, {
-          priority: 'background',
-          diskFullGuard,
-          now: nowIso,
-          syncGeneration: runGeneration,
-        });
-        if (writeRes.stoppedOnDiskFull || diskFullGuard.isDiskFull()) {
-          occurrencesCached += writeRes.writtenCount;
-          return { items: collected, stoppedOnDiskFull: true, completedAllChunks: false };
-        }
-        occurrencesCached += writeRes.writtenCount;
-        collected.push(...chunkRes.items);
-
-        if (chunkRes.items.length > 0) {
-          const ftsRes = await diskFullGuard.run(() =>
-            upsertCalendarOccurrences(cacheStore, chunkRes.items, { calendarNameById }),
-          );
-          if (!ftsRes.ok) {
-            return { items: collected, stoppedOnDiskFull: true, completedAllChunks: false };
-          }
-        }
-      } catch (error) {
-        if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-          return { items: collected, stoppedOnDiskFull: true, completedAllChunks: false };
-        }
-        completedAllChunks = false;
-        if (!signal?.aborted) {
-          failedSteps.push(`occurrences:${chunk.start}:${chunk.end}`);
-        }
-      }
-    }
-
-    // Sweep stale rows once across the full completed range so interior chunk
-    // boundaries never leave gaps while outer past/future boundaries stay safe.
-    if (completedAllChunks && !anyIncomplete && !shouldStop()) {
-      const { rangeStartMs, rangeEndMs } = resolveOuterSweepBoundsMs(
-        targetRange.start,
-        targetRange.end,
-        timezone,
-      );
-      const sweepRes = await sweepStaleCachedCalendarOccurrencesInRange(cacheStore, {
-        rangeStartMs,
-        rangeEndMs,
-        keepSyncGeneration: runGeneration,
+      anyIncomplete ||= chunkRes.incomplete;
+      const mapped = chunkRes.items.map((item) => toCalendarCachedOccurrenceInput(item, timezone));
+      const writeRes = await upsertCachedCalendarOccurrences(cacheStore, mapped, {
         priority: 'background',
         diskFullGuard,
+        now: nowIso,
+        syncGeneration: runGeneration,
       });
-      if (sweepRes.stoppedOnDiskFull) {
-        return { items: collected, stoppedOnDiskFull: true, completedAllChunks: false };
-      }
-    }
-
-    return { items: collected, stoppedOnDiskFull: false, completedAllChunks };
-  };
-
-  let initialRun = await runWindowRange(range);
-  if (initialRun.stoppedOnDiskFull) {
-    return makeResult(true);
-  }
-  let allPrefetchedOccurrences = initialRun.items;
-
-  // Refresh specific changed events from quiet foreground deltas into `calendar_cached_events`.
-  const uniqueTargetEventIds = allUniqueTargetEventIds.slice(0, MAX_DELTA_EVENT_DETAIL_FETCHES);
-  const extraChunkStarts = new Set<string>();
-  let recurringSeriesChangedOutsideFull = false;
-
-  for (const eventId of uniqueTargetEventIds) {
-    if (shouldStop()) {
-      break;
-    }
-    try {
-      const detail = await fetchCalendarEventDetail(apiClient, eventId, { signal });
-      if (signal?.aborted) {
-        break;
-      }
-      const writeRes = await upsertCachedCalendarEvents(
-        cacheStore,
-        [
-          {
-            eventId: detail.id,
-            recurrenceId: detail.recurrence_id ?? '',
-            calendarId: detail.calendar_id,
-            payload: detail,
-            etag: detail.etag || null,
-          },
-        ],
-        { priority: 'background', diskFullGuard, now: nowIso },
-      );
       if (writeRes.stoppedOnDiskFull || diskFullGuard.isDiskFull()) {
+        occurrencesCached += writeRes.writtenCount;
         return makeResult(true);
       }
-      eventsHydrated += writeRes.writtenCount;
-      if (queryClient) {
-        queryClient.setQueryData(
-          CALENDAR_QUERY_KEYS.eventDetail(detail.id, detail.recurrence_id ?? ''),
-          detail,
-        );
-      }
+      occurrencesCached += writeRes.writtenCount;
+      collected.push(...chunkRes.items);
 
-      const isRecurringSeries = Boolean(detail.recurrence);
-      if (isRecurringSeries && effectiveBudget === 'short') {
-        recurringSeriesChangedOutsideFull = true;
-      } else {
-        const eventDay = detail.start?.slice(0, 10) ?? '';
-        if (
-          isValidCivilDate(eventDay) &&
-          (eventDay < range.start || eventDay >= range.end) &&
-          eventDay >= fullRange.start &&
-          eventDay < fullRange.end
-        ) {
-          extraChunkStarts.add(eventDay);
+      if (chunkRes.items.length > 0) {
+        const ftsRes = await diskFullGuard.run(() =>
+          upsertCalendarOccurrences(cacheStore, chunkRes.items, { calendarNameById }),
+        );
+        if (!ftsRes.ok) {
+          return makeResult(true);
         }
       }
     } catch (error) {
       if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
         return makeResult(true);
       }
-      // Best-effort delta event detail refresh; deleted or inaccessible events are ignored.
+      completedAllChunks = false;
+      if (!signal?.aborted) {
+        failedSteps.push(`occurrences:${chunk.start}:${chunk.end}`);
+      }
     }
   }
 
-  // If a recurring series changed during a short delta pass, widen to full ±1y so
-  // occurrences outside the near window (for an old master start date) stay fresh.
-  if (recurringSeriesChangedOutsideFull && !shouldStop()) {
-    range = fullRange;
-    initialRun = await runWindowRange(fullRange);
-    if (initialRun.stoppedOnDiskFull) {
+  if (completedAllChunks && !anyIncomplete && !shouldStop()) {
+    const { rangeStartMs, rangeEndMs } = resolveOuterSweepBoundsMs(
+      range.start,
+      range.end,
+      timezone,
+    );
+    const sweepRes = await sweepStaleCachedCalendarOccurrencesInRange(cacheStore, {
+      rangeStartMs,
+      rangeEndMs,
+      keepSyncGeneration: runGeneration,
+      priority: 'background',
+      diskFullGuard,
+    });
+    if (sweepRes.stoppedOnDiskFull) {
       return makeResult(true);
     }
-    allPrefetchedOccurrences = initialRun.items;
-  } else {
-    for (const eventDay of extraChunkStarts) {
-      if (shouldStop()) {
-        break;
-      }
-      const candidateStart = addCivilDays(eventDay, -15);
-      const chunkStart = candidateStart < fullRange.start ? fullRange.start : candidateStart;
-      const candidateEnd = addCivilDays(chunkStart, chunkDays);
-      const chunkEnd = candidateEnd > fullRange.end ? fullRange.end : candidateEnd;
-      try {
-        const chunkRes = await fetchOccurrencesChunk(
-          apiClient,
-          { start: chunkStart, end: chunkEnd },
-          timezone,
-          signal,
-          useBatched,
-        );
-        if (signal?.aborted) {
-          break;
-        }
-        const mapped = chunkRes.items.map((item) =>
-          toCalendarCachedOccurrenceInput(item, timezone),
-        );
-        const { rangeStartMs, rangeEndMs } = resolveOuterSweepBoundsMs(
-          chunkStart,
-          chunkEnd,
-          timezone,
-        );
-        const writeRes = await replaceCachedCalendarOccurrencesInRange(cacheStore, mapped, {
-          rangeStartMs,
-          rangeEndMs,
-          priority: 'background',
-          diskFullGuard,
-          now: nowIso,
-        });
-        if (writeRes.stoppedOnDiskFull || diskFullGuard.isDiskFull()) {
-          occurrencesCached += writeRes.writtenCount;
-          return makeResult(true);
-        }
-        occurrencesCached += writeRes.writtenCount;
-        if (chunkRes.items.length > 0) {
-          const ftsRes = await diskFullGuard.run(() =>
-            upsertCalendarOccurrences(cacheStore, chunkRes.items, { calendarNameById }),
-          );
-          if (!ftsRes.ok) {
-            return makeResult(true);
-          }
-        }
-      } catch (error) {
-        if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-          return makeResult(true);
-        }
-        if (!signal?.aborted) {
-          failedSteps.push(`occurrences:${chunkStart}:${chunkEnd}`);
-        }
-      }
-    }
   }
 
-  // Update any already-cached active QueryClient occurrence windows covered by this pass.
-  if (queryClient && !shouldStop() && initialRun.completedAllChunks && failedSteps.length === 0) {
+  if (queryClient && !shouldStop() && completedAllChunks && failedSteps.length === 0) {
     const cachedQueries = queryClient.getQueriesData<CalendarOccurrencesRangeResult>({
       queryKey: CALENDAR_QUERY_KEYS.occurrencesRoot,
     });
@@ -578,10 +586,10 @@ export async function runCalendarBackgroundPrefetch(
       ) {
         continue;
       }
-      const filtered = filterOccurrencesForRange(allPrefetchedOccurrences, qStart, qEnd, qTz);
+      const filtered = filterOccurrencesForRange(collected, qStart, qEnd, qTz);
       queryClient.setQueryData<CalendarOccurrencesRangeResult>(key, {
         items: filtered,
-        incomplete: false,
+        incomplete: anyIncomplete,
       });
       if (onPersistQueryKey) {
         const persisted = await diskFullGuard.run(() => onPersistQueryKey(key));
@@ -592,9 +600,6 @@ export async function runCalendarBackgroundPrefetch(
     }
   }
 
-  // When the server supports batched 370-day windows (`calendar_occurrence_batch`),
-  // also warm Birthdays across the active prefetch range in 1–2 calls so Birthdays
-  // render immediately from `cache.db` on frame 1 while online or offline.
   if (useBatched && !shouldStop()) {
     const inclusiveEnd = addCivilDays(range.end, -1);
     if (inclusiveEnd >= range.start) {
@@ -614,7 +619,6 @@ export async function runCalendarBackgroundPrefetch(
         if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
           return makeResult(true);
         }
-        // Best-effort birthdays prefetch; keep occurrences & calendars green.
       }
     }
   }
@@ -924,13 +928,12 @@ export async function runPushCalendarReminderPrefetch(
   }
 
   // 3. Warm calendars and short near-window occurrences without widening to ±1y.
-  const calRes = await runCalendarBackgroundPrefetch({
+  const calRes = await runLegacyShortCalendarPrefetchForPush({
     apiClient,
     cacheStore,
     queryClient,
     capabilities,
     timezone,
-    budget: 'short',
     signal,
     now: options.now,
     diskFullGuard,
@@ -939,7 +942,6 @@ export async function runPushCalendarReminderPrefetch(
   });
   calendarsCount = calRes.calendarsCount;
   occurrencesCached = calRes.occurrencesCached;
-  eventsHydrated += calRes.eventsHydrated;
   failedSteps.push(...calRes.failedSteps);
 
   if (calRes.stoppedOnDiskFull || shouldStop()) {

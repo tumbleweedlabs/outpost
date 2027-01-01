@@ -852,8 +852,7 @@ function createLiveWarmupRunners(
       const prefs = await ctx.getPreferences().catch(() => null);
       const { runCalendarBackgroundPrefetch } = loadCalendarBackgroundPrefetch();
       const res = await runCalendarBackgroundPrefetch({
-        apiClient: ctx.backgroundApiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         capabilities: ctx.getCapabilities(),
         timezone: prefs?.calendar_timezone,
@@ -861,7 +860,7 @@ function createLiveWarmupRunners(
         signal,
       });
       return {
-        ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+        ok: res.status === 'completed' && !res.stoppedOnDiskFull && res.failedSteps.length === 0,
         stoppedOnDiskFull: res.stoppedOnDiskFull,
       };
     },
@@ -954,8 +953,7 @@ async function createLiveBackgroundReadPrefetchSteps(
 
   return {
     prefetchCalendar: createCalendarBackgroundPrefetchRunner({
-      apiClient: ctx.apiClient,
-      cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
       capabilities: ctx.capabilities,
       onPersistQueryKey: ctx.onPersistQueryKey,
@@ -1108,8 +1106,7 @@ async function runLiveInactiveTabPillarRefresh(
         })
         .map((change) => change.resource_id.trim());
       await runCalendarBackgroundPrefetch({
-        apiClient: ctx.apiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         capabilities: ctx.capabilities,
         budget: 'short',
