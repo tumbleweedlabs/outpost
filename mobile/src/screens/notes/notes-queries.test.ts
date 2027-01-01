@@ -1,10 +1,21 @@
 import type { OutpostApiClient } from '@outpost/api-client';
+import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query';
+import { act, render, waitFor } from '@testing-library/react-native';
+import React from 'react';
 
+import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '@/core';
 import { MOBILE_REQUEST_PRIORITY_HEADER } from '@/core/http';
+import { createTestMobileAppStores } from '@/core/runtime/test-harness';
+import type { NoteList, NotesReadThroughStore, NotesStoreFetchResult } from '@/stores';
+
 import { applyInlineNoteTags, extractNoteTagsFromMarkdown } from './note-tags';
 import {
   ALL_NOTES_SCOPE,
   NOTE_FOLDER_LISTING_CONCURRENCY,
+  NOTES_PAGE_LIMIT,
+  NOTES_QUERY_KEYS,
+  NotesRequestError,
   PINNED_NOTES_SCOPE,
   RECENT_NOTES_SCOPE,
   RECENTLY_DELETED_SCOPE,
@@ -17,6 +28,7 @@ import {
   countNotesFromFolderList,
   fetchNoteFolderTree,
   fetchNotesPage,
+  fetchNoteTags,
   filterNoteItemsForScope,
   isFolderScope,
   isNoteTrashEntry,
@@ -27,8 +39,13 @@ import {
   sortNoteItems,
   trashEntryFolder,
   trashEntryName,
+  useNotesLibrary,
   type NoteFolder,
+  type NoteFolderList,
   type NoteListItem,
+  type NotesLibrary,
+  type NotesTagCount,
+  type UseNotesLibraryOptions,
 } from './notes-queries';
 
 function note(overrides: Partial<NoteListItem> & { id: string }): NoteListItem {
@@ -477,5 +494,601 @@ describe('Recent notes scope & ADR-0037 capability fallback', () => {
       'work/q4',
       'home',
     ]);
+  });
+});
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+  readonly reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function fetchOk<T>(data: T): NotesStoreFetchResult<T> {
+  return {
+    data,
+    latestSeq: null,
+    cacheWrite: {
+      status: 'scheduled',
+      committed: false,
+      writtenCount: 0,
+      fencedDroppedCount: 0,
+      staleDroppedCount: 0,
+      droppedByFence: false,
+    },
+  };
+}
+
+describe('useNotesLibrary on stores.notes + useSeedQueryFromCache (#1771)', () => {
+  const cachedFolderList: NoteFolderList = {
+    items: [
+      { id: 'itm_root', name: 'Notes', path: 'Notes' },
+      { id: 'itm_work', name: 'Work', path: 'Notes/Work' },
+      { id: 'itm_ideas', name: 'Ideas', path: 'Notes/Ideas' },
+    ],
+    note_counts: [
+      { folder_id: 'itm_root', count: 1 },
+      { folder_id: 'itm_work', count: 1 },
+    ],
+    pinned_count: 1,
+  };
+
+  const cachedSummaries = [
+    {
+      noteId: 'nte_cached_1',
+      title: 'Cached Roadmap',
+      name: 'Cached Roadmap.md',
+      path: 'Notes/Work/Cached Roadmap.md',
+      relPath: 'Work/Cached Roadmap.md',
+      parentId: 'itm_work',
+      noteFolderId: 'itm_root',
+      pinned: true,
+      tags: ['work/q4'],
+      contentPrefix: '# Cached Roadmap\n\nShip **cached** list',
+      contentBytes: 42,
+      etag: '"c1"',
+      modifiedAt: '2026-12-20T10:00:00Z',
+      lastOpenedMs: 1000,
+    },
+    {
+      noteId: 'nte_cached_2',
+      title: 'Cached Home',
+      name: 'Cached Home.md',
+      path: 'Notes/Cached Home.md',
+      relPath: 'Cached Home.md',
+      parentId: 'itm_root',
+      noteFolderId: 'itm_root',
+      pinned: false,
+      tags: ['home'],
+      contentPrefix: 'Milk and eggs',
+      contentBytes: 20,
+      etag: '"c2"',
+      modifiedAt: '2026-12-19T10:00:00Z',
+      lastOpenedMs: 500,
+    },
+  ];
+
+  function createPrefsApiClient(): OutpostApiClient & { readonly GET: jest.Mock } {
+    return {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/me/preferences') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { notes_sort: 'modified', notes_layout: 'comfortable' },
+          };
+        }
+        throw new Error(`Unexpected direct apiClient.GET(${route})`);
+      }),
+    } as unknown as OutpostApiClient & { readonly GET: jest.Mock };
+  }
+
+  function newTestQueryClient() {
+    return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  }
+
+  function makeProbe(onValue: (lib: NotesLibrary) => void) {
+    return function Probe(props: UseNotesLibraryOptions) {
+      const library = useNotesLibrary(props);
+      onValue(library);
+      return null;
+    };
+  }
+
+  it('seeds folders, list page, and tags from WorkspaceRuntimeProvider stores.notes via useSeedQueryFromCache while live fetches are pending, then reconciles quietly', async () => {
+    const qc = newTestQueryClient();
+    const foldersDef = createDeferred<NotesStoreFetchResult<NoteFolderList>>();
+    const listDef = createDeferred<NotesStoreFetchResult<NoteList>>();
+    const tagsDef = createDeferred<NotesStoreFetchResult<NotesTagCount[]>>();
+
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readFolderTreeSnapshot: jest.fn(async () => cachedFolderList),
+        readOfflineSummaries: jest.fn(async () => cachedSummaries),
+        fetchFolderTree: jest.fn(() => foldersDef.promise),
+        fetchNotesPage: jest.fn(() => listDef.promise),
+        fetchTags: jest.fn(() => tagsDef.promise),
+      },
+    }).notes;
+
+    const apiClient = createPrefsApiClient();
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient: qc,
+      signedInSession: { apiClient },
+      activeWorkspace: { stores: createTestMobileAppStores({ notes: notesStore }) },
+    });
+
+    let latest: NotesLibrary | undefined;
+    const Probe = makeProbe((lib) => {
+      latest = lib;
+    });
+
+    const RuntimeProvider = (p: React.PropsWithChildren<{ readonly runtime: typeof runtime }>) =>
+      WorkspaceRuntimeProvider({ runtime: p.runtime, children: p.children });
+    const view = await render(
+      React.createElement(
+        RuntimeProvider,
+        { runtime },
+        React.createElement(
+          QueryClientProvider,
+          { client: qc },
+          React.createElement(Probe, {
+            apiClient,
+            isOffline: false,
+            scopeId: ALL_NOTES_SCOPE,
+            tags: [],
+            capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
+          }),
+        ),
+      ),
+    );
+
+    try {
+      await waitFor(() => {
+        expect(latest?.isLoading).toBe(false);
+        expect(latest?.notes.map((n) => n.id)).toEqual(['nte_cached_1', 'nte_cached_2']);
+        expect(latest?.folders?.map((f) => f.id)).toEqual(['itm_root', 'itm_work', 'itm_ideas']);
+        expect(latest?.tags.map((t) => `${t.tag}:${t.count}`)).toEqual([
+          'home:1',
+          'work:1',
+          'work/q4:1',
+        ]);
+      });
+
+      const listKey = NOTES_QUERY_KEYS.list({
+        scopeId: ALL_NOTES_SCOPE,
+        tags: [],
+        sort: 'modified',
+        serverRecent: false,
+      });
+      const seeded = qc.getQueryData<InfiniteData<NoteList, string | undefined>>(listKey);
+      expect(seeded?.pages[0]?.has_more).toBe(false);
+      expect(seeded?.pages[0]?.next_cursor).toBeNull();
+      expect(latest?.hasNextPage).toBe(false);
+      expect(notesStore.fetchFolderTree).toHaveBeenCalledWith(
+        expect.objectContaining({ backgroundCacheWrite: true }),
+      );
+      expect(notesStore.fetchNotesPage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: {
+            scopeId: ALL_NOTES_SCOPE,
+            tags: [],
+            sort: 'modified',
+            serverRecent: false,
+          },
+          capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
+        }),
+      );
+      expect(notesStore.readOfflineSummaries).toHaveBeenCalledTimes(1);
+      expect(notesStore.fetchTags).toHaveBeenCalledTimes(1);
+      // Direct apiClient.GET is only used for /api/v1/me/preferences, never for notes folders/list/tags.
+      const directRoutes = apiClient.GET.mock.calls.map((call) => call[0]);
+      expect(directRoutes).not.toContain('/api/v1/notes/folders');
+      expect(directRoutes).not.toContain('/api/v1/notes');
+      expect(directRoutes).not.toContain('/api/v1/notes/tags');
+
+      await act(async () => {
+        foldersDef.resolve(
+          fetchOk({
+            items: [
+              { id: 'itm_root', name: 'Notes', path: 'Notes' },
+              { id: 'itm_live', name: 'Live', path: 'Notes/Live' },
+            ],
+            note_counts: [{ folder_id: 'itm_live', count: 1 }],
+            pinned_count: 0,
+          }),
+        );
+        listDef.resolve(
+          fetchOk({
+            items: [
+              {
+                id: 'nte_live_1',
+                title: 'Live Note',
+                name: 'Live Note.md',
+                path: 'Notes/Live/Live Note.md',
+                rel_path: 'Live/Live Note.md',
+                parent_id: 'itm_live',
+                note_folder_id: 'itm_root',
+                pinned: false,
+                size_bytes: 12,
+                modified_at: '2026-12-21T10:00:00Z',
+                preview_markdown: 'Live body',
+              },
+            ],
+            has_more: true,
+            next_cursor: 'cur_2',
+          }),
+        );
+        tagsDef.resolve(fetchOk([{ tag: 'live', count: 5 }]));
+      });
+
+      await waitFor(() => {
+        expect(latest?.notes.map((n) => n.id)).toEqual(['nte_live_1']);
+        expect(latest?.folders?.map((f) => f.id)).toEqual(['itm_root', 'itm_live']);
+        expect(latest?.tags).toEqual([{ tag: 'live', count: 5 }]);
+        expect(latest?.hasNextPage).toBe(true);
+      });
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
+
+  it('keeps an undownloaded folder in loading state (no false empty seed) until fetchNotesPage resolves', async () => {
+    const qc = newTestQueryClient();
+    const listDef = createDeferred<NotesStoreFetchResult<NoteList>>();
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readFolderTreeSnapshot: jest.fn(async () => cachedFolderList),
+        readOfflineSummaries: jest.fn(async () => cachedSummaries),
+        fetchFolderTree: jest.fn(async () => fetchOk(cachedFolderList)),
+        fetchNotesPage: jest.fn(() => listDef.promise),
+        fetchTags: jest.fn(async () => fetchOk([])),
+      },
+    }).notes;
+
+    const apiClient = createPrefsApiClient();
+    let latest: NotesLibrary | undefined;
+    const Probe = makeProbe((lib) => {
+      latest = lib;
+    });
+
+    const view = await render(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(Probe, {
+          apiClient,
+          notesStore,
+          isOffline: false,
+          scopeId: 'itm_ideas',
+          tags: [],
+          capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
+        }),
+      ),
+    );
+
+    try {
+      await waitFor(() => expect(notesStore.fetchNotesPage).toHaveBeenCalledTimes(1));
+      expect(latest?.isLoading).toBe(true);
+      expect(latest?.notes).toEqual([]);
+
+      await act(async () => {
+        listDef.resolve(
+          fetchOk({
+            items: [
+              {
+                id: 'nte_idea_1',
+                title: 'Idea',
+                name: 'Idea.md',
+                path: 'Notes/Ideas/Idea.md',
+                rel_path: 'Ideas/Idea.md',
+                parent_id: 'itm_ideas',
+                note_folder_id: 'itm_root',
+                pinned: false,
+                size_bytes: 10,
+                modified_at: '2026-12-21T10:00:00Z',
+                preview_markdown: 'Fresh idea',
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(latest?.isLoading).toBe(false);
+        expect(latest?.notes.map((n) => n.id)).toEqual(['nte_idea_1']);
+      });
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
+
+  it('serves offline summaries, derived folders, and tags from stores.notes when offline or on live network error', async () => {
+    const qc = newTestQueryClient();
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readFolderTreeSnapshot: jest.fn(async () => null),
+        readOfflineSummaries: jest.fn(async () => cachedSummaries),
+        fetchFolderTree: jest.fn(async () => {
+          throw new TypeError('Network request failed');
+        }),
+        fetchNotesPage: jest.fn(async () => {
+          throw new TypeError('Network request failed');
+        }),
+        fetchTags: jest.fn(async () => {
+          throw new TypeError('Network request failed');
+        }),
+      },
+    }).notes;
+
+    const apiClient = createPrefsApiClient();
+    let latest: NotesLibrary | undefined;
+    const Probe = makeProbe((lib) => {
+      latest = lib;
+    });
+
+    const view = await render(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(Probe, {
+          apiClient,
+          notesStore,
+          isOffline: true,
+          scopeId: ALL_NOTES_SCOPE,
+          tags: [],
+          capabilities: [],
+        }),
+      ),
+    );
+
+    try {
+      await waitFor(() => {
+        expect(latest?.source).toBe('offline');
+        expect(latest?.isLoading).toBe(false);
+        expect(latest?.notes.map((n) => n.id)).toEqual(['nte_cached_1', 'nte_cached_2']);
+        expect(latest?.folders?.map((f) => f.id)).toEqual(['itm_root', 'itm_work']);
+        expect(latest?.counts).toEqual({
+          total: 2,
+          pinned: 1,
+          byFolder: { itm_work: 1, itm_root: 1 },
+        });
+      });
+      expect(notesStore.fetchFolderTree).not.toHaveBeenCalled();
+      expect(notesStore.fetchNotesPage).not.toHaveBeenCalled();
+      expect(notesStore.fetchTags).not.toHaveBeenCalled();
+
+      // Online with a network failure falls back to offline rows + source === 'offline'.
+      await view.rerender(
+        React.createElement(
+          QueryClientProvider,
+          { client: qc },
+          React.createElement(Probe, {
+            apiClient,
+            notesStore,
+            isOffline: false,
+            scopeId: ALL_NOTES_SCOPE,
+            tags: [],
+            capabilities: [],
+          }),
+        ),
+      );
+
+      await waitFor(() => {
+        expect(notesStore.fetchNotesPage).toHaveBeenCalledTimes(1);
+        expect(latest?.source).toBe('offline');
+        expect(latest?.error).toBeNull();
+        expect(latest?.notes.map((n) => n.id)).toEqual(['nte_cached_1', 'nte_cached_2']);
+      });
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
+
+  it('re-triggers useSeedQueryFromCache when notesStore transitions null -> ready while live requests stay pending', async () => {
+    const qc = newTestQueryClient();
+    const pendingList = createDeferred<NotesStoreFetchResult<NoteList>>();
+    const pendingFolders = createDeferred<NotesStoreFetchResult<NoteFolderList>>();
+    const pendingTags = createDeferred<NotesStoreFetchResult<NotesTagCount[]>>();
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/me/preferences') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { notes_sort: 'modified', notes_layout: 'comfortable' },
+          };
+        }
+        return await new Promise<never>(() => undefined);
+      }),
+    } as unknown as OutpostApiClient;
+
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readFolderTreeSnapshot: jest.fn(async () => cachedFolderList),
+        readOfflineSummaries: jest.fn(async () => cachedSummaries),
+        fetchFolderTree: jest.fn(() => pendingFolders.promise),
+        fetchNotesPage: jest.fn(() => pendingList.promise),
+        fetchTags: jest.fn(() => pendingTags.promise),
+      },
+    }).notes;
+
+    let latest: NotesLibrary | undefined;
+    const Probe = makeProbe((lib) => {
+      latest = lib;
+    });
+
+    const view = await render(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(Probe, {
+          apiClient,
+          notesStore: null,
+          isOffline: false,
+          scopeId: ALL_NOTES_SCOPE,
+          tags: [],
+          capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
+        }),
+      ),
+    );
+
+    try {
+      expect(latest?.isLoading).toBe(true);
+      expect(latest?.notes).toEqual([]);
+
+      await view.rerender(
+        React.createElement(
+          QueryClientProvider,
+          { client: qc },
+          React.createElement(Probe, {
+            apiClient,
+            notesStore,
+            isOffline: false,
+            scopeId: ALL_NOTES_SCOPE,
+            tags: [],
+            capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
+          }),
+        ),
+      );
+
+      await waitFor(() => {
+        expect(latest?.isLoading).toBe(false);
+        expect(latest?.notes.map((n) => n.id)).toEqual(['nte_cached_1', 'nte_cached_2']);
+        expect(latest?.folders?.map((f) => f.id)).toEqual(['itm_root', 'itm_work', 'itm_ideas']);
+      });
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
+
+  it('caps seeded list page at NOTES_PAGE_LIMIT, surfaces server 500 errors instead of masquerading seeded rows as live, and keeps tags reactive when fetchTags fails', async () => {
+    const qc = newTestQueryClient();
+    const listDef = createDeferred<NotesStoreFetchResult<NoteList>>();
+    const manySummaries = Array.from({ length: NOTES_PAGE_LIMIT + 5 }, (_, idx) => ({
+      noteId: `nte_bulk_${idx}`,
+      title: `Bulk ${idx}`,
+      name: `Bulk ${idx}.md`,
+      path: `Notes/Bulk ${idx}.md`,
+      relPath: `Bulk ${idx}.md`,
+      parentId: 'itm_root',
+      noteFolderId: 'itm_root',
+      pinned: false,
+      tags: idx === 0 ? ['local-tag'] : [],
+      contentPrefix: `Preview ${idx}`,
+      contentBytes: 16,
+      etag: `"e${idx}"`,
+      modifiedAt: '2026-12-20T10:00:00Z',
+      lastOpenedMs: 0,
+    }));
+    let summariesState = manySummaries;
+
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readFolderTreeSnapshot: jest.fn(async () => cachedFolderList),
+        readOfflineSummaries: jest.fn(async () => summariesState),
+        fetchFolderTree: jest.fn(async () => fetchOk(cachedFolderList)),
+        fetchNotesPage: jest.fn(() => listDef.promise),
+        fetchTags: jest.fn(async () => {
+          throw new NotesRequestError(500, 'Tags failed');
+        }),
+      },
+    }).notes;
+
+    const apiClient = createPrefsApiClient();
+    let latest: NotesLibrary | undefined;
+    const Probe = makeProbe((lib) => {
+      latest = lib;
+    });
+
+    const view = await render(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(Probe, {
+          apiClient,
+          notesStore,
+          isOffline: false,
+          scopeId: ALL_NOTES_SCOPE,
+          tags: [],
+          capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
+        }),
+      ),
+    );
+
+    try {
+      const listKey = NOTES_QUERY_KEYS.list({
+        scopeId: ALL_NOTES_SCOPE,
+        tags: [],
+        sort: 'modified',
+        serverRecent: false,
+      });
+
+      await waitFor(() => {
+        expect(latest?.isLoading).toBe(false);
+        expect(latest?.notes).toHaveLength(NOTES_PAGE_LIMIT + 5);
+        const seeded = qc.getQueryData<InfiniteData<NoteList, string | undefined>>(listKey);
+        expect(seeded?.pages[0]?.items).toHaveLength(NOTES_PAGE_LIMIT);
+      });
+
+      // Server 500 on live list must clear the cached preview so the error UI surfaces.
+      await act(async () => {
+        listDef.reject(new NotesRequestError(500, 'Server unavailable'));
+      });
+
+      await waitFor(() => {
+        expect(latest?.error).toBe('Server unavailable');
+        expect(latest?.source).toBe('live');
+        expect(latest?.notes).toEqual([]);
+      });
+
+      // Because fetchTags failed, tags still track local offline summary updates.
+      summariesState = [
+        ...manySummaries,
+        {
+          ...manySummaries[0]!,
+          noteId: 'nte_extra_tag',
+          title: 'Extra',
+          name: 'Extra.md',
+          path: 'Notes/Extra.md',
+          relPath: 'Extra.md',
+          tags: ['added-locally'],
+        },
+      ];
+      await act(async () => {
+        await qc.invalidateQueries({ queryKey: NOTES_QUERY_KEYS.offline });
+      });
+
+      await waitFor(() => {
+        expect(latest?.tags.some((t) => t.tag === 'added-locally')).toBe(true);
+      });
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
+
+  it('keeps legacy fetchNoteTags helper export intact until final cleanup', async () => {
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        response: new Response(null, { status: 200 }),
+        data: { items: [{ path: 'work', count: 2 }] },
+      })),
+    } as unknown as OutpostApiClient;
+
+    await expect(fetchNoteTags(apiClient)).resolves.toEqual([{ tag: 'work', count: 2 }]);
   });
 });

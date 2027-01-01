@@ -18,6 +18,7 @@ import {
 } from '@/auth/capabilities';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalQueryClient,
   useOptionalWorkspaceSelector,
   type WorkspaceRuntimeSnapshot,
@@ -44,11 +45,14 @@ import {
   formatStorageBytes,
   loadStorageBreakdown,
   removeAllOfflineCopies,
+  type NotesStorageUsageReader,
   type StorageBreakdown,
 } from './storage-service';
 
 export interface StorageScreenProps {
   readonly storage?: MobileStorage | null;
+  /** Defaults to the signed-in runtime's Notes read-through store (`stores.notes`). */
+  readonly notesStore?: NotesStorageUsageReader | null;
   /** Defaults to the signed-in runtime's Drive transfer manager. */
   readonly driveTransferManager?: Pick<
     DriveTransferManager,
@@ -93,6 +97,7 @@ const selectFilesProvider = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.fil
  */
 export function StorageScreen({
   storage: explicitStorage,
+  notesStore: explicitNotesStore,
   driveTransferManager: explicitTransferManager,
   filesProvider: explicitFilesProvider,
   capabilities: explicitCapabilities,
@@ -100,6 +105,7 @@ export function StorageScreen({
   const authState = useOptionalWorkspaceSelector(selectAuthState);
   const runtimeFilesProvider = useOptionalWorkspaceSelector(selectFilesProvider);
   const workspace = useOptionalActiveWorkspace();
+  const stores = useOptionalMobileAppStores();
   const queryClient = useOptionalQueryClient();
   const { theme } = useTheme();
   const { colorMode, colors, spacing, surfaceMetrics, typography } = theme;
@@ -109,6 +115,10 @@ export function StorageScreen({
   const switchThumbColor = colorMode === 'dark' ? colors.textPrimary : '#ffffff';
 
   const storage = explicitStorage !== undefined ? explicitStorage : (workspace?.storage ?? null);
+  const notesStore =
+    explicitNotesStore !== undefined
+      ? explicitNotesStore
+      : (stores?.notes ?? workspace?.stores?.notes ?? null);
   const transferManager =
     explicitTransferManager !== undefined
       ? explicitTransferManager
@@ -165,20 +175,20 @@ export function StorageScreen({
     setLoading(true);
     setErrorMessage(null);
     try {
-      setBreakdown(await loadStorageBreakdown(storage));
+      setBreakdown(await loadStorageBreakdown(storage, notesStore));
     } catch (error) {
       setErrorMessage(errorText(error, 'Could not measure storage on this device.'));
     } finally {
       setLoading(false);
     }
-  }, [storage]);
+  }, [storage, notesStore]);
 
   useEffect(() => {
     if (!storage) {
       return;
     }
     let cancelled = false;
-    void loadStorageBreakdown(storage)
+    void loadStorageBreakdown(storage, notesStore)
       .then((nextBreakdown) => {
         if (!cancelled) {
           setBreakdown(nextBreakdown);
@@ -198,7 +208,7 @@ export function StorageScreen({
     return () => {
       cancelled = true;
     };
-  }, [storage]);
+  }, [storage, notesStore]);
 
   useEffect(() => {
     if (!deviceSettings) {
@@ -261,7 +271,7 @@ export function StorageScreen({
     setRemoveStatus(null);
     try {
       await clearRebuildableCache({ storage, queryClient });
-      setBreakdown(await loadStorageBreakdown(storage));
+      setBreakdown(await loadStorageBreakdown(storage, notesStore));
       setClearStatus(
         'Cache cleared. Your sign-in, offline changes and Available Offline files were kept. Note text for offline reading downloads again.',
       );
@@ -270,7 +280,7 @@ export function StorageScreen({
     } finally {
       setClearing(false);
     }
-  }, [storage, clearing, queryClient]);
+  }, [storage, notesStore, clearing, queryClient]);
 
   const handleRemoveOfflineCopies = useCallback(async () => {
     if (!storage || !transferManager || removing) {
@@ -284,6 +294,7 @@ export function StorageScreen({
     try {
       const { removedCount, breakdownAfter } = await removeAllOfflineCopies({
         storage,
+        notesStore,
         driveTransferManager: transferManager,
         queryClient,
       });
@@ -297,7 +308,7 @@ export function StorageScreen({
     } finally {
       setRemoving(false);
     }
-  }, [storage, transferManager, removing, queryClient, loadUsage]);
+  }, [storage, notesStore, transferManager, removing, queryClient, loadUsage]);
 
   const handleToggleCellular = useCallback(
     async (next: boolean) => {
