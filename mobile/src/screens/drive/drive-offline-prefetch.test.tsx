@@ -270,11 +270,17 @@ describe('DriveScreen offline prefetch & snapshot-bridge smoke suite (#1747)', (
       driver: createNodeSqliteDriver(),
     });
     const docsFolder = makeDriveItem('fld_docs', 'folder', 'Docs', 'Docs');
-    const cachedItem = makeDriveItem('fil_cached_v1', 'file', 'CachedDraft.md', 'Docs/CachedDraft.md', {
-      parent_id: 'fld_docs',
-      size_bytes: 512,
-      modified_at: '2026-12-19T09:00:00Z',
-    });
+    const cachedItem = makeDriveItem(
+      'fil_cached_v1',
+      'file',
+      'CachedDraft.md',
+      'Docs/CachedDraft.md',
+      {
+        parent_id: 'fld_docs',
+        size_bytes: 512,
+        modified_at: '2026-12-19T09:00:00Z',
+      },
+    );
     const freshItem = makeDriveItem(
       'fil_fresh_v2',
       'file',

@@ -120,8 +120,7 @@ async function createDrivePrefetchHarness(options?: {
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const parsed = new URL(rawUrl);
       (client === 'fg' ? fgRequests : bgRequests).push(parsed);
-      const effectiveSignal =
-        init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      const effectiveSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       const normalizedInit: RequestInit | undefined =
         effectiveSignal && init?.signal !== effectiveSignal
           ? { ...init, signal: effectiveSignal }
@@ -133,10 +132,7 @@ async function createDrivePrefetchHarness(options?: {
   const env = await createStoreCoreTestContext({
     scope: options?.scope,
     fetchImpl: makeFetch('fg'),
-    capabilities: options?.capabilities ?? [
-      'drive',
-      MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST,
-    ],
+    capabilities: options?.capabilities ?? ['drive', MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
     preferences: options?.preferences,
     coreBundleOptions: options?.coreBundleOptions,
   });
@@ -390,13 +386,15 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
     const h = await createDrivePrefetchHarness();
     try {
       let starredPages = 0;
-      const allStarItems: DriveItem[] = Array.from({ length: DRIVE_STARRED_MAX_PAGES + 2 }, (_, idx) =>
-        makeDriveItem({
-          id: `fil_s_${idx}`,
-          name: `Star-${String(idx).padStart(2, '0')}.txt`,
-          path: `Star-${String(idx).padStart(2, '0')}.txt`,
-          starred: true,
-        }),
+      const allStarItems: DriveItem[] = Array.from(
+        { length: DRIVE_STARRED_MAX_PAGES + 2 },
+        (_, idx) =>
+          makeDriveItem({
+            id: `fil_s_${idx}`,
+            name: `Star-${String(idx).padStart(2, '0')}.txt`,
+            path: `Star-${String(idx).padStart(2, '0')}.txt`,
+            starred: true,
+          }),
       );
 
       h.setHandler((url) => {
@@ -537,7 +535,10 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
         if (url.pathname === '/api/v1/drive/items/fld_gone') {
           return jsonResponse({ detail: 'not found' }, { status: 404 });
         }
-        if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
+        if (
+          url.pathname === '/api/v1/drive/items' &&
+          url.searchParams.get('recursive') === 'true'
+        ) {
           recursiveCalls += 1;
           return jsonResponse(makeListing([folderWork, { ...fileEdit, size_bytes: 999 }]), {
             headers: { 'X-Outpost-Latest-Seq': '300' },
@@ -583,7 +584,10 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
         if (url.pathname === '/api/v1/drive/items/fld_work') {
           return jsonResponse(renamedFolder);
         }
-        if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
+        if (
+          url.pathname === '/api/v1/drive/items' &&
+          url.searchParams.get('recursive') === 'true'
+        ) {
           recursiveCalls += 1;
           return jsonResponse(
             makeListing([
@@ -667,11 +671,13 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
         if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('view') === 'starred') {
           return jsonResponse(makeListing([]));
         }
-        if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
-          return jsonResponse(
-            makeListing([fileKeep], { has_more: true, next_cursor: null }),
-            { headers: { 'X-Outpost-Latest-Seq': '400' } },
-          );
+        if (
+          url.pathname === '/api/v1/drive/items' &&
+          url.searchParams.get('recursive') === 'true'
+        ) {
+          return jsonResponse(makeListing([fileKeep], { has_more: true, next_cursor: null }), {
+            headers: { 'X-Outpost-Latest-Seq': '400' },
+          });
         }
         if (url.pathname === '/api/v1/drive/tags') {
           return jsonResponse({ items: [] });
@@ -719,7 +725,10 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
         if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('view') === 'starred') {
           return jsonResponse(makeListing([]));
         }
-        if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
+        if (
+          url.pathname === '/api/v1/drive/items' &&
+          url.searchParams.get('recursive') === 'true'
+        ) {
           recursiveAttempt += 1;
           return jsonResponse(makeListing([fileKeep, fileTrashed]), {
             headers: { 'X-Outpost-Latest-Seq': recursiveAttempt === 1 ? '500' : '800' },
@@ -1083,10 +1092,9 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
           if (!cursor) {
             page1Entered.resolve();
             await page1Gate.promise;
-            return jsonResponse(
-              makeListing([page1Live], { has_more: true, next_cursor: 'p2' }),
-              { headers: { 'X-Outpost-Latest-Seq': '1100' } },
-            );
+            return jsonResponse(makeListing([page1Live], { has_more: true, next_cursor: 'p2' }), {
+              headers: { 'X-Outpost-Latest-Seq': '1100' },
+            });
           }
           return jsonResponse(makeListing([page2Live]), {
             headers: { 'X-Outpost-Latest-Seq': '1101' },
@@ -1341,7 +1349,9 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
           entered.resolve();
           await gate.promise;
           return jsonResponse(
-            makeListing([makeDriveItem({ id: 'fil_pre_rebuild', name: 'Old.txt', path: 'Old.txt' })]),
+            makeListing([
+              makeDriveItem({ id: 'fil_pre_rebuild', name: 'Old.txt', path: 'Old.txt' }),
+            ]),
           );
         }
         return jsonResponse(makeListing([]));
@@ -1369,7 +1379,9 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
         const recursive = url.searchParams.get('recursive');
         if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
           return jsonResponse(
-            makeListing([makeDriveItem({ id: 'fil_df', name: 'DiskFull.txt', path: 'DiskFull.txt' })]),
+            makeListing([
+              makeDriveItem({ id: 'fil_df', name: 'DiskFull.txt', path: 'DiskFull.txt' }),
+            ]),
           );
         }
         if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
@@ -1377,7 +1389,9 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
         }
         if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
           return jsonResponse(
-            makeListing([makeDriveItem({ id: 'fil_df', name: 'DiskFull.txt', path: 'DiskFull.txt' })]),
+            makeListing([
+              makeDriveItem({ id: 'fil_df', name: 'DiskFull.txt', path: 'DiskFull.txt' }),
+            ]),
             { headers: { 'X-Outpost-Latest-Seq': '50' } },
           );
         }
@@ -2185,10 +2199,9 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
         }
         if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
           if (!cursor) {
-            return jsonResponse(
-              makeListing([page1Item], { has_more: true, next_cursor: 'p2' }),
-              { headers: { 'X-Outpost-Latest-Seq': '2800' } },
-            );
+            return jsonResponse(makeListing([page1Item], { has_more: true, next_cursor: 'p2' }), {
+              headers: { 'X-Outpost-Latest-Seq': '2800' },
+            });
           }
           page2Entered.resolve();
           return new Promise<Response>((_, reject) => {

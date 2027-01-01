@@ -769,9 +769,11 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
 
       // Rich `drive_cached_items` fields MUST be completely untouched!
       const bulkRows = await env.cache.withDatabase((db) =>
-        db.getAll<{ readonly item_id: string; readonly item_json: string; readonly write_etag: string | null }>(
-          'SELECT item_id, item_json, write_etag FROM drive_cached_items ORDER BY item_id ASC',
-        ),
+        db.getAll<{
+          readonly item_id: string;
+          readonly item_json: string;
+          readonly write_etag: string | null;
+        }>('SELECT item_id, item_json, write_etag FROM drive_cached_items ORDER BY item_id ASC'),
       );
       expect(bulkRows.map((r) => r.item_id)).toEqual(['d_rich', 'f_tagged_folder']);
       const richFileAfter = JSON.parse(bulkRows[0]!.item_json) as DriveItem;

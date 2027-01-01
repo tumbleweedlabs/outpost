@@ -187,7 +187,9 @@ function DriveHooksProbe({
         {listing.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? 'empty'}
       </Text>
       <Text testID="folders">{folders.data?.map((i) => i.name).join(',') ?? 'empty'}</Text>
-      <Text testID="tags">{tags.data?.map((t) => `${t.path}:${t.count}`).join(',') ?? 'empty'}</Text>
+      <Text testID="tags">
+        {tags.data?.map((t) => `${t.path}:${t.count}`).join(',') ?? 'empty'}
+      </Text>
       <Text testID="tagged">
         {tagged.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? 'empty'}
       </Text>
@@ -300,7 +302,11 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
         foldersDef.resolve(fetchOk([makeItem('fld_l', 'LiveFolder', { kind: 'folder' })]));
         tagsDef.resolve(fetchOk([{ path: 'work', count: 3 }]));
         taggedDef.resolve(
-          fetchOk({ items: [makeItem('fil_tl', 'LiveTagged.md')], next_cursor: null, has_more: false }),
+          fetchOk({
+            items: [makeItem('fil_tl', 'LiveTagged.md')],
+            next_cursor: null,
+            has_more: false,
+          }),
         );
         detailDef.resolve(fetchOk(makeItem('fil_det', 'LiveDetail.pdf')));
       });
@@ -314,7 +320,10 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
       });
 
       const invalidateSpy = jest.spyOn(qc, 'invalidateQueries');
-      await setDriveFolderLayout(apiClient, 'fld_l', 'grid', false, { driveStore, queryClient: qc });
+      await setDriveFolderLayout(apiClient, 'fld_l', 'grid', false, {
+        driveStore,
+        queryClient: qc,
+      });
       expect(driveStore.writeFolderLayout).toHaveBeenCalledWith('fld_l', 'grid');
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: driveQueryKeys.all });
     } finally {
@@ -344,16 +353,26 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
           };
         }
         if (url === '/api/v1/drive/tags') {
-          return { response: new Response(null, { status: 200 }), data: { items: [{ path: 'online', count: 1 }] } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [{ path: 'online', count: 1 }] },
+          };
         }
         if (url === '/api/v1/drive/search') {
           return {
             response: new Response(null, { status: 200 }),
-            data: { items: [makeItem('fil_ton', 'OnlineTagged.md')], has_more: false, next_cursor: null },
+            data: {
+              items: [makeItem('fil_ton', 'OnlineTagged.md')],
+              has_more: false,
+              next_cursor: null,
+            },
           };
         }
         if (url === '/api/v1/drive/items/{id}') {
-          return { response: new Response(null, { status: 200 }), data: makeItem('fil_det', 'OnlineDetail.pdf') };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: makeItem('fil_det', 'OnlineDetail.pdf'),
+          };
         }
         throw new Error(`Unexpected GET ${url}`);
       }),
@@ -428,7 +447,12 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
       })),
       readFolderChildren: jest.fn(async () => ({ items: [], hasCachedData: false })),
       readTags: jest.fn(async () => null),
-      readTagged: jest.fn(async () => ({ items: [], next_cursor: null, has_more: false, hasCachedData: false })),
+      readTagged: jest.fn(async () => ({
+        items: [],
+        next_cursor: null,
+        has_more: false,
+        hasCachedData: false,
+      })),
       readItem: jest.fn(async () => null),
       fetchListing: jest.fn(pending),
       fetchFolderChildren: jest.fn(pending),
@@ -479,7 +503,10 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
       GET: jest.fn(async (url: string) => {
         if (url === '/api/v1/drive/items/{id}') {
           await gate404.promise;
-          return { response: new Response(null, { status: 404 }), error: { detail: 'Item not found' } };
+          return {
+            response: new Response(null, { status: 404 }),
+            error: { detail: 'Item not found' },
+          };
         }
         if (url === '/api/v1/drive/search') {
           return {
@@ -501,7 +528,10 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
     try {
       const recentFile = makeItem('fil_recent', 'RecentNote.md');
       const starredFile = makeItem('fil_starred', 'StarredSpec.pdf', { starred: true });
-      const emptyFolder = makeItem('fld_empty', 'EmptyFolder', { kind: 'folder', path: 'EmptyFolder' });
+      const emptyFolder = makeItem('fld_empty', 'EmptyFolder', {
+        kind: 'folder',
+        path: 'EmptyFolder',
+      });
       await stores.drive.upsertCachedItems([
         makeItem('fil_deleted', 'Ghost.pdf'),
         makeItem('fil_rich', 'Budget.xlsx', {
@@ -517,8 +547,20 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
       await cacheStore.withTransaction(async (tx) => {
         const now = '2026-12-20T12:00:00.000Z';
         await writeCachedDriveTagsTx(tx, [{ path: 'finance', count: 1 }], now);
-        await writeCachedDriveViewSnapshotTx(tx, 'recent', false, { items: [recentFile], hasMore: false }, now);
-        await writeCachedDriveViewSnapshotTx(tx, 'starred', false, { items: [starredFile], hasMore: false }, now);
+        await writeCachedDriveViewSnapshotTx(
+          tx,
+          'recent',
+          false,
+          { items: [recentFile], hasMore: false },
+          now,
+        );
+        await writeCachedDriveViewSnapshotTx(
+          tx,
+          'starred',
+          false,
+          { items: [starredFile], hasMore: false },
+          now,
+        );
         await writeCachedDriveTreeMetaTx(
           tx,
           { complete: true, strategy: 'recursive', syncedAt: now, itemCount: 5 },
@@ -527,7 +569,11 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
       });
 
       function Probe() {
-        const detail = useDriveItemDetailQuery({ apiClient, itemId: 'fil_deleted', driveStore: stores.drive });
+        const detail = useDriveItemDetailQuery({
+          apiClient,
+          itemId: 'fil_deleted',
+          driveStore: stores.drive,
+        });
         const tagged = useDriveTaggedQuery({
           apiClient,
           tag: 'finance',
@@ -575,18 +621,26 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
         });
         return (
           <View>
-            <Text testID="detail-404">{detail.isError ? 'error' : (detail.data?.name ?? 'empty')}</Text>
+            <Text testID="detail-404">
+              {detail.isError ? 'error' : (detail.data?.name ?? 'empty')}
+            </Text>
             <Text testID="tagged-count">
               {String((tagged.data?.pages ?? []).reduce((n, p) => n + p.items.length, 0))}
             </Text>
-            <Text testID="recent">{recent.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? ''}</Text>
-            <Text testID="starred">{starred.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? ''}</Text>
+            <Text testID="recent">
+              {recent.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? ''}
+            </Text>
+            <Text testID="starred">
+              {starred.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? ''}
+            </Text>
             <Text testID="empty-folder">
               {emptyList.isSuccess
                 ? `${emptyList.data.pages[0]?.breadcrumbs?.map((b) => b.name).join('/')}:${emptyList.data.pages[0]?.items?.length ?? -1}`
                 : 'loading'}
             </Text>
-            <Text testID="empty-sub">{emptySub.isSuccess ? String(emptySub.data.length) : 'loading'}</Text>
+            <Text testID="empty-sub">
+              {emptySub.isSuccess ? String(emptySub.data.length) : 'loading'}
+            </Text>
           </View>
         );
       }
@@ -665,7 +719,10 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
             },
           };
         }
-        return { response: new Response(null, { status: 200 }), data: { items: [], has_more: false, next_cursor: null } };
+        return {
+          response: new Response(null, { status: 200 }),
+          data: { items: [], has_more: false, next_cursor: null },
+        };
       }),
     } as unknown as OutpostApiClient;
 
@@ -819,7 +876,9 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
           toastIdPrefix: 'drive-overlay-trash-test',
         });
         expect(moved).toBe(true);
-        const trashRow = queueEngine.getSnapshot().items.find((r) => r.action === 'drive.item.trash');
+        const trashRow = queueEngine
+          .getSnapshot()
+          .items.find((r) => r.action === 'drive.item.trash');
         expect(trashRow?.dependsOnIds).toContain(created.record.id);
       } finally {
         await queueEngine.stop();
@@ -887,7 +946,9 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
       try {
         await waitFor(() => expect(screen.getByText('Spec-14.md')).toBeTruthy());
         gate.resolve();
-        await waitFor(() => expect(apiClient.GET).toHaveBeenCalledWith('/api/v1/drive/items', expect.anything()));
+        await waitFor(() =>
+          expect(apiClient.GET).toHaveBeenCalledWith('/api/v1/drive/items', expect.anything()),
+        );
         await waitFor(() => {
           expect(screen.getByText('Spec-14.md')).toBeTruthy();
           expect(screen.queryByTestId('drive-folder-overlay-error')).toBeNull();
@@ -952,7 +1013,9 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
         await waitFor(() => {
           expect(screen.getByTestId('drive-folder-overlay-error')).toBeTruthy();
         });
-        expect(qcOffline.getQueryData(['drive', 'overlay-folder', 'fld_resilient', false])).toBeUndefined();
+        expect(
+          qcOffline.getQueryData(['drive', 'overlay-folder', 'fld_resilient', false]),
+        ).toBeUndefined();
 
         await viewOffline.rerender(renderOffline(stores.drive));
         await waitFor(() => {

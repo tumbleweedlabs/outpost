@@ -56,12 +56,11 @@ import {
   readDriveTagsFromStore,
   readDriveTreeMetaFromStore,
 } from './drive-reads';
-import {
-  createDriveWriteOrderTracker,
-  filterWriteEligibleDriveItems,
-} from './drive-write-epoch';
+import { createDriveWriteOrderTracker, filterWriteEligibleDriveItems } from './drive-write-epoch';
 
-function makeDriveItem(overrides: Partial<DriveItem> & Pick<DriveItem, 'id' | 'name' | 'path'>): DriveItem {
+function makeDriveItem(
+  overrides: Partial<DriveItem> & Pick<DriveItem, 'id' | 'name' | 'path'>,
+): DriveItem {
   return {
     kind: 'file',
     hidden: false,
@@ -308,7 +307,9 @@ describe('Drive SQLite inline primitives & cache_values backward compatibility',
 
     // Bulk & search tables lost f_work + n_child, but KEPT movedFile + workspaceFolder + siblingFile!
     const remainingBulk = await env.cache.withDatabase((db) =>
-      db.getAll<{ readonly item_id: string }>('SELECT item_id FROM drive_cached_items ORDER BY item_id'),
+      db.getAll<{ readonly item_id: string }>(
+        'SELECT item_id FROM drive_cached_items ORDER BY item_id',
+      ),
     );
     expect(remainingBulk.map((r) => r.item_id)).toEqual(['d_moved', 'd_sibling', 'f_workspace']);
 
@@ -353,13 +354,20 @@ describe('Drive SQLite inline primitives & cache_values backward compatibility',
 
     // d_newer survived the sweep because cached_at > cutoff.
     const postSweepIds = await env.cache.withDatabase((db) =>
-      db.getAll<{ readonly item_id: string }>('SELECT item_id FROM drive_cached_items ORDER BY item_id'),
+      db.getAll<{ readonly item_id: string }>(
+        'SELECT item_id FROM drive_cached_items ORDER BY item_id',
+      ),
     );
     expect(postSweepIds.map((r) => r.item_id)).toEqual(['d_newer', 'f_workspace']);
   });
 
   it('reads legacy bare-array and legacy-object cache_values plus showHidden: true -> false fallback', async () => {
-    const visibleItem = makeDriveItem({ id: 'd_vis', name: 'readme.md', path: '/readme.md', hidden: false });
+    const visibleItem = makeDriveItem({
+      id: 'd_vis',
+      name: 'readme.md',
+      path: '/readme.md',
+      hidden: false,
+    });
     const hiddenItem = makeDriveItem({ id: 'd_hid', name: '.env', path: '/.env', hidden: true });
     const tag: DriveTag = { path: 'work', count: 3 };
 
@@ -382,7 +390,10 @@ describe('Drive SQLite inline primitives & cache_values backward compatibility',
     // 3. Legacy bare-array tags, legacy tree-meta, legacy folder-layout, legacy folder-listed, legacy BFS checkpoint.
     await env.cache.setValue(DRIVE_CACHED_TAGS_KEY, [tag]);
     expect(await readCachedDriveTags(env.cache)).toEqual([tag]);
-    await env.cache.setValue(DRIVE_CACHED_TAGS_KEY, { items: [tag], cachedAt: '2026-04-01T00:00:00.000Z' });
+    await env.cache.setValue(DRIVE_CACHED_TAGS_KEY, {
+      items: [tag],
+      cachedAt: '2026-04-01T00:00:00.000Z',
+    });
     expect(await readCachedDriveTags(env.cache)).toEqual([tag]);
 
     await env.cache.setValue(DRIVE_CACHED_TREE_META_KEY, {
@@ -442,8 +453,20 @@ describe('Drive SQLite inline primitives & cache_values backward compatibility',
     });
     await flushMicrotasks();
 
-    const fWork = makeDriveItem({ id: 'f_w', kind: 'folder', name: 'W', path: '/W', size_bytes: 0 });
-    const dInW = makeDriveItem({ id: 'd_in_w', parent_id: 'f_w', name: 'a.md', path: '/W/a.md', hidden: true });
+    const fWork = makeDriveItem({
+      id: 'f_w',
+      kind: 'folder',
+      name: 'W',
+      path: '/W',
+      size_bytes: 0,
+    });
+    const dInW = makeDriveItem({
+      id: 'd_in_w',
+      parent_id: 'f_w',
+      name: 'a.md',
+      path: '/W/a.md',
+      hidden: true,
+    });
     const dKeep = makeDriveItem({ id: 'd_keep', name: 'k.md', path: '/k.md', hidden: true });
 
     // Seed legacy bare-array snapshot ONLY under `:hidden` (never `:visible`).
@@ -472,8 +495,20 @@ describe('Drive SQLite inline primitives & cache_values backward compatibility',
   });
 
   it('clears folder-listed markers for swept folders while preserving uncached directly-listed markers, and keeps default laneKey when undefined is passed', async () => {
-    const fSwept = makeDriveItem({ id: 'f_swept', kind: 'folder', name: 'Swept', path: '/Swept', size_bytes: 0 });
-    const fKeep = makeDriveItem({ id: 'f_keep', kind: 'folder', name: 'Keep', path: '/Keep', size_bytes: 0 });
+    const fSwept = makeDriveItem({
+      id: 'f_swept',
+      kind: 'folder',
+      name: 'Swept',
+      path: '/Swept',
+      size_bytes: 0,
+    });
+    const fKeep = makeDriveItem({
+      id: 'f_keep',
+      kind: 'folder',
+      name: 'Keep',
+      path: '/Keep',
+      size_bytes: 0,
+    });
 
     await runDriveFtsTransaction(env.core, async (tx) => {
       await upsertDriveBulkItemsTx(tx, [fSwept, fKeep], { now: '2026-04-01T00:00:00.000Z' });
@@ -632,7 +667,13 @@ describe('Drive store frame-1 local SQLite reads', () => {
     expect(parentMap.get('d_unknown')).toBeUndefined();
 
     // `readParentId` matches `readParentMap().get(id)` for every case.
-    for (const id of ['d_moved_to_root', 'd_nested', 'd_search_root', 'd_search_child', 'd_unknown']) {
+    for (const id of [
+      'd_moved_to_root',
+      'd_nested',
+      'd_search_root',
+      'd_search_child',
+      'd_unknown',
+    ]) {
       expect(await readDriveParentIdFromStore(env.core, id)).toBe(parentMap.get(id));
     }
   });
@@ -640,7 +681,13 @@ describe('Drive store frame-1 local SQLite reads', () => {
   it('lookupKnownNonNoteDriveIds checks both tables with bulk precedence and treats empty extension as unknown', async () => {
     await runDriveFtsTransaction(env.core, async (tx) => {
       await upsertDriveBulkItemsTx(tx, [
-        makeDriveItem({ id: 'b_folder', kind: 'folder', name: 'Docs', path: '/Docs', size_bytes: 0 }),
+        makeDriveItem({
+          id: 'b_folder',
+          kind: 'folder',
+          name: 'Docs',
+          path: '/Docs',
+          size_bytes: 0,
+        }),
         makeDriveItem({ id: 'b_pdf', name: 'report.pdf', path: '/report.pdf' }),
         makeDriveItem({ id: 'b_md', name: 'Guide.MD', path: '/Guide.MD' }),
         makeDriveItem({ id: 'b_noext', name: 'Makefile', path: '/Makefile' }),
@@ -650,10 +697,22 @@ describe('Drive store frame-1 local SQLite reads', () => {
         // Conflict: bulk says empty extension, search says .pdf -> bulk wins (unknown, NOT non-Note).
         makeDriveItem({ id: 'c_bulk_noext', name: 'README', path: '/README' }),
         // Conflict: bulk says folder, search says .md -> bulk wins (non-Note).
-        makeDriveItem({ id: 'c_bulk_folder', kind: 'folder', name: 'notes.md', path: '/notes.md', size_bytes: 0 }),
+        makeDriveItem({
+          id: 'c_bulk_folder',
+          kind: 'folder',
+          name: 'notes.md',
+          path: '/notes.md',
+          size_bytes: 0,
+        }),
       ]);
       await upsertDriveSearchItemsTx(tx, [
-        makeDriveItem({ id: 's_folder', kind: 'folder', name: 'Photos', path: '/Photos', size_bytes: 0 }),
+        makeDriveItem({
+          id: 's_folder',
+          kind: 'folder',
+          name: 'Photos',
+          path: '/Photos',
+          size_bytes: 0,
+        }),
         makeDriveItem({ id: 's_png', name: 'pic.png', path: '/pic.png' }),
         makeDriveItem({ id: 's_md', name: 'memo.md', path: '/memo.md' }),
         makeDriveItem({ id: 's_noext', name: 'LICENSE', path: '/LICENSE' }),
@@ -786,7 +845,9 @@ describe('Drive store frame-1 local SQLite reads', () => {
       showHidden: true,
     });
     const parentRowPost = postCompleteRootHidden.listing.items?.find((i) => i.id === 'f_parent');
-    const recRowPostHidden = postCompleteRootHidden.listing.items?.find((i) => i.id === 'f_recursive');
+    const recRowPostHidden = postCompleteRootHidden.listing.items?.find(
+      (i) => i.id === 'f_recursive',
+    );
     expect(parentRowPost?.item_count).toBe(1);
     expect(parentRowPost?.has_subfolders).toBe(true);
     expect(recRowPostHidden?.item_count).toBe(2);
@@ -914,7 +975,12 @@ describe('Drive store frame-1 local SQLite reads', () => {
       order: 'asc',
       showHidden: false,
     });
-    expect(byType.listing.items?.map((i) => i.id)).toEqual(['f_older', 'f_newer', 'd_csv', 'd_zip']);
+    expect(byType.listing.items?.map((i) => i.id)).toEqual([
+      'f_older',
+      'f_newer',
+      'd_csv',
+      'd_zip',
+    ]);
 
     // 3. In-memory `modified` desc sorts `f_newer` ahead of `f_older` using derived child timestamp!
     const byMod = await readDriveListingFromStore(env.core, {
@@ -1448,7 +1514,9 @@ describe('Drive store frame-1 local SQLite reads', () => {
       showHidden: false,
       includeSearchFallback: true,
     });
-    expect(completeListing.listing.items?.find((i) => i.id === 'f_s_unvisited')?.item_count).toBe(0);
+    expect(completeListing.listing.items?.find((i) => i.id === 'f_s_unvisited')?.item_count).toBe(
+      0,
+    );
   });
 
   it('excludes stale drive_search_items rows when drive_cached_items has a moved, hidden, or untagged row', async () => {
@@ -1556,9 +1624,27 @@ describe('Drive store frame-1 local SQLite reads', () => {
   it('preserves has_more pagination without overlap when a page contains a corrupt item_json row', async () => {
     await runDriveFtsTransaction(env.core, async (tx) => {
       await upsertDriveBulkItemsTx(tx, [
-        makeDriveItem({ id: 'd_a', name: 'a.txt', path: '/a.txt', starred: true, modified_at: '2026-04-03T00:00:00.000Z' }),
-        makeDriveItem({ id: 'd_b', name: 'b.txt', path: '/b.txt', starred: true, modified_at: '2026-04-02T00:00:00.000Z' }),
-        makeDriveItem({ id: 'd_c', name: 'c.txt', path: '/c.txt', starred: true, modified_at: '2026-04-01T00:00:00.000Z' }),
+        makeDriveItem({
+          id: 'd_a',
+          name: 'a.txt',
+          path: '/a.txt',
+          starred: true,
+          modified_at: '2026-04-03T00:00:00.000Z',
+        }),
+        makeDriveItem({
+          id: 'd_b',
+          name: 'b.txt',
+          path: '/b.txt',
+          starred: true,
+          modified_at: '2026-04-02T00:00:00.000Z',
+        }),
+        makeDriveItem({
+          id: 'd_c',
+          name: 'c.txt',
+          path: '/c.txt',
+          starred: true,
+          modified_at: '2026-04-01T00:00:00.000Z',
+        }),
       ]);
       await tx.run("UPDATE drive_cached_items SET item_json = '{corrupt' WHERE item_id = 'd_a'");
     });
@@ -1660,5 +1746,3 @@ describe('Drive store frame-1 local SQLite reads', () => {
     expect(taggedRes.hasCachedData).toBe(false);
   });
 });
-
-

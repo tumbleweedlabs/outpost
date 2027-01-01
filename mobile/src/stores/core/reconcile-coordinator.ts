@@ -1103,7 +1103,12 @@ export async function evictDriveAndNoteSubtreeInTx(
     ) {
       if (
         bulkSelfParent !== null &&
-        (await isCandidateStillUnderDeletedFolder(row.note_id, bulkSelfParent, row.path, folderPath))
+        (await isCandidateStillUnderDeletedFolder(
+          row.note_id,
+          bulkSelfParent,
+          row.path,
+          folderPath,
+        ))
       ) {
         affectedNoteSet.add(row.note_id);
       }
@@ -1121,9 +1126,7 @@ export async function evictDriveAndNoteSubtreeInTx(
     }
     // Matched via `note_folder_id IN bfsDriveIds` while `parent_id` points elsewhere:
     // verify the known `parent_id` chain still passes through the deleted folder.
-    if (
-      await isCandidateStillUnderDeletedFolder(row.note_id, noteParentId, row.path, folderPath)
-    ) {
+    if (await isCandidateStillUnderDeletedFolder(row.note_id, noteParentId, row.path, folderPath)) {
       affectedNoteSet.add(row.note_id);
     }
   }
@@ -1259,14 +1262,7 @@ function isNonNoteBulkDriveRow(row: {
     return true;
   }
   const trimmedName = row.name.trim();
-  const baseName =
-    trimmedName ||
-    (row.path
-      .trim()
-      .replace(/\/+$/u, '')
-      .split('/')
-      .pop() ??
-      '');
+  const baseName = trimmedName || (row.path.trim().replace(/\/+$/u, '').split('/').pop() ?? '');
   const ext = extractDriveExtensionFromName(baseName);
   return ext !== '' && ext !== 'md';
 }

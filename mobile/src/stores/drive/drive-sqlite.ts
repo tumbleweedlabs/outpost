@@ -208,7 +208,9 @@ function isDriveViewSnapshotValue(value: unknown): value is CachedDriveViewListi
   return Array.isArray(value.items);
 }
 
-function normalizeViewSnapshot(raw: CachedDriveViewListingSnapshot): CachedDriveViewListingSnapshot {
+function normalizeViewSnapshot(
+  raw: CachedDriveViewListingSnapshot,
+): CachedDriveViewListingSnapshot {
   return {
     items: [...raw.items],
     hasMore: Boolean(raw.hasMore),

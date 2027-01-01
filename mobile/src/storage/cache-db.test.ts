@@ -1216,7 +1216,12 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
     const driver = createNodeSqliteDriver();
     const cachePath = path.join(tempDir, 'cache.db');
 
-    for (const table of ['mail_search_fts', 'calendar_search_fts', 'tasks_search_fts'] as const) {
+    for (const table of [
+      'mail_search_fts',
+      'calendar_search_fts',
+      'tasks_search_fts',
+      'drive_search_fts',
+    ] as const) {
       const first = await openCacheDatabase({ dbPath: cachePath, driver });
       try {
         await first.store.setSyncCursor('12');

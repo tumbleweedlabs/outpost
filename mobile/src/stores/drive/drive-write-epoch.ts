@@ -199,8 +199,7 @@ export function createDriveWriteOrderTracker(
       return;
     }
     const existing = lastCommittedMetadataTokenByKey.get(cleanKey);
-    const effectiveToken =
-      existing !== undefined && existing > writeToken ? existing : writeToken;
+    const effectiveToken = existing !== undefined && existing > writeToken ? existing : writeToken;
     lastCommittedMetadataTokenByKey.delete(cleanKey);
     lastCommittedMetadataTokenByKey.set(cleanKey, effectiveToken);
     while (lastCommittedMetadataTokenByKey.size > maxMetadataEntries) {

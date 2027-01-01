@@ -198,7 +198,12 @@ describe('neutral mobile/src/drive domain helpers (#1736)', () => {
       const input: readonly DriveItem[] = [
         makeItem({ id: 'c', name: 'charlie.pdf', size_bytes: 100 }),
         makeItem({ id: 'a', name: 'Alpha.pdf', size_bytes: 100, modified_at: 'not-a-date' }),
-        makeItem({ id: 'b', name: 'bravo.pdf', size_bytes: 100, modified_at: '2026-05-01T00:00:00Z' }),
+        makeItem({
+          id: 'b',
+          name: 'bravo.pdf',
+          size_bytes: 100,
+          modified_at: '2026-05-01T00:00:00Z',
+        }),
       ];
 
       expect(sortDriveItems(input, 'type', 'asc').map((row) => row.id)).toEqual(['a', 'b', 'c']);

@@ -2764,10 +2764,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         order: 'desc',
         showHidden: false,
       });
-      expect(cachedRecent.items?.map((i) => i.id)).toEqual([
-        'itm_07_added_midpage',
-        'itm_04_spec',
-      ]);
+      expect(cachedRecent.items?.map((i) => i.id)).toEqual(['itm_07_added_midpage', 'itm_04_spec']);
       const { listing: cachedStarred } = await stores.drive.readListing({
         view: 'starred',
         folderId: null,
@@ -3102,7 +3099,9 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         },
       ]);
 
-      const inspectStores = createTestStores(store, { GET: jest.fn() } as unknown as OutpostApiClient);
+      const inspectStores = createTestStores(store, {
+        GET: jest.fn(),
+      } as unknown as OutpostApiClient);
       const unlistedMeta = await inspectStores.drive.readListing({
         view: 'folder',
         folderId: 'fld_unlisted',
@@ -3782,16 +3781,18 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       try {
         queryClient.clear();
         const diskFullApi = {
-          GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-            const q = opts?.params?.query ?? {};
-            if (url === '/api/v1/drive/items' && q.view === 'recent') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: recentListing,
-              };
-            }
-            throw new Error(`Should not fetch ${url} after disk-full in onPersistQueryKey`);
-          }),
+          GET: jest.fn(
+            async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+              const q = opts?.params?.query ?? {};
+              if (url === '/api/v1/drive/items' && q.view === 'recent') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: recentListing,
+                };
+              }
+              throw new Error(`Should not fetch ${url} after disk-full in onPersistQueryKey`);
+            },
+          ),
         } as unknown as OutpostApiClient;
         const diskFullRes = await runDriveBackgroundPrefetch({
           stores: createTestStores(diskFullStore, diskFullApi),
