@@ -166,3 +166,33 @@ export {
   type UpsertCachedDriveItemsResult,
   type WriteDriveFolderLayoutOptions,
 } from './drive-projections-reconcile';
+
+export {
+  DRIVE_BFS_DEFAULT_CONCURRENCY,
+  DRIVE_BFS_MAX_PAGES_PER_FOLDER,
+  DRIVE_BFS_PAGE_LIMIT,
+  DRIVE_BFS_SHORT_BUDGET_MAX_FOLDERS,
+  DRIVE_DELTA_FETCH_CONCURRENCY,
+  DRIVE_DELTA_REPLAY_MAX_PAGES,
+  DRIVE_DELTA_REPLAY_MAX_UPSERTS,
+  DRIVE_DELTA_REPLAY_PAGE_LIMIT,
+  DRIVE_RECURSIVE_FULL_BUDGET_MAX_PAGES,
+  DRIVE_RECURSIVE_SHORT_BUDGET_MAX_PAGES,
+  DRIVE_STARRED_MAX_PAGES,
+  MAX_TARGET_DRIVE_ITEM_FETCHES,
+  createDrivePrefetchController,
+  prefetchDriveBackgroundInStore,
+  type DriveBackgroundPrefetchOptions,
+  type DriveBackgroundPrefetchResult,
+  type DriveBackgroundPrefetchStepEvent,
+  type DrivePrefetchBudget,
+  type DrivePrefetchController,
+  type DrivePrefetchDeps,
+  type DrivePrefetchStrategy,
+} from './drive-prefetch';
+
+export {
+  createDriveReadThroughStore,
+  type DriveReadThroughStore,
+  type DriveReadThroughStoreDeps,
+} from './drive-store';
