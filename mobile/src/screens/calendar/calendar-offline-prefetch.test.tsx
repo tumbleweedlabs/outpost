@@ -90,9 +90,29 @@ describe('Unvisited Calendar tab offline instant-open (#1326)', () => {
     } as unknown as OutpostApiClient;
 
     // 1. Background refresh warms cache.db headlessly (no Calendar screen ever mounted).
-    const prefetchRes = await runCalendarBackgroundPrefetch({
+    const bgStores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+      storage: { cache: cacheStore },
       apiClient: bgApiClient,
-      cacheStore,
+      backgroundApiClient: bgApiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://outpost.local',
+        getAccessToken: () => 'tok_test',
+        fetchImpl: fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard,
+      getPreferences: async () => ({
+        calendar_timezone: 'UTC',
+        show_hidden_files: false,
+        mail_conversation_grouping: true,
+        mail_hidden_views: [],
+      }),
+      registerSessionTeardown: () => () => undefined,
+    });
+    const prefetchRes = await runCalendarBackgroundPrefetch({
+      stores: bgStores,
       timezone: 'UTC',
       budget: 'full',
       now: () => fixedNow.getTime(),
