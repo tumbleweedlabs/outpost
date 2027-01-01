@@ -57,6 +57,7 @@ import {
 } from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
+  buildCalendarEventRecoverySnapshot,
   enqueueCalendarEventCreate,
   enqueueCalendarEventPatch,
   type CalendarEventPatchFieldsPayload,
@@ -1278,6 +1279,7 @@ export function CalendarEventEditorSheet({
             serverEventId: eventDocument.id,
             ifMatch: eventDocument.etag,
             patch: delta,
+            recoverySnapshot: buildCalendarEventRecoverySnapshot(eventDocument),
             isRecurring: false,
             isSyncedCalendar,
             hasExternalAttendees: afterExternalGuests.length > 0 || beforeExternalGuests.length > 0,
