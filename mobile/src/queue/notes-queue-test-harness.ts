@@ -1,15 +1,19 @@
+import { createOutpostClient } from '@outpost/api-client';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { AuthSessionState } from '../core/contracts';
 import type { CacheStore } from '../storage/cache-db';
+import { createDiskFullGuard } from '../storage/disk-full';
 import { openDurableDatabase, type DurableStore } from '../storage/durable-db';
 import {
   createDurableNotesStagingStore,
   type DurableNotesStagingStore,
 } from '../storage/durable-notes-staging';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import { createStoreCoreBundle } from '../stores/core';
+import { createNotesReadThroughStore, type NotesReadThroughStore } from '../stores/notes';
 import type { SyncClock, SyncTimerHandle } from '../sync/types';
 import { createPendingChangesEngine, type PendingChangesEngine } from './engine';
 import { registerNoteReplayRules } from './notes-replay-rules';
@@ -32,6 +36,12 @@ export type FetchHandler = (url: string, method: string) => Response | Promise<R
 
 export interface NotesQueueHarnessOptions {
   readonly capabilities?: readonly string[];
+  readonly notesStore?: NotesReadThroughStore | null;
+  /**
+   * Transitional option for unmigrated caller tests (#1768); wrapped in a real
+   * `NotesReadThroughStore` bound to the harness's fake server when `notesStore`
+   * is not explicitly supplied.
+   */
   readonly cacheStore?: CacheStore | null;
 }
 
@@ -81,11 +91,50 @@ export async function createNotesQueueHarness(
     durableStore,
     now: () => clock.nowIso(),
   });
+  const requests: RecordedRequest[] = [];
+  let handler: FetchHandler = () => problem(500, 'unexpected_request');
+  const harnessFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    let body: unknown;
+    if (typeof init?.body === 'string' && init.body.length > 0) {
+      body = JSON.parse(init.body);
+    }
+    requests.push({
+      url,
+      method,
+      ifMatch: headers.get('If-Match'),
+      idempotencyKey: headers.get('Idempotency-Key'),
+      body,
+    });
+    return handler(new URL(url).pathname, method);
+  }) as typeof fetch;
+
+  let resolvedNotesStore: NotesReadThroughStore | null | undefined = options.notesStore;
+  if (resolvedNotesStore === undefined && options.cacheStore) {
+    const core = createStoreCoreBundle({
+      storage: { cache: options.cacheStore },
+      createDiskFullGuard,
+      registerSessionTeardown: () => () => undefined,
+    });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: harnessFetch,
+    });
+    resolvedNotesStore = createNotesReadThroughStore({
+      core,
+      apiClient,
+      backgroundApiClient: apiClient,
+      ...(options.capabilities !== undefined ? { getCapabilities: () => options.capabilities } : {}),
+    });
+  }
+
   const registry = createPendingChangesRegistry();
   registerNoteReplayRules(registry, {
     stagingStore: notesStagingStore,
     durableStore,
-    ...(options.cacheStore !== undefined ? { cacheStore: options.cacheStore } : {}),
+    ...(resolvedNotesStore !== undefined ? { notesStore: resolvedNotesStore } : {}),
     ...(options.capabilities !== undefined ? { getCapabilities: () => options.capabilities } : {}),
   });
 
@@ -110,31 +159,13 @@ export async function createNotesQueueHarness(
     signOut: async () => undefined,
   };
 
-  const requests: RecordedRequest[] = [];
-  let handler: FetchHandler = () => problem(500, 'unexpected_request');
   const engine = createPendingChangesEngine({
     instanceUrl: 'https://outpost.example.test',
     durableStore,
     registry,
     authSession,
     clock,
-    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      const method = (init?.method ?? 'GET').toUpperCase();
-      const headers = new Headers(init?.headers);
-      let body: unknown;
-      if (typeof init?.body === 'string' && init.body.length > 0) {
-        body = JSON.parse(init.body);
-      }
-      requests.push({
-        url,
-        method,
-        ifMatch: headers.get('If-Match'),
-        idempotencyKey: headers.get('Idempotency-Key'),
-        body,
-      });
-      return handler(new URL(url).pathname, method);
-    }) as typeof fetch,
+    fetchImpl: harnessFetch,
   });
   await engine.start();
   nowMs += 1;
