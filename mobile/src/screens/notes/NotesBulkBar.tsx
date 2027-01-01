@@ -18,11 +18,12 @@ import {
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { useOptionalActiveWorkspace } from '@/core';
+import { useOptionalActiveWorkspace, useOptionalMobileAppStores } from '@/core';
 import { buildDriveFolderHref, type DriveFolderHref } from '@/navigation';
 import { isLocalNoteId } from '@/queue';
 import { ShareLinkSheet, useShareLinksAvailable } from '@/shares';
 import type { CacheStore } from '@/storage';
+import type { NotesReadThroughStore } from '@/stores';
 import {
   ActionSheet,
   BulkActionBar,
@@ -54,6 +55,9 @@ export interface NotesBulkBarProps {
   readonly isOffline: boolean;
   readonly busy?: boolean;
   readonly apiClient?: OutpostApiClient | null;
+  /** Optional Notes read-through store override (defaults to `useOptionalMobileAppStores()?.notes ?? workspace?.stores?.notes ?? null`). */
+  readonly notesStore?: NotesReadThroughStore | null;
+  /** Preserved for the Tasks `AddToTasksSheet` path. */
   readonly cacheStore?: CacheStore | null;
   readonly tagSuggestions?: readonly SharedTag[];
   readonly shareActions?: NoteShareActions;
@@ -106,6 +110,7 @@ export function NotesBulkBar({
   isOffline,
   busy = false,
   apiClient = null,
+  notesStore: notesStoreProp,
   cacheStore = null,
   tagSuggestions,
   shareActions: shareActionsProp,
@@ -121,6 +126,11 @@ export function NotesBulkBar({
   onClear,
 }: NotesBulkBarProps) {
   const workspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
+  const notesStore =
+    notesStoreProp !== undefined
+      ? notesStoreProp
+      : (appStores?.notes ?? workspace?.stores?.notes ?? null);
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
@@ -160,7 +170,7 @@ export function NotesBulkBar({
       if (!singleNote) return;
       try {
         const markdown = await fetchNoteMarkdownForShare(
-          { apiClient, isOffline, cacheStore },
+          { apiClient, isOffline, notesStore },
           singleNote,
         );
         if (kind === 'text') {
@@ -179,7 +189,7 @@ export function NotesBulkBar({
         );
       }
     },
-    [apiClient, cacheStore, isOffline, onNotify, shareActions, singleNote, singleTitle],
+    [apiClient, isOffline, notesStore, onNotify, shareActions, singleNote, singleTitle],
   );
 
   const actions = useMemo<readonly BulkActionItem[]>(() => {
