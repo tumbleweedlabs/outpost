@@ -50,6 +50,7 @@ import {
   createNodeTextFileStore,
 } from '../../storage/node-sqlite-adapter';
 import type { StorageRootPaths } from '../../storage/paths';
+import type { CalendarReadThroughStore } from '../../stores/calendar';
 import { buildFts5MatchQuery, type OfflineSearchStore } from '../../stores/search';
 import type { TasksReadThroughStore } from '../../stores/tasks';
 import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
@@ -88,11 +89,11 @@ import type {
  */
 export interface TestMobileAppStoresOverrides {
   readonly search?: Partial<OfflineSearchStore>;
+  readonly calendar?: Partial<CalendarReadThroughStore>;
   readonly tasks?: Partial<TasksReadThroughStore>;
   readonly reconcileSyncChanges?: MobileAppStores['reconcileSyncChanges'];
   readonly markSyncTombstones?: MobileAppStores['markSyncTombstones'];
   readonly mail?: unknown;
-  readonly calendar?: unknown;
   readonly contacts?: unknown;
   readonly drive?: unknown;
   readonly notes?: unknown;
@@ -100,8 +101,8 @@ export interface TestMobileAppStoresOverrides {
 
 /**
  * Builds a complete, deterministic, React-free `MobileAppStores` test double
- * with safe no-op/empty defaults for `search`, `tasks`, `reconcileSyncChanges`,
- * and `markSyncTombstones`.
+ * with safe no-op/empty defaults for `search`, `calendar`, `tasks`,
+ * `reconcileSyncChanges`, and `markSyncTombstones`.
  *
  * Returned store objects are frozen (`Object.freeze`); pass `jest.fn()` via
  * `overrides` instead of calling `jest.spyOn(...)` on them.
@@ -135,6 +136,126 @@ export function createTestMobileAppStores(
   const search: OfflineSearchStore = Object.freeze({
     ...defaultSearch,
     ...overrides.search,
+  });
+
+  const defaultCalendar: CalendarReadThroughStore = {
+    readCalendars: async () => [],
+    readOccurrencesRange: async () => ({
+      items: [],
+      incomplete: false,
+    }),
+    readBirthdaysRange: async () => [],
+    readEventDetail: async () => null,
+    fetchCalendars: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchOccurrencesRange: async () => ({
+      data: {
+        items: [],
+        incomplete: false,
+      },
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchBirthdaysRange: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchEventDetail: async (eventId) => {
+      throw new Error(
+        `Unexpected calendar.fetchEventDetail(${eventId}) call on createTestMobileAppStores (provide calendar.fetchEventDetail override)`,
+      );
+    },
+    captureFenceToken: () => {
+      const token = nextFenceToken;
+      nextFenceToken += 1;
+      return token;
+    },
+    captureGeneration: () => 0,
+    upsertCachedEventDocuments: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      writtenCount: 0,
+    }),
+    upsertCachedOccurrences: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      writtenCount: 0,
+    }),
+    evictEvents: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      deletedEventIds: [],
+      recentItemsRemoved: 0,
+      occurrencesDeleted: 0,
+      eventsDeleted: 0,
+      searchItemsDeleted: 0,
+    }),
+    evictCalendars: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      deletedCalendarIds: [],
+      recentItemsRemoved: 0,
+      occurrencesDeleted: 0,
+      eventsDeleted: 0,
+      searchItemsDeleted: 0,
+      cachedCalendarsPruned: 0,
+    }),
+    ingestSearchHits: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      ingestedCount: 0,
+      ignoredExistingCount: 0,
+      droppedFencedCount: 0,
+      droppedTrashedCount: 0,
+    }),
+    reconcileSyncChanges: async () => undefined,
+    prefetchBackground: async (options) => ({
+      status: 'completed',
+      timezone: options?.timezone ?? 'UTC',
+      calendarsCount: 0,
+      occurrencesCached: 0,
+      eventsHydrated: 0,
+      birthdaysCount: 0,
+      rangeStart: '',
+      rangeEnd: '',
+      stoppedOnDiskFull: false,
+      aborted: false,
+      failedSteps: [],
+    }),
+    warmReminderPush: async (options) => ({
+      status: 'completed',
+      timezone: options.timezone ?? 'UTC',
+      reference: options.reference,
+      resolvedEventId: null,
+      resolvedOccurrence: null,
+      notificationResolved: false,
+      eventCached: false,
+      calendarsCount: 0,
+      occurrencesCached: 0,
+      eventsHydrated: 0,
+      birthdaysCount: 0,
+      rangeStart: '',
+      rangeEnd: '',
+      stoppedOnDiskFull: false,
+      aborted: false,
+      failedSteps: [],
+    }),
+  };
+  const calendar: CalendarReadThroughStore = Object.freeze({
+    ...defaultCalendar,
+    ...overrides.calendar,
   });
 
   const defaultTasks: TasksReadThroughStore = {
@@ -311,11 +432,11 @@ export function createTestMobileAppStores(
 
   return Object.freeze({
     search,
+    calendar,
     tasks,
     reconcileSyncChanges,
     markSyncTombstones,
     ...(overrides.mail !== undefined ? { mail: overrides.mail } : {}),
-    ...(overrides.calendar !== undefined ? { calendar: overrides.calendar } : {}),
     ...(overrides.contacts !== undefined ? { contacts: overrides.contacts } : {}),
     ...(overrides.drive !== undefined ? { drive: overrides.drive } : {}),
     ...(overrides.notes !== undefined ? { notes: overrides.notes } : {}),

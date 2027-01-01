@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import type { CalendarEventDocument } from '../calendar-primitives/types';
 import type { TaskResource } from '../tasks/types';
 import {
   createDeferred,
@@ -6,7 +7,11 @@ import {
   flushMicrotasks,
   type StoreCoreTestContext,
 } from './core/test-harness';
-import { createMobileAppStores, type CreateMobileAppStoresOptions } from './index';
+import {
+  createCalendarReadThroughStore,
+  createMobileAppStores,
+  type CreateMobileAppStoresOptions,
+} from './index';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -32,6 +37,30 @@ function makeTask(overrides: Partial<TaskResource> & { readonly id: string }): T
     updated_at: '2026-12-20T10:00:00.000Z',
     version: 1,
     etag: `etag_${overrides.id}_v${overrides.version ?? 1}`,
+    ...overrides,
+  };
+}
+
+function makeCalendarEventDoc(
+  overrides: Partial<CalendarEventDocument> & { readonly id: string },
+): CalendarEventDocument {
+  return {
+    calendar_id: 'cal_work',
+    summary: `Event ${overrides.id}`,
+    start: '2026-12-20T15:00:00Z',
+    end: '2026-12-20T16:00:00Z',
+    wall_start: '2026-12-20T15:00:00',
+    wall_end: '2026-12-20T16:00:00',
+    timezone: 'UTC',
+    availability: 'busy',
+    editable_start: true,
+    recurring: false,
+    etag: `etag_${overrides.id}_v1`,
+    icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+    alarm_offsets: null,
+    other_alarms: 0,
+    attendees: null,
+    can_counter: false,
     ...overrides,
   };
 }
@@ -281,9 +310,181 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
     }
   });
 
-  it('assembles frozen MobileAppStores with pre-wired optional per-App slots and injected legacy reconcilers', async () => {
+  it('isolates stores.calendar write queues, teardown, tombstone fences, and CacheStore rebuild generations across two (Instance, User) bundles (#1717)', async () => {
+    const fetchAGate = createDeferred<Response>();
+    const fetchBGate = createDeferred<Response>();
+    const rebuildAGate = createDeferred<Response>();
+    const rebuildBGate = createDeferred<Response>();
+    let aFetched = false;
+    let bFetched = false;
+
+    const bundleA = await createScopedBundle({
+      instanceUrl: 'https://alpha.example.test',
+      familyId: 'fam_alpha',
+      userId: 'usr_alpha',
+      fetchImpl: async (input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/calendar/events/evt_shared')) {
+          aFetched = true;
+          return fetchAGate.promise;
+        }
+        if (url.endsWith('/api/v1/calendar/events/evt_404')) {
+          return jsonResponse({ code: 'not_found', message: 'Not found' }, 404);
+        }
+        if (url.endsWith('/api/v1/calendar/events/evt_gen_1')) {
+          return rebuildAGate.promise;
+        }
+        return jsonResponse({});
+      },
+    });
+    const bundleB = await createScopedBundle({
+      instanceUrl: 'https://beta.example.test',
+      familyId: 'fam_beta',
+      userId: 'usr_beta',
+      fetchImpl: async (input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/calendar/events/evt_shared')) {
+          bFetched = true;
+          return fetchBGate.promise;
+        }
+        if (url.endsWith('/api/v1/calendar/events/evt_404')) {
+          return jsonResponse(makeCalendarEventDoc({ id: 'evt_404', summary: 'Beta 404 Event' }));
+        }
+        if (url.endsWith('/api/v1/calendar/events/evt_gen_1')) {
+          return rebuildBGate.promise;
+        }
+        return jsonResponse({});
+      },
+    });
+
+    const holdATx = createDeferred<void>();
+    const enteredATx = createDeferred<void>();
+
+    try {
+      // 1. Tombstone fence isolation (sync delete + HTTP 404) for identical event IDs.
+      const inFlightA = bundleA.stores.calendar.fetchEventDetail('evt_shared');
+      const inFlightB = bundleB.stores.calendar.fetchEventDetail('evt_shared');
+      await flushMicrotasks(10);
+      expect(aFetched).toBe(true);
+      expect(bFetched).toBe(true);
+
+      bundleA.stores.markSyncTombstones([
+        {
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_shared',
+          op: 'delete',
+        },
+      ]);
+
+      fetchAGate.resolve(
+        jsonResponse(makeCalendarEventDoc({ id: 'evt_shared', summary: 'Stale Alpha Event' })),
+      );
+      fetchBGate.resolve(
+        jsonResponse(makeCalendarEventDoc({ id: 'evt_shared', summary: 'Live Beta Event' })),
+      );
+
+      const [resA, resB] = await Promise.all([inFlightA, inFlightB]);
+      expect(resA.data.id).toBe('evt_shared');
+      expect(resB.data.id).toBe('evt_shared');
+      expect(await bundleA.stores.calendar.readEventDetail('evt_shared')).toBeNull();
+      expect((await bundleB.stores.calendar.readEventDetail('evt_shared'))?.summary).toBe(
+        'Live Beta Event',
+      );
+      expect(await bundleA.stores.search.searchCalendar('Stale Alpha')).toEqual([]);
+      expect(
+        (await bundleB.stores.search.searchCalendar('Live Beta')).map((h) => h.eventId),
+      ).toEqual(['evt_shared']);
+
+      await expect(bundleA.stores.calendar.fetchEventDetail('evt_404')).rejects.toThrow();
+      const beta404 = await bundleB.stores.calendar.fetchEventDetail('evt_404');
+      expect(beta404.cacheCommitted).toBe(true);
+      expect((await bundleB.stores.calendar.readEventDetail('evt_404'))?.summary).toBe(
+        'Beta 404 Event',
+      );
+      expect(await bundleA.stores.calendar.readEventDetail('evt_404')).toBeNull();
+
+      // 2. Rebuild-generation isolation across bundles.
+      const genFetchA = bundleA.stores.calendar.fetchEventDetail('evt_gen_1');
+      const genFetchB = bundleB.stores.calendar.fetchEventDetail('evt_gen_1');
+      await flushMicrotasks(10);
+
+      await bundleA.env.cache.rebuild();
+      expect(bundleA.env.cache.getRebuildGeneration()).toBe(1);
+      expect(bundleB.env.cache.getRebuildGeneration()).toBe(0);
+
+      rebuildAGate.resolve(
+        jsonResponse(makeCalendarEventDoc({ id: 'evt_gen_1', summary: 'Alpha Pre-Rebuild Event' })),
+      );
+      rebuildBGate.resolve(
+        jsonResponse(makeCalendarEventDoc({ id: 'evt_gen_1', summary: 'Beta Unaffected Event' })),
+      );
+
+      const [genResA, genResB] = await Promise.all([genFetchA, genFetchB]);
+      expect(genResA.cacheCommitted).toBe(false);
+      expect(genResA.cacheWriteOutcome).toBe('skipped');
+      expect(await bundleA.stores.calendar.readEventDetail('evt_gen_1')).toBeNull();
+
+      expect(genResB.cacheCommitted).toBe(true);
+      expect(genResB.cacheWriteOutcome).toBe('committed');
+      expect((await bundleB.stores.calendar.readEventDetail('evt_gen_1'))?.summary).toBe(
+        'Beta Unaffected Event',
+      );
+
+      // 3. Write queue + teardown isolation for stores.calendar.
+      const blockingATx = bundleA.env.cache.withTransaction(async () => {
+        enteredATx.resolve();
+        await holdATx.promise;
+      });
+      await enteredATx.promise;
+
+      const queuedCalA = bundleA.stores.calendar.upsertCachedEventDocuments([
+        makeCalendarEventDoc({ id: 'evt_iso_q', summary: 'Alpha queued calendar write' }),
+      ]);
+
+      const writeCalB = await bundleB.stores.calendar.upsertCachedEventDocuments([
+        makeCalendarEventDoc({ id: 'evt_iso_q', summary: 'Beta independent calendar write' }),
+      ]);
+      expect(writeCalB.ok).toBe(true);
+      expect((await bundleB.stores.calendar.readEventDetail('evt_iso_q'))?.summary).toBe(
+        'Beta independent calendar write',
+      );
+
+      const teardownA = bundleA.env.runSessionTeardown();
+      await flushMicrotasks(10);
+      holdATx.resolve();
+      await blockingATx;
+      const calARes = await queuedCalA;
+      await teardownA;
+
+      expect(calARes.ok).toBe(false);
+      expect(calARes.stoppedReason).toBe('teardown');
+
+      // Bundle B remains fully operational after bundle A teardown.
+      const followUpB = await bundleB.stores.calendar.upsertCachedEventDocuments([
+        makeCalendarEventDoc({ id: 'evt_iso_post', summary: 'Beta post-A-teardown event' }),
+      ]);
+      expect(followUpB.ok).toBe(true);
+      expect((await bundleB.stores.calendar.readEventDetail('evt_iso_post'))?.summary).toBe(
+        'Beta post-A-teardown event',
+      );
+    } finally {
+      holdATx.resolve();
+      fetchAGate.resolve(jsonResponse({}));
+      fetchBGate.resolve(jsonResponse({}));
+      rebuildAGate.resolve(jsonResponse({}));
+      rebuildBGate.resolve(jsonResponse({}));
+      await bundleA.env.cleanup();
+      await bundleB.env.cleanup();
+    }
+  });
+
+  it('assembles frozen MobileAppStores with concrete stores.calendar, pre-wired optional per-App slots, and injected legacy reconcilers', async () => {
     const legacyMailCalls: string[] = [];
-    const customCalendarSlot = Object.freeze({ kind: 'calendar-slot-stub' });
+    const legacyCalendarCalls: string[] = [];
+    const customContactsSlot = Object.freeze({ kind: 'contacts-slot-stub' });
 
     const { env, stores } = await createScopedBundle({
       instanceUrl: 'https://alpha.example.test',
@@ -291,21 +492,34 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       userId: 'usr_alpha',
       storeOptions: {
         appStores: {
-          calendar: customCalendarSlot,
+          contacts: customContactsSlot,
         },
         legacyBulkReconcilers: {
           mail: async (_cache, changes) => {
             legacyMailCalls.push(...changes.map((c) => c.resource_id));
             return { affectedThreadIds: ['thr_injected_1'] };
           },
+          // Must be skipped automatically because `createMobileAppStores` wires `stores.calendar.reconcileSyncChanges`.
+          calendar: async (_cache, changes) => {
+            legacyCalendarCalls.push(...changes.map((c) => c.resource_id));
+          },
         },
       },
     });
 
     try {
+      expect(typeof createCalendarReadThroughStore).toBe('function');
       expect(Object.isFrozen(stores)).toBe(true);
-      expect(stores.calendar).toBe(customCalendarSlot);
+      expect(Object.isFrozen(stores.calendar)).toBe(true);
+      expect(typeof stores.calendar.readCalendars).toBe('function');
+      expect(typeof stores.calendar.reconcileSyncChanges).toBe('function');
+      expect(stores.contacts).toBe(customContactsSlot);
       expect(stores.mail).toBeUndefined();
+
+      await stores.calendar.upsertCachedEventDocuments([
+        makeCalendarEventDoc({ id: 'evt_wired_del', summary: 'WiredCalendarDeleteTarget' }),
+      ]);
+      expect(await stores.calendar.readEventDetail('evt_wired_del')).not.toBeNull();
 
       const res = await stores.reconcileSyncChanges([
         {
@@ -315,10 +529,21 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
           resource_id: 'msg_injected_1',
           op: 'delete',
         },
+        {
+          seq: 6,
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_wired_del',
+          op: 'delete',
+        },
       ]);
       expect(res.ok).toBe(true);
       expect(legacyMailCalls).toEqual(['msg_injected_1']);
+      expect(legacyCalendarCalls).toEqual([]);
+      expect(res.calendarEvicted).toBeGreaterThanOrEqual(1);
       expect(res.mailAffectedThreadIds).toEqual(['thr_injected_1']);
+      expect(await stores.calendar.readEventDetail('evt_wired_del')).toBeNull();
+      expect(await stores.search.searchCalendar('WiredCalendarDeleteTarget')).toEqual([]);
     } finally {
       await env.cleanup();
     }
