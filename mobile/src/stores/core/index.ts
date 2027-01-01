@@ -24,6 +24,7 @@ export * from './types';
 export * from './write-queue';
 export * from './tombstone-fence';
 export * from './cache-values';
+export * from './calendar-fallback';
 export * from './local-cursor';
 export * from './reconcile-coordinator';
 

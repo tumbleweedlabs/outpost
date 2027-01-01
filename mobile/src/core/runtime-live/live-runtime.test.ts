@@ -45,7 +45,7 @@ import {
 const BASE_URL = 'https://outpost.example.test';
 const INITIAL_EPOCH_MS = Date.parse('2026-01-15T12:00:00.000Z');
 
-type LegacyReconcilerApp = 'mail' | 'calendar' | 'contacts' | 'drive';
+type ReconciledApp = 'mail' | 'calendar' | 'contacts' | 'drive';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -118,8 +118,8 @@ async function seedSessionMetadata(harness: TestRuntimePortsHarness): Promise<vo
   });
 }
 
-interface LegacyAppFixture {
-  readonly app: LegacyReconcilerApp;
+interface ReconciledAppFixture {
+  readonly app: ReconciledApp;
   readonly changes: readonly SyncChangeItem[];
   readonly expectedAffectedThreadIds: readonly string[];
   readonly seed: (cacheStore: CacheStore) => Promise<void>;
@@ -127,7 +127,7 @@ interface LegacyAppFixture {
   readonly assertEvicted: (cacheStore: CacheStore, stores?: MobileAppStores) => Promise<void>;
 }
 
-const LEGACY_APP_FIXTURES: readonly LegacyAppFixture[] = [
+const RECONCILED_APP_FIXTURES: readonly ReconciledAppFixture[] = [
   {
     app: 'mail',
     changes: [
@@ -407,7 +407,16 @@ const LEGACY_APP_FIXTURES: readonly LegacyAppFixture[] = [
   },
 ];
 
-describe('live-runtime default createLiveMobileAppStores factory (#1695)', () => {
+describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717, #1729)', () => {
+  it('omits Calendar and Contacts from createLiveLegacyBulkReconcilers while keeping Mail and Drive legacy reconcilers intact (#1717, #1729)', () => {
+    const legacyReconcilers = createLiveLegacyBulkReconcilers();
+    expect(Object.keys(legacyReconcilers).sort()).toEqual(['drive', 'mail']);
+    expect(legacyReconcilers.calendar).toBeUndefined();
+    expect(legacyReconcilers.contacts).toBeUndefined();
+    expect(typeof legacyReconcilers.mail).toBe('function');
+    expect(typeof legacyReconcilers.drive).toBe('function');
+  });
+
   it('defaults getLiveWorkspaceRuntime options.createAppStores to createLiveMobileAppStores', async () => {
     let capturedOptions: CreateMobileWorkspaceRuntimeOptions | undefined;
     const fakeRuntime: MobileWorkspaceRuntime = {
@@ -443,35 +452,38 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
     }
   });
 
-  it('composes only the three remaining legacy bulk reconcilers (mail, calendar, drive) and omits contacts', async () => {
-    const legacy = createLiveLegacyBulkReconcilers();
-    expect(typeof legacy.mail).toBe('function');
-    expect(typeof legacy.calendar).toBe('function');
-    expect(typeof legacy.drive).toBe('function');
-    expect(legacy.contacts).toBeUndefined();
-    expect(Object.keys(legacy).sort()).toEqual(['calendar', 'drive', 'mail']);
-
-    // Verify createTestMobileAppStores provides a complete frozen contacts stub with partial overrides.
+  it('provides complete frozen calendar and contacts stubs with partial overrides on createTestMobileAppStores', async () => {
     const defaultStores = createTestMobileAppStores();
     expect(Object.isFrozen(defaultStores)).toBe(true);
+    expect(Object.isFrozen(defaultStores.calendar)).toBe(true);
     expect(Object.isFrozen(defaultStores.contacts)).toBe(true);
+    expect(await defaultStores.calendar.readCalendars()).toEqual([]);
+    await expect(defaultStores.calendar.fetchEventDetail('evt_unmocked')).rejects.toThrow(
+      'Unexpected calendar.fetchEventDetail(evt_unmocked)',
+    );
     expect(await defaultStores.contacts.readAddressBooks()).toEqual([]);
     expect(await defaultStores.contacts.readGroupsIfPresent()).toBeNull();
     await expect(
       defaultStores.contacts.fetchContactDetail({ contactId: 'cnt_unmocked' }),
     ).rejects.toThrow('Unexpected contacts.fetchContactDetail(cnt_unmocked)');
 
+    const customReadCalendars = jest.fn(async () => []);
     const customReadBooks = jest.fn(async () => []);
     const overriddenStores = createTestMobileAppStores({
+      calendar: { readCalendars: customReadCalendars },
       contacts: { readAddressBooks: customReadBooks },
     });
+    expect(Object.isFrozen(overriddenStores.calendar)).toBe(true);
     expect(Object.isFrozen(overriddenStores.contacts)).toBe(true);
+    await overriddenStores.calendar.readCalendars();
+    expect(customReadCalendars).toHaveBeenCalledTimes(1);
+    expect(await overriddenStores.calendar.readEventDetail('evt_missing')).toBeNull();
     await overriddenStores.contacts.readAddressBooks();
     expect(customReadBooks).toHaveBeenCalledTimes(1);
     expect(await overriddenStores.contacts.readContact('cnt_missing')).toBeNull();
   });
 
-  it.each(LEGACY_APP_FIXTURES)(
+  it.each(RECONCILED_APP_FIXTURES)(
     'evicts deleted $app item from offline SQLite cache via foreground ActiveWorkspace.stores.reconcileSyncChanges',
     async (fixture) => {
       const fetchImpl = createSignedInFetch();
@@ -487,13 +499,22 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
       });
       await seedSessionMetadata(harness);
 
+      const legacyCalendarSpy = jest.fn(async () => undefined);
+      const legacyContactsSpy = jest.fn(async () => undefined);
       const runtime = createTestWorkspaceRuntime(harness, {
-        createAppStores: createLiveMobileAppStores,
+        createAppStores: (ctx) =>
+          createLiveMobileAppStores(ctx, {
+            legacyBulkReconcilers: {
+              calendar: legacyCalendarSpy,
+              contacts: legacyContactsSpy,
+            },
+          }),
       });
       try {
         expect(runtime.getSnapshot().activeWorkspace).toBeNull();
         const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
         const { storage, stores } = readySnap.activeWorkspace!;
+        expect(Object.isFrozen(stores.calendar)).toBe(true);
         expect(Object.isFrozen(stores.contacts)).toBe(true);
 
         await fixture.seed(storage.cache);
@@ -503,6 +524,8 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
         expect(reconcileRes.ok).toBe(true);
         expect(reconcileRes.skipped).toBe(false);
         expect(reconcileRes.mailAffectedThreadIds).toEqual(fixture.expectedAffectedThreadIds);
+        expect(legacyCalendarSpy).not.toHaveBeenCalled();
+        expect(legacyContactsSpy).not.toHaveBeenCalled();
 
         await fixture.assertEvicted(storage.cache, stores);
       } finally {
@@ -512,7 +535,7 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
     },
   );
 
-  it.each(LEGACY_APP_FIXTURES)(
+  it.each(RECONCILED_APP_FIXTURES)(
     'evicts deleted $app item identically during cold headless push_new_mail and periodic read_prefetch wakes',
     async (fixture) => {
       for (const wakeMode of ['push_new_mail', 'periodic_prefetch'] as const) {

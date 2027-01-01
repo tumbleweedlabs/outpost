@@ -11,6 +11,8 @@ import {
 } from '../../../modules/outpost-documents-provider/src';
 import { createMemoryFileProviderBridge } from '../../../modules/outpost-file-provider/src';
 import { MOBILE_CAPABILITIES } from '../../auth/capabilities';
+import { CALENDAR_QUERY_KEYS } from '../../calendar-primitives/query-keys';
+import type { CalendarEventResource, CalendarResource } from '../../calendar-primitives/types';
 import {
   contactsQueryKeys,
   type AddressBook,
@@ -1197,7 +1199,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           (await listRecentOpenedItems(cacheStore)).map((r) => `${r.pillar}:${r.itemId}`),
         ).toEqual(['notes:nt_sibling_safe']);
 
-        // Phase 2 legacy bulk reconcilers evicted cached Drive, Calendar, and Contacts rows.
+        // Phase 1 store delegates evicted Calendar and Contacts rows; Phase 2 legacy bulk reconciler evicted cached Drive rows.
         expect(await getCachedDriveItem(cacheStore, 'fld_projects')).toBeNull();
         expect(await getCachedCalendarEvent(cacheStore, 'evt_batch_del')).toBeNull();
         expect(await getCachedContact(cacheStore, 'cnt_batch_del')).toBeNull();
@@ -1417,6 +1419,248 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       expect(prefetchBackground).toHaveBeenCalledWith(
         expect.objectContaining({
           budget: 'short',
+        }),
+      );
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  it('routes Calendar live-adapter prefetch sites (warm-up, periodic background prefetch, query fetcher, and inactive-tab refresh) through ctx.stores.calendar without altering ports (#1718)', async () => {
+    const transport = createLiveInstanceTransportPort();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example',
+      auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+      fetch: async () => {
+        throw new Error('live adapters must delegate Calendar calls to ctx.stores.calendar');
+      },
+    });
+    const dummyCache = {} as CacheStore;
+    const dummyQueue = {} as PendingChangesEngine;
+    const dummyNotesStaging = {} as DurableNotesStagingStore;
+
+    const sampleCalendar: CalendarResource = {
+      id: 'cal_work',
+      name: 'Work',
+      slug: 'work',
+      color: '#3b82f6',
+      order: 0,
+      hidden: false,
+      read_only: false,
+      dav_exposed: true,
+      etag: '"c1"',
+    };
+    const sampleEvent: CalendarEventResource = {
+      id: 'evt_live_1',
+      calendar_id: 'cal_work',
+      summary: 'Store-backed meeting',
+      start: '2026-12-20T15:00:00Z',
+      end: '2026-12-20T16:00:00Z',
+      editable_start: true,
+      recurring: false,
+      etag: '"e1"',
+    };
+
+    const occKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-01', '2027-01-01', 'America/Chicago');
+    queryClient.setQueryData(occKey, { items: [], incomplete: false });
+
+    const prefetchBackground = jest.fn(async (opts) => {
+      await opts?.onStep?.({
+        kind: 'calendars',
+        calendars: [sampleCalendar],
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'occurrences',
+        items: [sampleEvent],
+        rangeStart: '2026-11-05',
+        rangeEnd: '2027-02-04',
+        timezone: opts?.timezone ?? 'America/Chicago',
+        incomplete: true,
+        latestSeq: '10',
+      });
+      return {
+        status: 'completed' as const,
+        timezone: opts?.timezone ?? 'America/Chicago',
+        calendarsCount: 1,
+        occurrencesCached: 1,
+        eventsHydrated: 0,
+        birthdaysCount: 0,
+        rangeStart: '2026-11-05',
+        rangeEnd: '2027-02-04',
+        stoppedOnDiskFull: false,
+        aborted: false,
+        failedSteps: [],
+      };
+    });
+    const fetchOccurrencesRange = jest.fn(async () => ({
+      data: {
+        items: [sampleEvent] as readonly CalendarEventResource[],
+        incomplete: false,
+      },
+      latestSeq: '11',
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed' as const,
+    }));
+    const stores = createTestMobileAppStores({
+      calendar: {
+        prefetchBackground,
+        fetchOccurrencesRange,
+      },
+    });
+
+    try {
+      // 1. Warm-up runner delegates to ctx.stores.calendar.prefetchBackground with full budget,
+      //    omitting timezone so stores.calendar resolves calendar_timezone directly via its own getPreferences().
+      const warmupGetPreferences = jest.fn(async () => ({
+        ...DEFAULT_APP_PREFERENCES,
+        calendar_timezone: 'America/Chicago',
+      }));
+      const warmupRunners = transport.createWarmupRunners!({
+        scope: { instanceUrl: 'https://outpost.example', familyId: 'fam_1', userId: 'usr_1' },
+        apiClient,
+        backgroundApiClient: apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        getCapabilities: () => [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        getPreferences: warmupGetPreferences,
+      });
+      const warmupOutcome = await warmupRunners.calendar!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(warmupOutcome).toEqual({ ok: true, stoppedOnDiskFull: false });
+      expect(warmupGetPreferences).not.toHaveBeenCalled();
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timezone: undefined,
+          budget: 'full',
+          capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
+        }),
+      );
+      expect(queryClient.getQueryData(CALENDAR_QUERY_KEYS.calendars)).toEqual([sampleCalendar]);
+      expect(queryClient.getQueryData(occKey)).toEqual({
+        items: [sampleEvent],
+        incomplete: true,
+      });
+
+      // 2. Background read-prefetch runner + fetcherFor delegate to ctx.stores.calendar,
+      //    leaving timezone undefined so stores.calendar resolves calendar_timezone via its own getPreferences().
+      prefetchBackground.mockClear();
+      const persistedKeys: unknown[] = [];
+      const bindings = await transport.createBackgroundReadPrefetchSteps!({
+        instanceUrl: 'https://outpost.example',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        budget: 'short',
+        diskFullGuard: createDiskFullGuard(),
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+      await bindings.prefetchCalendar!({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-20T12:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          budget: 'short',
+          timezone: undefined,
+          capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
+        }),
+      );
+      expect(persistedKeys).toEqual([CALENDAR_QUERY_KEYS.calendars, occKey]);
+
+      const calOccFetcher = bindings.fetcherFor!([
+        'calendar',
+        'occurrences',
+        '2026-12-14',
+        '2026-12-21',
+        'Europe/Berlin',
+      ]);
+      expect(calOccFetcher).not.toBeNull();
+      const fetchedRange = await calOccFetcher!(undefined);
+      expect(fetchedRange).toEqual({ items: [sampleEvent], incomplete: false });
+      expect(fetchOccurrencesRange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          start: '2026-12-14',
+          end: '2026-12-21',
+          timezone: 'Europe/Berlin',
+          capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
+          client: 'background',
+        }),
+      );
+
+      // 3. Inactive-tab refresh delegates Calendar to ctx.stores.calendar.prefetchBackground with short budget,
+      //    filtered non-delete targetEventIds, and undefined timezone (letting store call its own getPreferences()).
+      prefetchBackground.mockClear();
+      await transport.runInactiveTabPillarRefresh!({
+        pillar: 'calendar',
+        changes: [
+          {
+            seq: 40,
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_live_1',
+            op: 'upsert',
+          },
+          {
+            seq: 41,
+            pillar: 'calendar',
+            resource_type: 'calendar_event',
+            resource_id: 'evt_live_2',
+            op: 'upsert',
+          },
+          {
+            seq: 42,
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_deleted',
+            op: 'delete',
+          },
+        ],
+        signal: new AbortController().signal,
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
+        instanceUrl: 'https://outpost.example',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          budget: 'short',
+          timezone: undefined,
+          capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
+          targetEventIds: ['evt_live_1', 'evt_live_2'],
         }),
       );
     } finally {

@@ -20,8 +20,6 @@ import {
   recordRecentOpenedItem,
   recordRecentSearch,
   type CacheStore,
-  upsertCalendarEventsFromDocuments,
-  upsertCalendarSearchItems,
   upsertMailMessagesFromSummaries,
   upsertMailSearchItems,
 } from '../../src/storage';
@@ -51,6 +49,7 @@ function createTestStoresForSession(
   session: TestMobileSession,
   cacheStore: CacheStore,
 ) {
+  const teardownController = new AbortController();
   const teardowns = new Set<SessionTeardownCallback>();
   const stores = createMobileAppStores({
     scope: { instanceUrl, familyId: session.familyId, userId: session.userId },
@@ -66,6 +65,7 @@ function createTestStoresForSession(
     },
     createDiskFullGuard: (opts) => createDiskFullGuard(opts),
     getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    teardownSignal: teardownController.signal,
     registerSessionTeardown: (fn) => {
       teardowns.add(fn);
       return () => {
@@ -76,6 +76,7 @@ function createTestStoresForSession(
   return {
     stores,
     dispose: async () => {
+      teardownController.abort();
       for (const fn of teardowns) {
         await Promise.resolve(fn()).catch(() => undefined);
       }
@@ -822,16 +823,25 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         },
         '"cnt_before_410-1"',
       );
-      await upsertCalendarSearchItems(storage.cache, [
-        {
-          eventId: 'evt_before_410',
-          calendarId: 'cal_1',
-          calendarName: 'Work',
-          summary: 'Pre-rebuild café standup',
-          start: '2026-12-20T14:00:00Z',
-          end: '2026-12-20T14:30:00Z',
-        },
-      ]);
+      const pre410CalendarSeed = await stores.calendar.ingestSearchHits(
+        [
+          {
+            eventId: 'evt_before_410',
+            calendarId: 'cal_1',
+            calendarName: 'Work',
+            summary: 'Pre-rebuild café standup',
+            start: '2026-12-20T14:00:00Z',
+            end: '2026-12-20T14:30:00Z',
+          },
+        ],
+        { fenceToken: stores.calendar.captureFenceToken() },
+      );
+      assert.equal(pre410CalendarSeed.ok, true);
+      assert.equal(pre410CalendarSeed.ingestedCount, 1);
+      assert.deepEqual(
+        (await stores.search.searchCalendar('cafe')).map((h) => h.eventId),
+        ['evt_before_410'],
+      );
       await stores.tasks.ingestSearchHits(
         [
           {
@@ -909,16 +919,21 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           hasAttachments: false,
         },
       ]);
-      await upsertCalendarSearchItems(storage.cache, [
-        {
-          eventId: 'evt_after_410',
-          calendarId: 'cal_1',
-          calendarName: 'Work',
-          summary: 'Post-rebuild Zürich review',
-          start: '2026-12-21T10:00:00Z',
-          end: '2026-12-21T11:00:00Z',
-        },
-      ]);
+      const post410CalendarSeed = await stores.calendar.ingestSearchHits(
+        [
+          {
+            eventId: 'evt_after_410',
+            calendarId: 'cal_1',
+            calendarName: 'Work',
+            summary: 'Post-rebuild Zürich review',
+            start: '2026-12-21T10:00:00Z',
+            end: '2026-12-21T11:00:00Z',
+          },
+        ],
+        { fenceToken: stores.calendar.captureFenceToken() },
+      );
+      assert.equal(post410CalendarSeed.ok, true);
+      assert.equal(post410CalendarSeed.ingestedCount, 1);
       await stores.contacts.upsertFromDetail(
         {
           id: 'cnt_after_410',
@@ -1002,7 +1017,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     }
   });
 
-  it('indexes real Calendar events (with repeating expansion) in cache.db and reconciles tombstones, moves, and Contacts sender-photos invalidation over live TLS', async (t) => {
+  it('indexes real Calendar events (with repeating expansion) through stores.calendar and reconciles tombstones, moves, and Contacts sender-photos invalidation via stores.search & stores.reconcileSyncChanges over live TLS', async (t) => {
     const server = await startTestOutpostServer({ signal: t.signal });
     const device = await createTempMobileStorageRoots();
     const driver = createNodeSqliteDriver();
@@ -1098,13 +1113,20 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     });
 
     try {
-      // 2. Hydrate Calendar FTS5 table from real server responses (preserved intact for Spec 12).
-      await upsertCalendarEventsFromDocuments(storage.cache, [evtRepeatStay, evtMove, evtDelete], {
-        calendarNameById: {
-          [workCal.id]: workCal.name,
-          [archiveCal.id]: archiveCal.name,
-        },
-      });
+      // 2. Hydrate Calendars & Calendar events strictly through stores.calendar.
+      const calendarsRes = await stores.calendar.fetchCalendars();
+      assert.ok(
+        calendarsRes.data.some((c) => c.id === workCal.id),
+        'Expected workCal from stores.calendar.fetchCalendars()',
+      );
+      assert.ok(
+        (await stores.calendar.readCalendars()).some((c) => c.id === workCal.id),
+        'Expected workCal in stores.calendar.readCalendars()',
+      );
+      await stores.calendar.fetchEventDetail(evtRepeatStay.id);
+      await stores.calendar.fetchEventDetail(evtMove.id);
+      await stores.calendar.fetchEventDetail(evtDelete.id);
+      assert.equal((await stores.calendar.readEventDetail(evtRepeatStay.id))?.id, evtRepeatStay.id);
       await recordRecentOpenedItem(storage.cache, {
         pillar: 'calendar',
         itemId: evtDelete.id,
@@ -1162,7 +1184,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       //    - Move evtMove to archiveCal (calendar move)
       //    - Delete evtDelete (Calendar Trash tombstone)
       //    - Create a Contact to prove Contacts change invalidates ['mail', 'sender-photos']
-      requireData(
+      const movedEvt = requireData(
         await session.apiClient.PATCH('/api/v1/calendar/events/{id}', {
           params: {
             path: { id: evtMove.id },
@@ -1200,11 +1222,14 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       const targetSeq = BigInt(syncSnapshot.latest_seq);
       await waitForSnapshot(engine, (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq);
 
-      // 6. Moved/deleted Calendar events are evicted from stale active index; surviving recent remains.
+      // 6. Moved/deleted Calendar events are evicted from both stores.calendar and stores.search via stores.reconcileSyncChanges; surviving recent remains.
       assert.deepEqual(
         (await stores.search.searchCalendar('cafe')).map((h) => h.eventId),
         [evtRepeatStay.id],
       );
+      assert.equal(await stores.calendar.readEventDetail(evtDelete.id), null);
+      assert.equal(await stores.calendar.readEventDetail(evtMove.id), null);
+      assert.equal((await stores.calendar.readEventDetail(evtRepeatStay.id))?.id, evtRepeatStay.id);
       assert.deepEqual(
         (await listRecentOpenedItems(storage.cache)).map((r) => r.itemId),
         [evtRepeatStay.id],
@@ -1213,6 +1238,43 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         queryClient.getQueryState(['mail', 'sender-photos', 'maya@example.test'])?.isInvalidated,
         true,
       );
+
+      // 7. Re-hydrating movedEvt via stores.calendar.fetchEventDetail indexes it under archiveCal,
+      //    and delta catch-up evicts it via stores.reconcileSyncChanges when SSE is stopped.
+      engine.stop();
+      await stores.calendar.fetchEventDetail(movedEvt.id);
+      assert.deepEqual(
+        (await stores.search.searchCalendar('cafe', { calendarId: archiveCal.id })).map(
+          (h) => h.eventId,
+        ),
+        [movedEvt.id],
+      );
+      assert.equal(
+        (await stores.calendar.readEventDetail(movedEvt.id))?.calendar_id,
+        archiveCal.id,
+      );
+
+      const delMovedRes = await session.apiClient.DELETE('/api/v1/calendar/events/{id}', {
+        params: {
+          path: { id: movedEvt.id },
+          header: { 'If-Match': movedEvt.etag },
+        },
+      });
+      assert.equal(delMovedRes.response.status, 204);
+
+      const catchUp = await runDeltaCatchUp({
+        instanceUrl: server.baseUrl,
+        cacheStore: storage.cache,
+        stores,
+        queryClient,
+        authSession: authStore,
+      });
+      assert.equal(catchUp.status, 'caught_up');
+      assert.deepEqual(
+        await stores.search.searchCalendar('cafe', { calendarId: archiveCal.id }),
+        [],
+      );
+      assert.equal(await stores.calendar.readEventDetail(movedEvt.id), null);
     } finally {
       engine.stop();
       await disposeStores();

@@ -2,7 +2,6 @@ import { requireData, type components, type OutpostApiClient } from '@outpost/ap
 
 import type { ShellRouteId, WorkspaceLinkTarget } from '@/navigation';
 import type {
-  CacheStore,
   CalendarSearchHit as OfflineCalendarSearchHit,
   ContactSearchHit as OfflineContactSearchHit,
   MailSearchHit as OfflineMailSearchHit,
@@ -1812,84 +1811,4 @@ export async function searchOnlineUnified(
 export function hasBlockedTaskOperator(queryText: string): boolean {
   const tokens = queryText.trim() ? (queryText.trim().match(/"[^"]*"|\S+/g) ?? []) : [];
   return hasOperatorToken(tokens, ['is:blocked']);
-}
-
-/**
- * Atomically hydrates newly discovered online Calendar search hits into
- * `cache.db` FTS5 inside a single transaction using existence checks /
- * `INSERT OR IGNORE` so thin search hits can NEVER race with or overwrite
- * richer full-document cached Calendar events (location, attendees, recurrence).
- *
- * Online Task search hits are routed through `stores.tasks.ingestSearchHits`
- * (Spec #1685); this Calendar-only helper remains until Spec 12 migrates Calendar.
- */
-export async function hydrateOnlineCalendarSearchHitsIntoCache(
-  cacheStore: CacheStore,
-  calendarHits: readonly UnifiedCalendarResultItem[],
-): Promise<void> {
-  const calendarCandidates = calendarHits.filter(
-    (hit) => !hit.trashed && hit.eventId.trim().length > 0,
-  );
-
-  if (calendarCandidates.length === 0) {
-    return;
-  }
-
-  const indexedAt = new Date().toISOString();
-
-  await cacheStore.withTransaction(async (tx) => {
-    const uniqueEventIds = [...new Set(calendarCandidates.map((h) => h.eventId.trim()))];
-    const placeholders = uniqueEventIds.map(() => '?').join(', ');
-    const existingRows = await tx.getAll<{ readonly event_id: string }>(
-      `SELECT DISTINCT event_id FROM calendar_search_items WHERE event_id IN (${placeholders})`,
-      uniqueEventIds,
-    );
-    const existingEventIds = new Set(existingRows.map((r) => r.event_id));
-
-    for (const hit of calendarCandidates) {
-      const eventId = hit.eventId.trim();
-      if (existingEventIds.has(eventId)) {
-        continue;
-      }
-      const start = (hit.start ?? '').trim();
-      const end = (hit.end ?? '').trim();
-      const allDay = hit.allDay ?? isValidCivilDateYmd(start);
-      await tx.run(
-        `INSERT OR IGNORE INTO calendar_search_items (
-          event_id,
-          recurrence_id,
-          calendar_id,
-          calendar_name,
-          summary,
-          location,
-          description,
-          attendees_json,
-          attendees_text,
-          starts_at,
-          ends_at,
-          wall_start,
-          wall_end,
-          timezone,
-          all_day,
-          recurring,
-          recurrence_json,
-          excluded_dates_json,
-          etag,
-          indexed_at
-        ) VALUES (?, ?, ?, ?, ?, '', '', '[]', '', ?, ?, '', '', '', ?, ?, NULL, '[]', NULL, ?)`,
-        [
-          eventId,
-          (hit.recurrenceId ?? '').trim(),
-          hit.calendarId.trim(),
-          hit.calendarName.trim(),
-          hit.summary.trim(),
-          start,
-          end,
-          allDay ? 1 : 0,
-          hit.recurring ? 1 : 0,
-          indexedAt,
-        ],
-      );
-    }
-  });
 }

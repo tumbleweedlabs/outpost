@@ -282,7 +282,12 @@ describe('runtime-react', () => {
           scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: null },
         },
       });
-      const testStores = createTestMobileAppStores();
+      const customReadCalendars = jest.fn(async () => []);
+      const testStores = createTestMobileAppStores({
+        calendar: {
+          readCalendars: customReadCalendars,
+        },
+      });
       const readyRuntime = createStaticWorkspaceRuntime({
         activeWorkspace: {
           scope: {
@@ -308,7 +313,12 @@ describe('runtime-react', () => {
           const stores = useMobileAppStores();
           return (
             <Text testID="stores-ready">
-              {typeof stores.tasks.readView === 'function' ? 'ok' : 'no'}
+              {typeof stores.tasks.readView === 'function' &&
+              typeof stores.calendar.readCalendars === 'function' &&
+              typeof stores.calendar.readOccurrencesRange === 'function' &&
+              stores.calendar.readCalendars === customReadCalendars
+                ? 'ok'
+                : 'no'}
             </Text>
           );
         }

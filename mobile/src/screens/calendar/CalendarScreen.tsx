@@ -50,6 +50,7 @@ import {
 } from '@/calendar-primitives';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
   usePullToRefresh,
@@ -76,6 +77,7 @@ import {
   type WorkspaceLinkTarget,
 } from '@/navigation';
 import {
+  buildCalendarEventRecoverySnapshot,
   enqueueCalendarEventDelete,
   enqueueCalendarEventPatch,
   enqueueTaskComplete,
@@ -86,6 +88,7 @@ import {
 } from '@/queue';
 import { LinkedTasksSection } from '@/screens/tasks';
 import type { CacheStore, DurableWave2StagingStore } from '@/storage';
+import type { CalendarReadThroughStore } from '@/stores';
 import { setTabFocused } from '@/sync';
 import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
 import {
@@ -230,6 +233,26 @@ function getTaskToggleSeqMap(queryClient: QueryClient): Map<string, number> {
     taskToggleSeqByClient.set(queryClient, map);
   }
   return map;
+}
+
+function buildRecoverySnapshotForProjectedItem(
+  doc: CalendarEventDocument | null | undefined,
+  item: ProjectedEventItem,
+) {
+  return buildCalendarEventRecoverySnapshot(doc, {
+    calendar_id: item.event.calendar_id || item.calendar.id,
+    summary: item.event.summary || item.title,
+    start: item.event.start,
+    end: item.event.end,
+    wall_start: item.event.occurrence_details?.wall_start,
+    wall_end: item.event.occurrence_details?.wall_end,
+    timezone: item.event.occurrence_details?.timezone ?? item.event.start_zone ?? item.sourceZone,
+    end_timezone: item.event.occurrence_details?.end_timezone,
+    start_zone: item.event.start_zone,
+    description: item.event.occurrence_details?.description,
+    location: item.event.occurrence_details?.location ?? item.location,
+    attendees: item.event.occurrence_details?.attendees,
+  });
 }
 
 interface GestureEventEditPlan {
@@ -403,9 +426,11 @@ export interface CalendarScreenProps {
   readonly renderEventLinkedTasks?: (item: ProjectedEventItem) => React.ReactNode;
   /** Injectable browser opener for Sync Conflict & Sync Connection web Settings links. */
   readonly openWebBrowser?: (url: string) => Promise<void>;
+  /** Optional Calendar read-through store override (defaults to `useOptionalMobileAppStores()?.calendar ?? null`). */
+  readonly calendarStore?: CalendarReadThroughStore | null;
   /**
-   * Optional cache store override for Calendar occurrences/events/birthdays hydration
-   * (defaults to `ActiveWorkspace.storage.cache`; Tasks calendar reads use `useOptionalMobileAppStores()?.tasks`).
+   * Optional cache store override for legacy sheets (e.g. offline attendee contact search);
+   * Calendar and Tasks reads use `useOptionalMobileAppStores()?.calendar` / `?.tasks`.
    */
   readonly cacheStore?: CacheStore | null;
   /** Optional explicit QueryClient (defaults to enclosing `QueryClientProvider`). */
@@ -643,6 +668,7 @@ function CalendarScreenInner({
   capabilities: explicitCapabilities,
   renderEventLinkedTasks,
   openWebBrowser = defaultOpenWebBrowser,
+  calendarStore: explicitCalendarStore,
   cacheStore: explicitCacheStore,
   queryClient,
   viewPrefsStore,
@@ -669,6 +695,9 @@ function CalendarScreenInner({
 }: CalendarScreenProps & { readonly queryClient: QueryClient }) {
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
+  const calendarStore =
+    explicitCalendarStore !== undefined ? explicitCalendarStore : (appStores?.calendar ?? null);
   const authState = useOptionalWorkspaceSelector((s) => s.authState);
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
@@ -781,7 +810,7 @@ function CalendarScreenInner({
   const canUseCalendarTrash = supportsCalendarTrash(effectiveCapabilities);
 
   const preferencesQuery = useCalendarPreferencesQuery(apiClient, { isOffline, cacheStore });
-  const calendarsQuery = useCalendarCalendarsQuery(apiClient, { isOffline, cacheStore });
+  const calendarsQuery = useCalendarCalendarsQuery(apiClient, { isOffline, calendarStore });
   const syncConnectionsQuery = useCalendarSyncConnectionsQuery(apiClient, {
     isOffline,
     cacheStore,
@@ -1014,6 +1043,8 @@ function CalendarScreenInner({
         void fetchCalendarEventDetail(apiClient, target.id, {
           recurrenceId: target.occurrence ?? null,
           signal: controller.signal,
+          calendarStore,
+          backgroundCacheWrite: true,
         })
           .then((doc) => {
             if (controller.signal.aborted) {
@@ -1031,7 +1062,7 @@ function CalendarScreenInner({
           })
           .catch(() => undefined);
       },
-      [apiClient, handleJumpDate, isOffline],
+      [apiClient, calendarStore, handleJumpDate, isOffline],
     ),
   );
 
@@ -1211,7 +1242,7 @@ function CalendarScreenInner({
     end: queryRange.endExclusive,
     timezone: dualTimeZone.deviceZone,
     capabilities: effectiveCapabilities,
-    cacheStore,
+    calendarStore,
     calendarNameById,
     isOffline,
     enabled: !inTrash,
@@ -1221,7 +1252,7 @@ function CalendarScreenInner({
     from: queryRange.from,
     to: queryRange.to,
     capabilities: effectiveCapabilities,
-    cacheStore,
+    calendarStore,
     isOffline,
     enabled: showBirthdays && !inTrash,
   });
@@ -1686,10 +1717,12 @@ function CalendarScreenInner({
             showToast({ message: 'Pending Changes unavailable.', tone: 'error' });
             return;
           }
+          const recoverySnapshot = buildRecoverySnapshotForProjectedItem(plan.document, plan.item);
           const queuedRecord = await enqueueCalendarEventPatch(queueEngine, wave2StagingStore, {
             serverEventId: plan.item.event.id,
             ifMatch: plan.document?.etag ?? plan.item.event.etag ?? null,
             patch: plan.patch,
+            recoverySnapshot,
             isRecurring: false,
             isSyncedCalendar: plan.isSyncedCalendar,
             hasExternalAttendees: plan.hasExternalAttendees,
@@ -1717,6 +1750,7 @@ function CalendarScreenInner({
                   serverEventId: plan.item.event.id,
                   ifMatch: plan.document?.etag ?? plan.item.event.etag ?? null,
                   patch: plan.previousPatch,
+                  recoverySnapshot,
                   isRecurring: false,
                   isSyncedCalendar: plan.isSyncedCalendar,
                   hasExternalAttendees: plan.hasExternalAttendees,
@@ -1843,6 +1877,8 @@ function CalendarScreenInner({
         try {
           seriesDoc = await fetchCalendarEventDetail(apiClient, item.event.id, {
             recurrenceId: null,
+            calendarStore,
+            backgroundCacheWrite: true,
           });
           queryClient.setQueryData(CALENDAR_QUERY_KEYS.eventDetail(item.event.id, null), seriesDoc);
         } catch (err) {
@@ -1894,6 +1930,8 @@ function CalendarScreenInner({
         try {
           doc = await fetchCalendarEventDetail(apiClient, item.event.id, {
             recurrenceId: effectiveRecurrenceId,
+            calendarStore,
+            backgroundCacheWrite: true,
           });
           queryClient.setQueryData(
             CALENDAR_QUERY_KEYS.eventDetail(item.event.id, effectiveRecurrenceId),
@@ -2033,6 +2071,7 @@ function CalendarScreenInner({
     },
     [
       apiClient,
+      calendarStore,
       commitEventGestureEdit,
       dateTimePrefs,
       dualTimeZone.deviceZone,
@@ -2447,6 +2486,8 @@ function CalendarScreenInner({
       if (!apiClient || isOffline) return null;
       const doc = await fetchCalendarEventDetail(apiClient, item.event.id, {
         recurrenceId: item.event.recurrence_id,
+        calendarStore,
+        backgroundCacheWrite: true,
       });
       queryClient.setQueryData(
         CALENDAR_QUERY_KEYS.eventDetail(item.event.id, item.event.recurrence_id),
@@ -2454,7 +2495,7 @@ function CalendarScreenInner({
       );
       return doc;
     },
-    [apiClient, isOffline, queryClient],
+    [apiClient, calendarStore, isOffline, queryClient],
   );
 
   const handleAgendaDuplicateEvent = useCallback(
@@ -2492,10 +2533,14 @@ function CalendarScreenInner({
             showToast({ message: 'Pending Changes unavailable.', tone: 'error' });
             return;
           }
+          const cachedDoc = queryClient.getQueryData<CalendarEventDocument>(
+            CALENDAR_QUERY_KEYS.eventDetail(item.event.id, item.event.recurrence_id),
+          );
           await enqueueCalendarEventPatch(queueEngine, wave2StagingStore, {
             serverEventId: item.event.id,
             ifMatch: item.event.etag,
             patch: { calendar_id: targetCal.id },
+            recoverySnapshot: buildRecoverySnapshotForProjectedItem(cachedDoc, item),
             isRecurring: false,
             isSyncedCalendar: Boolean(
               item.calendar.sync_connection_id || targetCal.sync_connection_id,

@@ -1,13 +1,7 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 import type { CalendarResource } from '@/calendar-primitives';
-import {
-  createDiskFullGuard,
-  openCacheDatabase,
-  upsertCalendarOccurrences,
-  type CacheStore,
-  type TextFileStore,
-} from '@/storage';
+import { createDiskFullGuard, openCacheDatabase, type TextFileStore } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { createMobileAppStores } from '@/stores';
 
@@ -29,8 +23,6 @@ import {
   flushCalendarViewPreferencesWrites,
   getCalendarViewPreferences,
   hydrateCalendarViewPreferences,
-  readCachedCalendarsFromDb,
-  readCachedOccurrencesFromDb,
   resetCalendarViewPreferences,
   setRememberedCalendarView,
 } from './calendar-queries';
@@ -926,31 +918,15 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
       ),
     } as unknown as OutpostApiClient;
 
-    const txSql: string[] = [];
-    const fakeCacheStore = {
-      withTransaction: jest.fn(async (fn: (tx: unknown) => Promise<void>) => {
-        await fn({
-          run: jest.fn(async (sql: string) => {
-            txSql.push(sql);
-            return { changes: 1, lastInsertRowId: 1 };
-          }),
-          getFirst: jest.fn(async () => null),
-          getAll: jest.fn(async () => []),
-        });
-      }),
-    } as unknown as CacheStore;
-
-    // 120-day occurrence window -> splits into 2 chunks (<= 90 days each)
+    // 120-day occurrence window -> splits into 2 chunks (<= 90 days each) online-only when stores === null
     const occ = await fetchCalendarOccurrencesRange(mockClient, {
       start: '2026-01-01',
       end: '2026-05-01',
       timezone: 'UTC',
-      cacheStore: fakeCacheStore,
       calendarNameById: { cal_work: 'Work' },
     });
     expect(occurrenceCalls.length).toBeGreaterThanOrEqual(3); // 2 pages in chunk 1 + chunk 2
     expect(occ.items.map((e) => e.id)).toEqual(['evt_a', 'evt_b']);
-    expect(txSql.some((s) => s.includes('calendar_search_items'))).toBe(true);
 
     // 90-day birthday window -> splits into 2 chunks (<= 60 days each) and follows empty-item cursor
     const bdays = await fetchBirthdayOccurrencesRange(mockClient, {
@@ -1166,7 +1142,7 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
     expect(getCalendarViewPreferences()).toEqual({ phoneView: 'month', tabletView: 'work-week' });
   });
 
-  it('filters overlapping cached occurrences and falls back to cache.db calendars & occurrences offline', async () => {
+  it('filters overlapping cached occurrences and synthesizes offline fallback calendars without unhiding hidden calendars', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
     });
@@ -1202,110 +1178,39 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
       etag: '"e-jan"',
     };
 
-    expect(calendarEventOverlapsRange(decEvent, '2026-12-09', '2026-12-10', 'UTC')).toBe(true);
-    expect(calendarEventOverlapsRange(janEvent, '2026-12-09', '2026-12-10', 'UTC')).toBe(false);
-    expect(
-      filterOccurrencesForRange([decEvent, janEvent], '2026-12-09', '2026-12-10', 'UTC').map(
-        (e) => e.id,
-      ),
-    ).toEqual(['evt_dec']);
-
-    // Seed a wide Agenda query range and query a narrower Day range from overlapping cache
-    queryClient.setQueryData(CALENDAR_QUERY_KEYS.occurrences('2026-11-25', '2027-01-24', 'UTC'), {
-      items: [decEvent, janEvent],
-      incomplete: false,
-    });
-
-    const overlapping = collectOverlappingCachedOccurrences(queryClient, {
-      start: '2026-12-09',
-      end: '2026-12-10',
-      timezone: 'UTC',
-    });
-    expect(overlapping?.items.map((e) => e.id)).toEqual(['evt_dec']);
-
-    // Fallback calendars synthesize visible entries only when live calendars are empty
-    const synthesized = resolveOfflineFallbackCalendars([], [decEvent]);
-    expect(synthesized).toHaveLength(1);
-    expect(synthesized[0]?.id).toBe('cal_work');
-    expect(synthesized[0]?.hidden).toBe(false);
-
-    // Hidden live calendar is strictly respected (never unhidden by fallback)
-    const hiddenWork: CalendarResource = { ...workCal, hidden: true };
-    expect(resolveOfflineFallbackCalendars([hiddenWork], [decEvent])).toEqual([hiddenWork]);
-
-    // cache.db fallback reads persisted occurrences and calendars cleanly
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: ':memory:',
-      driver: createNodeSqliteDriver(),
-    });
     try {
-      await upsertCalendarOccurrences(cacheStore, [decEvent, janEvent], {
-        calendarNameById: { cal_work: 'Work' },
-      });
-      const dbCalendars = await readCachedCalendarsFromDb(cacheStore);
-      expect(dbCalendars.map((c) => ({ id: c.id, name: c.name }))).toEqual([
-        { id: 'cal_work', name: 'Work' },
-      ]);
+      expect(calendarEventOverlapsRange(decEvent, '2026-12-09', '2026-12-10', 'UTC')).toBe(true);
+      expect(calendarEventOverlapsRange(janEvent, '2026-12-09', '2026-12-10', 'UTC')).toBe(false);
+      expect(
+        filterOccurrencesForRange([decEvent, janEvent], '2026-12-09', '2026-12-10', 'UTC').map(
+          (e) => e.id,
+        ),
+      ).toEqual(['evt_dec']);
 
-      const dbDec = await readCachedOccurrencesFromDb(cacheStore, {
+      // Seed a wide Agenda query range and query a narrower Day range from overlapping cache
+      queryClient.setQueryData(CALENDAR_QUERY_KEYS.occurrences('2026-11-25', '2027-01-24', 'UTC'), {
+        items: [decEvent, janEvent],
+        incomplete: false,
+      });
+
+      const overlapping = collectOverlappingCachedOccurrences(queryClient, {
         start: '2026-12-09',
         end: '2026-12-10',
         timezone: 'UTC',
       });
-      expect(dbDec.items.map((e) => e.id)).toEqual(['evt_dec']);
-      expect(dbDec.items[0]?.start_zone).toBeUndefined();
+      expect(overlapping?.items.map((e) => e.id)).toEqual(['evt_dec']);
 
-      // Deduplicates recurring series master row when concrete occurrence instance exists,
-      // and preserves multi-day spans starting before the requested window
-      await upsertCalendarOccurrences(
-        cacheStore,
-        [
-          {
-            id: 'evt_rec',
-            calendar_id: 'cal_work',
-            summary: 'Weekly Sync',
-            start: '2026-12-09T15:00:00Z',
-            end: '2026-12-09T16:00:00Z',
-            recurring: true,
-            etag: '"r1"',
-          },
-          {
-            id: 'evt_rec',
-            recurrence_id: '2026-12-09T15:00:00Z',
-            calendar_id: 'cal_work',
-            summary: 'Weekly Sync',
-            start: '2026-12-09T15:00:00Z',
-            end: '2026-12-09T16:00:00Z',
-            recurring: true,
-            etag: '"r1"',
-          },
-          {
-            id: 'evt_multiday',
-            calendar_id: 'cal_work',
-            summary: 'Weeklong Conference',
-            start: '2026-12-04',
-            end: '2026-12-12',
-            recurring: false,
-            etag: '"m1"',
-          },
-        ],
-        { calendarNameById: { cal_work: 'Work Renamed' } },
-      );
+      // Fallback calendars synthesize visible entries only when live calendars are empty
+      const synthesized = resolveOfflineFallbackCalendars([], [decEvent]);
+      expect(synthesized).toHaveLength(1);
+      expect(synthesized[0]?.id).toBe('cal_work');
+      expect(synthesized[0]?.hidden).toBe(false);
 
-      // Renamed calendar still groups to a single calendar_id (no duplicate keys)
-      const groupedCalendars = await readCachedCalendarsFromDb(cacheStore);
-      expect(groupedCalendars).toHaveLength(1);
-
-      const dbWithRecurring = await readCachedOccurrencesFromDb(cacheStore, {
-        start: '2026-12-09',
-        end: '2026-12-10',
-        timezone: 'UTC',
-      });
-      expect(dbWithRecurring.items.filter((e) => e.id === 'evt_rec')).toHaveLength(1);
-      expect(dbWithRecurring.items.some((e) => e.id === 'evt_multiday')).toBe(true);
+      // Hidden live calendar is strictly respected (never unhidden by fallback)
+      const hiddenWork: CalendarResource = { ...workCal, hidden: true };
+      expect(resolveOfflineFallbackCalendars([hiddenWork], [decEvent])).toEqual([hiddenWork]);
     } finally {
       queryClient.clear();
-      await cacheStore.close();
     }
   });
 

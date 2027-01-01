@@ -190,6 +190,82 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         code: "import { QueryClient } from '@tanstack/react-query';\nexport const q = QueryClient;\n",
         expectedRule: 'no-restricted-imports',
       },
+      // Calendar store boundary coverage (#1717)
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import React from 'react';\nexport const x = React;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import { View } from 'react-native';\nexport const x = View;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import type { QueryClient } from '@tanstack/react-query';\nexport type Q = QueryClient;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import { foo } from '../../screens/calendar/calendar-queries';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import { foo } from '@/screens/calendar';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import { foo } from '@/components/Button';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import { foo } from '../../sync/calendar-background-prefetch';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import { foo } from '../../storage/node-sqlite-adapter';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "import { foo } from '@/core/runtime/test-harness';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "export const load = () => import('react-native');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "export const load = () => import('../../sync/calendar-background-prefetch');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "export const load = () => require('@/core/runtime/test-harness');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: "export type ScreenCal = import('../../screens/calendar/calendar-queries').CalendarQueryKey;\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.tsx',
+        code: 'export const El = () => <div />;\n',
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.test.ts',
+        code: "import { QueryClient } from '@tanstack/react-query';\nexport const q = QueryClient;\n",
+        expectedRule: 'no-restricted-imports',
+      },
       // Neutral Contacts domain module (`mobile/src/contacts/**`, #1725)
       {
         file: 'src/contacts/types.ts',
@@ -288,6 +364,20 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
       },
       {
         file: 'src/stores/tasks/tasks-store.test.ts',
+        code: "import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';\nexport const d = createNodeSqliteDriver;\n",
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.ts',
+        code: [
+          "import { isDiskFullError } from '../../storage/disk-full';",
+          "import { isValidCivilDate } from '../../calendar-primitives/wall-clock';",
+          "export const loadSibling = () => import('./calendar-prefetch');",
+          'export const refs = [isDiskFullError, isValidCivilDate];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/stores/calendar/calendar-store.test.ts',
         code: "import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';\nexport const d = createNodeSqliteDriver;\n",
       },
     ];

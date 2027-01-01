@@ -1,0 +1,38 @@
+import { TASKS_QUERY_KEYS } from '../tasks/query-keys';
+
+/** Canonical query key for `GET /api/v1/calendars`. */
+export const CALENDARS_QUERY_KEY = ['calendar', 'calendars'] as const;
+
+/** Canonical query key for `GET /api/v1/me/preferences`. */
+export const PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const;
+
+/**
+ * TanStack Query keys rooted under `['calendar', ...]`, `['calendar-birthdays', ...]`,
+ * and `['tasks', ...]` so `mobile/src/sync/invalidation.ts` refreshes them automatically
+ * on SSE `item.changed` and `/api/v1/sync/changes` delta catch-up.
+ *
+ * Kept free of React, React Native, Expo, TanStack Query, `screens/`, `components/`,
+ * and `sync/` imports so stores, background prefetch, navigation/link-router, and
+ * pure-Node tests can share one canonical key factory.
+ */
+export const CALENDAR_QUERY_KEYS = {
+  root: ['calendar'] as const,
+  calendars: CALENDARS_QUERY_KEY,
+  syncConnections: ['calendar', 'sync-connections'] as const,
+  trash: ['calendar', 'trash'] as const,
+  calendarTrash: ['calendar', 'calendar-trash'] as const,
+  eventDetailRoot: (eventId: string) => ['calendar', 'event', eventId] as const,
+  eventDetail: (eventId: string, recurrenceId?: string | null) =>
+    ['calendar', 'event', eventId, recurrenceId ?? ''] as const,
+  attendeePhotos: (addressesKey: string) => ['calendar', 'attendee-photos', addressesKey] as const,
+  sendingIdentities: ['calendar', 'sending-identities'] as const,
+  occurrencesRoot: ['calendar', 'occurrences'] as const,
+  occurrences: (start: string, end: string, timezone: string) =>
+    ['calendar', 'occurrences', start, end, timezone] as const,
+  birthdaysRoot: ['calendar-birthdays'] as const,
+  birthdays: (from: string, to: string) => ['calendar-birthdays', from, to] as const,
+  tasksRoot: TASKS_QUERY_KEYS.root,
+  tasks: (from: string, to: string, timezone: string) =>
+    ['tasks', 'calendar', from, to, timezone] as const,
+  preferences: PREFERENCES_QUERY_KEY,
+} as const;

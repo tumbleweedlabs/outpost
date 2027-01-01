@@ -4,16 +4,11 @@ import path from 'node:path';
 
 import {
   createDiskFullGuard,
-  deleteCachedCalendarEvent,
-  deleteCachedCalendarEventsByCalendar,
-  deleteCachedCalendarOccurrencesByCalendar,
-  deleteCachedCalendarOccurrencesByEvent,
   deleteCachedDriveItems,
   deleteCachedDriveSubtree,
   deleteCachedMailConversations,
   deleteCachedMailConversationsByFolder,
   deleteCachedMailMessages,
-  getCachedCalendarEvent,
   getCachedDriveBreadcrumbs,
   getCachedDriveFolderStats,
   getCachedDriveItem,
@@ -21,7 +16,6 @@ import {
   getCachedMailMessage,
   getCachedMailSafeHtml,
   isSafeBlockedMailHtmlDocument,
-  listCachedCalendarOccurrences,
   listCachedDriveChildren,
   listCachedDriveRecent,
   listCachedDriveStarred,
@@ -30,11 +24,8 @@ import {
   pruneCachedMailBefore,
   reconcileCachedMailConversationViewLinks,
   reconcileCachedMailMessageViewLinks,
-  replaceCachedCalendarOccurrencesInRange,
   replaceCachedDriveTree,
   saveCachedMailSafeHtml,
-  upsertCachedCalendarEvents,
-  upsertCachedCalendarOccurrences,
   upsertCachedContacts,
   upsertCachedDriveItems,
   upsertCachedMailConversations,
@@ -226,119 +217,6 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
 
       expect(await deleteCachedMailMessages(store, ['msg_1'])).toBe(1);
       expect(await deleteCachedMailConversations(store, ['thr_recent'])).toBe(1);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it('stores Calendar ±1y occurrences with range overlap queries and never evicts past events outside replaced window', async () => {
-    const driver = createNodeSqliteDriver();
-    const { store } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'calendar-bulk.db'),
-      driver,
-    });
-
-    try {
-      await upsertCachedCalendarOccurrences(store, [
-        {
-          eventId: 'evt_past',
-          calendarId: 'cal_work',
-          startIso: '2025-03-10T09:00:00.000Z',
-          endIso: '2025-03-10T10:00:00.000Z',
-          payload: { id: 'evt_past', summary: '2025 kickoff' },
-          etag: '"e1"',
-        },
-        {
-          eventId: 'evt_dec_stale',
-          calendarId: 'cal_work',
-          startIso: '2026-12-20T14:00:00.000Z',
-          endIso: '2026-12-20T15:00:00.000Z',
-          payload: { id: 'evt_dec_stale', summary: 'Stale meeting' },
-        },
-        {
-          eventId: 'evt_multiday_deleted',
-          calendarId: 'cal_work',
-          startIso: '2026-11-28T00:00:00.000Z',
-          endIso: '2026-12-03T00:00:00.000Z',
-          allDay: true,
-          payload: { id: 'evt_multiday_deleted', summary: 'Deleted multi-day spanning into Dec' },
-        },
-        {
-          eventId: 'evt_future',
-          calendarId: 'cal_personal',
-          startIso: '2027-08-15T12:00:00.000Z',
-          endIso: '2027-08-15T13:00:00.000Z',
-          payload: { id: 'evt_future', summary: 'Summer trip' },
-        },
-      ]);
-
-      // Refreshing December 2026 replaces stale Dec event without evicting 2025 past event or 2027 future event!
-      const replaced = await replaceCachedCalendarOccurrencesInRange(
-        store,
-        [
-          {
-            eventId: 'evt_dec_fresh',
-            calendarId: 'cal_work',
-            startIso: '2026-12-22T16:00:00.000Z',
-            endIso: '2026-12-22T17:00:00.000Z',
-            payload: { id: 'evt_dec_fresh', summary: 'Fresh meeting' },
-          },
-        ],
-        {
-          rangeStartMs: Date.parse('2026-12-01T00:00:00.000Z'),
-          rangeEndMs: Date.parse('2027-01-01T00:00:00.000Z'),
-        },
-      );
-      expect(replaced).toEqual({ writtenCount: 1, stoppedOnDiskFull: false });
-
-      const decItems = await listCachedCalendarOccurrences(store, {
-        startMs: Date.parse('2026-12-01T00:00:00.000Z'),
-        endMs: Date.parse('2027-01-01T00:00:00.000Z'),
-      });
-      expect(decItems.map((e) => e.eventId)).toEqual(['evt_dec_fresh']);
-
-      const allItems = await listCachedCalendarOccurrences(store, {
-        startMs: Date.parse('2025-01-01T00:00:00.000Z'),
-        endMs: Date.parse('2028-01-01T00:00:00.000Z'),
-      });
-      expect(allItems.map((e) => e.eventId)).toEqual(['evt_past', 'evt_dec_fresh', 'evt_future']);
-
-      const workOnly = await listCachedCalendarOccurrences(store, {
-        startMs: Date.parse('2025-01-01T00:00:00.000Z'),
-        endMs: Date.parse('2028-01-01T00:00:00.000Z'),
-        calendarIds: ['cal_work'],
-      });
-      expect(workOnly.map((e) => e.eventId)).toEqual(['evt_past', 'evt_dec_fresh']);
-
-      // Explicit empty calendarIds (all calendars hidden) returns [] instead of unfiltered results (L3).
-      expect(
-        await listCachedCalendarOccurrences(store, {
-          startMs: Date.parse('2025-01-01T00:00:00.000Z'),
-          endMs: Date.parse('2028-01-01T00:00:00.000Z'),
-          calendarIds: [],
-        }),
-      ).toEqual([]);
-
-      // Full event documents
-      await upsertCachedCalendarEvents(store, [
-        {
-          eventId: 'evt_dec_fresh',
-          calendarId: 'cal_work',
-          payload: { id: 'evt_dec_fresh', description: 'Bring slides' },
-          etag: '"ev2"',
-        },
-      ]);
-      expect(await getCachedCalendarEvent(store, 'evt_dec_fresh')).toMatchObject({
-        eventId: 'evt_dec_fresh',
-        calendarId: 'cal_work',
-        payload: { id: 'evt_dec_fresh', description: 'Bring slides' },
-        etag: '"ev2"',
-      });
-
-      expect(await deleteCachedCalendarOccurrencesByEvent(store, 'evt_past')).toBe(1);
-      expect(await deleteCachedCalendarOccurrencesByCalendar(store, 'cal_work')).toBe(1);
-      expect(await deleteCachedCalendarEvent(store, 'evt_dec_fresh')).toBe(1);
-      expect(await deleteCachedCalendarEventsByCalendar(store, 'cal_work')).toBe(0);
     } finally {
       await store.close();
     }
@@ -594,7 +472,7 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
     }
   });
 
-  it('uses chunked generation-marker replaces that preserve prior Drive tree and Calendar rows if disk fills mid-refresh (M5)', async () => {
+  it('uses chunked generation-marker replaces that preserve prior Drive tree rows if disk fills mid-refresh (M5)', async () => {
     const baseDriver = createNodeSqliteDriver();
     let failNextTx = false;
     let txCount = 0;

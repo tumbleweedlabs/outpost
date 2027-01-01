@@ -32,9 +32,11 @@ import {
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import {
+  createCalendarReadThroughStore,
   createMobileAppStores,
   createStoreCoreBundle,
   createTasksReadThroughStore,
+  type CalendarReadThroughStore,
   type TasksReadThroughStore,
 } from '../stores';
 import { TOAST_BOTTOM_GAP, ToastHost, resetToastStore } from '../surfaces';
@@ -101,6 +103,23 @@ function createTestTasksStore(
     backgroundApiClient: apiClient,
   });
   return { tasksStore, drain: () => core.queue.drain() };
+}
+
+function createTestCalendarStore(
+  cache: CacheStore,
+  apiClient: OutpostApiClient,
+): { readonly calendarStore: CalendarReadThroughStore; readonly drain: () => Promise<void> } {
+  const core = createStoreCoreBundle({
+    storage: { cache },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const calendarStore = createCalendarReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  return { calendarStore, drain: () => core.queue.drain() };
 }
 
 describe('OverlayDetailHost & DeletedAppLinkChip', () => {
@@ -609,11 +628,16 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       openedCache.store,
       apiClient,
     );
+    const { calendarStore, drain: drainCalendarStore } = createTestCalendarStore(
+      openedCache.store,
+      apiClient,
+    );
     const unregister = registerLazyWave2OverlayRenderers({
       loadCalendarEventDetailPane: loadCalendarSpy,
       loadTaskDetailPane: loadTaskSpy,
       apiClient,
       cacheStore: openedCache.store,
+      calendarStore,
       tasksStore,
       getIsOffline: () => offlineFlag,
       onPressTag,
@@ -745,6 +769,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       unregister();
       unsubPromoted();
       queryClient.clear();
+      await drainCalendarStore();
       await drainTasksStore();
       await openedCache.store.close();
       await rm(tempDir, { recursive: true, force: true });
@@ -2870,6 +2895,10 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       opened.store,
       fakeApiClient,
     );
+    const { calendarStore, drain: drainCalendarStore } = createTestCalendarStore(
+      opened.store,
+      fakeApiClient,
+    );
     const unregisterWave2 = registerLazyWave2OverlayRenderers({
       loadCalendarEventDetailPane: async () => ({
         default: ({ eventDocument }) => (
@@ -2881,6 +2910,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       }),
       apiClient: fakeApiClient,
       cacheStore: opened.store,
+      calendarStore,
       tasksStore,
       getIsOffline: () => false,
     });
@@ -2976,6 +3006,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       await cleanup();
       unregisterWave2();
       unregisterWave3();
+      await drainCalendarStore();
       await drainTasksStore();
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });
@@ -3214,6 +3245,467 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       await cleanup();
       unregister();
       unsubPromoted();
+      queryClient.clear();
+      for (const teardown of teardownCallbacks) {
+        await teardown();
+      }
+      await opened.store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads stores.calendar automatically from WorkspaceRuntimeProvider, prevents online master RSVP bleed, strips offline master participation without cross-occurrence retarget, handles stores === null, and replaces onCachedHit on 404 + healing network error', async () => {
+    const initialMetrics = mockViewport(1024, 768);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
+    });
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-overlay-cal-stores-'));
+    const opened = await openCacheDatabase({
+      driver: createNodeSqliteDriver(),
+      dbPath: path.join(dir, 'cache.db'),
+    });
+
+    const occ1 = '2026-12-21T10:00:00Z';
+    const occ2 = '2026-12-28T10:00:00Z';
+    const occ3 = '2027-01-04T10:00:00Z';
+
+    const masterSeriesDoc: components['schemas']['CalendarEventDocument'] = {
+      id: 'evt_cal_series',
+      calendar_id: 'cal_work',
+      summary: 'Weekly Sync (Master)',
+      start: '2026-12-07T10:00:00Z',
+      end: '2026-12-07T10:30:00Z',
+      wall_start: '2026-12-07T10:00:00',
+      wall_end: '2026-12-07T10:30:00',
+      timezone: 'UTC',
+      availability: 'busy',
+      editable_start: true,
+      recurring: true,
+      etag: '"m1"',
+      icalendar: '',
+      alarm_offsets: null,
+      other_alarms: 0,
+      attendees: ['alice@example.test'],
+      can_counter: true,
+      participation: 'accepted',
+      attendee_statuses: [{ email: 'alice@example.test', name: 'Alice', status: 'accepted' }],
+    };
+
+    const liveOcc1Doc: components['schemas']['CalendarEventDocument'] = {
+      ...masterSeriesDoc,
+      summary: 'Weekly Sync (Dec 21 Live)',
+      start: occ1,
+      end: '2026-12-21T10:30:00Z',
+      wall_start: '2026-12-21T10:00:00',
+      wall_end: '2026-12-21T10:30:00',
+      recurrence_id: occ1,
+      can_counter: true,
+      participation: 'needs_action',
+    };
+
+    const nullStoreDoc: components['schemas']['CalendarEventDocument'] = {
+      id: 'evt_null_store',
+      calendar_id: 'cal_work',
+      summary: 'Online Fallback Event',
+      start: '2026-12-24T12:00:00Z',
+      end: '2026-12-24T13:00:00Z',
+      wall_start: '2026-12-24T12:00:00',
+      wall_end: '2026-12-24T13:00:00',
+      timezone: 'UTC',
+      availability: 'busy',
+      editable_start: true,
+      recurring: false,
+      etag: '"ns1"',
+      icalendar: '',
+      alarm_offsets: null,
+      other_alarms: 0,
+      attendees: null,
+      can_counter: false,
+    };
+
+    const deletedCachedDoc: components['schemas']['CalendarEventDocument'] = {
+      id: 'evt_404_overlay',
+      calendar_id: 'cal_work',
+      summary: 'Stale Deleted Event',
+      start: '2026-12-25T10:00:00Z',
+      end: '2026-12-25T11:00:00Z',
+      wall_start: '2026-12-25T10:00:00',
+      wall_end: '2026-12-25T11:00:00',
+      timezone: 'UTC',
+      availability: 'busy',
+      editable_start: true,
+      recurring: false,
+      etag: '"del1"',
+      icalendar: '',
+      alarm_offsets: null,
+      other_alarms: 0,
+      attendees: null,
+      can_counter: false,
+    };
+
+    let releaseOcc1!: () => void;
+    const occ1Gate = new Promise<void>((resolve) => {
+      releaseOcc1 = resolve;
+    });
+    let release404!: () => void;
+    const gate404 = new Promise<void>((resolve) => {
+      release404 = resolve;
+    });
+
+    const apiClient = {
+      GET: jest.fn(
+        async (
+          routePath: string,
+          init?: { params?: { path?: { id?: string }; query?: { recurrence_id?: string } } },
+        ) => {
+          const id = init?.params?.path?.id;
+          const recId = init?.params?.query?.recurrence_id;
+          if (
+            routePath === '/api/v1/calendar/events/{id}' &&
+            id === 'evt_cal_series' &&
+            recId === occ1
+          ) {
+            await occ1Gate;
+            return { response: { status: 200, ok: true }, data: liveOcc1Doc };
+          }
+          if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_null_store') {
+            return { response: { status: 200, ok: true }, data: nullStoreDoc };
+          }
+          if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_404_overlay') {
+            await gate404;
+            return {
+              response: { status: 404, ok: false },
+              error: { status: 404, code: 'not_found', detail: 'Not found' },
+            };
+          }
+          return { response: { status: 404, ok: false }, error: { status: 404 } };
+        },
+      ),
+      POST: jest.fn(async (routePath: string) => {
+        if (routePath === '/api/v1/notes/resolve-item-link') {
+          throw new TypeError('Network request failed');
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+    const stores = createMobileAppStores({
+      scope: {
+        instanceUrl: 'https://outpost.local',
+        familyId: 'fam_1',
+        userId: 'usr_1',
+      },
+      storage: { cache: opened.store },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => ({ has: () => true }) as never,
+      httpTransport: {
+        instanceUrl: 'https://outpost.local',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard,
+      getPreferences: async () => ({
+        calendar_timezone: 'UTC',
+        show_hidden_files: false,
+        mail_conversation_grouping: true,
+        mail_hidden_views: [],
+      }),
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+
+    // Seed series master (with participation + attendee_statuses) into BOTH SQLite and QueryClient.
+    await stores.calendar.upsertCachedEventDocuments([masterSeriesDoc]);
+    queryClient.setQueryData(['calendar', 'event', 'evt_cal_series', ''], masterSeriesDoc);
+
+    // Seed a separate series with ONLY occ2 (no master) so we prove offline never retargets to occ2.
+    await stores.calendar.upsertCachedOccurrences([
+      {
+        id: 'evt_only_other_occ',
+        calendar_id: 'cal_work',
+        summary: 'Other Occurrence Only',
+        start: occ2,
+        end: '2026-12-28T10:30:00Z',
+        editable_start: true,
+        recurring: true,
+        recurrence_id: occ2,
+        etag: '"oo2"',
+      },
+    ]);
+
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient },
+      activeWorkspace: {
+        storage: { cache: opened.store } as unknown as ActiveWorkspace['storage'],
+        stores,
+      },
+      reachability: { status: 'online', lastReachableAt: null, reason: null },
+    });
+
+    const renderedCalSnapshots: {
+      readonly summary: string;
+      readonly recurrenceId: string | null | undefined;
+      readonly participationStatus: string | undefined;
+      readonly hasAttendeeStatuses: boolean;
+      readonly canCounter: boolean | undefined;
+    }[] = [];
+
+    // Register without options.calendarStore / options.apiClient / options.cacheStore — just like app/(tabs)/_layout.tsx!
+    const unregister = registerLazyWave2OverlayRenderers({
+      loadCalendarEventDetailPane: async () => ({
+        default: ({ eventDocument, recurrenceId }) => {
+          renderedCalSnapshots.push({
+            summary: eventDocument?.summary ?? '',
+            recurrenceId,
+            participationStatus: eventDocument?.participation,
+            hasAttendeeStatuses: Boolean(eventDocument?.attendee_statuses?.length),
+            canCounter: eventDocument?.can_counter,
+          });
+          return (
+            <View testID="runtime-store-cal-pane">
+              <Text testID="runtime-store-cal-summary">{eventDocument?.summary ?? ''}</Text>
+              <Text testID="runtime-store-cal-rsvp">{eventDocument?.participation ?? 'none'}</Text>
+              <Text testID="runtime-store-cal-rec">{recurrenceId ?? ''}</Text>
+            </View>
+          );
+        },
+      }),
+      loadTaskDetailPane: async () => ({ default: () => null }),
+    });
+
+    try {
+      await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <SafeAreaProvider initialMetrics={initialMetrics}>
+              <ThemeProvider initialPaletteId="graphite" initialMode="light">
+                <OverlayDetailHost />
+                <ToastHost />
+              </ThemeProvider>
+            </SafeAreaProvider>
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      // (a) Online recurring-occurrence overlay MUST NOT flash master's RSVP while live fetch is pending.
+      await act(async () => {
+        openInAppLink(
+          `/calendar/events/evt_cal_series?occ=${encodeURIComponent(occ1)}&date=2026-12-21`,
+          { label: 'Weekly Sync' },
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId('runtime-store-cal-pane')).toBeNull();
+      expect(renderedCalSnapshots).toEqual([]);
+
+      await act(async () => {
+        releaseOcc1();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-cal-summary').props.children).toBe(
+          'Weekly Sync (Dec 21 Live)',
+        );
+      });
+      expect(screen.getByTestId('runtime-store-cal-rsvp').props.children).toBe('needs_action');
+      expect(renderedCalSnapshots.some((snap) => snap.participationStatus === 'accepted')).toBe(
+        false,
+      );
+      await waitFor(async () => {
+        expect(
+          (await stores.calendar.readEventDetail('evt_cal_series', { recurrenceId: occ1 }))
+            ?.summary,
+        ).toBe('Weekly Sync (Dec 21 Live)');
+      });
+
+      // (b) Offline fallback strips participation on master fallback and never retargets to another occurrence.
+      await act(async () => {
+        closeAllOverlayDetails();
+        runtime.setSnapshot({
+          reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
+        });
+      });
+
+      renderedCalSnapshots.length = 0;
+      await act(async () => {
+        openInAppLink(
+          `/calendar/events/evt_cal_series?occ=${encodeURIComponent(occ3)}&date=2027-01-04`,
+          { label: 'Weekly Sync' },
+        );
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-cal-summary').props.children).toBe(
+          'Weekly Sync (Master)',
+        );
+      });
+      expect(screen.getByTestId('overlay-detail-offline-cached-banner')).toBeTruthy();
+      expect(screen.getByTestId('runtime-store-cal-rsvp').props.children).toBe('none');
+      expect(screen.getByTestId('runtime-store-cal-rec').props.children).toBe(occ3);
+      expect(renderedCalSnapshots.at(-1)).toMatchObject({
+        summary: 'Weekly Sync (Master)',
+        recurrenceId: occ3,
+        participationStatus: undefined,
+        hasAttendeeStatuses: false,
+        canCounter: false,
+      });
+
+      // Requesting occ1 on evt_only_other_occ (which only has occ2 cached) MUST show offline notice, not occ2!
+      await act(async () => {
+        closeAllOverlayDetails();
+        openInAppLink(
+          `/calendar/events/evt_only_other_occ?occ=${encodeURIComponent(occ1)}&date=2026-12-21`,
+          { label: 'Other Occurrence' },
+        );
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('overlay-detail-status-offline')).toBeTruthy();
+      });
+      expect(screen.queryByTestId('runtime-store-cal-pane')).toBeNull();
+      expect(screen.getByText("Can't open this offline")).toBeTruthy();
+
+      // (d) Direct 404 followed by link-healing network error with seeded QueryClient replaces onCachedHit paint.
+      await act(async () => {
+        closeAllOverlayDetails();
+        runtime.setSnapshot({
+          reachability: { status: 'online', lastReachableAt: null, reason: null },
+        });
+      });
+      queryClient.setQueryData(['calendar', 'event', 'evt_404_overlay', ''], deletedCachedDoc);
+      queryClient.setQueryData(['calendar', 'occurrences', '2026-12-01', '2027-01-01', 'UTC'], {
+        items: [
+          {
+            id: 'evt_404_overlay',
+            calendar_id: 'cal_work',
+            summary: 'Stale Deleted Event',
+            start: '2026-12-25T10:00:00Z',
+            end: '2026-12-25T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"del1"',
+          },
+          {
+            id: 'evt_keep_overlay',
+            calendar_id: 'cal_work',
+            summary: 'Keep Event',
+            start: '2026-12-26T10:00:00Z',
+            end: '2026-12-26T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"k1"',
+          },
+        ],
+        incomplete: false,
+      });
+
+      await act(async () => {
+        openInAppLink('/calendar/events/evt_404_overlay', { label: 'Stale Deleted Event' });
+      });
+      // First paints cached copy via onCachedHit while direct fetch is in flight...
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-cal-summary').props.children).toBe(
+          'Stale Deleted Event',
+        );
+      });
+      // ...then direct 404 + link-healing network error replaces the painted copy with offline-unavailable!
+      await act(async () => {
+        release404();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('overlay-detail-status-offline')).toBeTruthy();
+      });
+      expect(screen.queryByTestId('runtime-store-cal-pane')).toBeNull();
+      expect(screen.getByText("Can't open this offline")).toBeTruthy();
+      expect(
+        queryClient.getQueryData(['calendar', 'event', 'evt_404_overlay', '']),
+      ).toBeUndefined();
+      expect(
+        queryClient.getQueryData<{ readonly items: readonly { readonly id: string }[] }>([
+          'calendar',
+          'occurrences',
+          '2026-12-01',
+          '2027-01-01',
+          'UTC',
+        ])?.items,
+      ).toEqual([expect.objectContaining({ id: 'evt_keep_overlay' })]);
+
+      // (c) storage_error phase (stores === null) falls back cleanly to online-only apiClient.
+      queryClient.clear();
+      await act(async () => {
+        closeAllOverlayDetails();
+        runtime.setPhase({
+          kind: 'storage_error',
+          scope: {
+            instanceUrl: 'https://outpost.local',
+            familyId: 'fam_1',
+            userId: 'usr_1',
+          },
+          session: runtime.getSnapshot().signedInSession!,
+          error: {
+            message: 'Simulated cache open failure',
+            stage: 'open_storage',
+            occurredAt: '2026-12-20T09:00:00Z',
+            attemptCount: 1,
+          },
+        });
+      });
+      await act(async () => {
+        openInAppLink('/calendar/events/evt_null_store', { label: 'Online Fallback Event' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-cal-summary').props.children).toBe(
+          'Online Fallback Event',
+        );
+      });
+
+      // Finding 5: when offline while stores === null (hydrating -> offline-blocked),
+      // re-resolve automatically once stores.calendar becomes ready even while still offline!
+      await act(async () => {
+        closeAllOverlayDetails();
+        runtime.setSnapshot({
+          reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
+        });
+      });
+      await act(async () => {
+        openInAppLink(
+          `/calendar/events/evt_cal_series?occ=${encodeURIComponent(occ1)}&date=2026-12-21`,
+          { label: 'Weekly Sync' },
+        );
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('overlay-detail-status-offline')).toBeTruthy();
+      });
+      // Transition runtime back to ready with stores.calendar populated (still offline!)
+      await act(async () => {
+        runtime.setPhase({
+          kind: 'ready',
+          scope: {
+            instanceUrl: 'https://outpost.local',
+            familyId: 'fam_1',
+            userId: 'usr_1',
+          },
+          session: runtime.getSnapshot().signedInSession!,
+          workspace: {
+            storage: { cache: opened.store } as unknown as ActiveWorkspace['storage'],
+            stores,
+          } as unknown as ActiveWorkspace,
+        });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-cal-summary').props.children).toBe(
+          'Weekly Sync (Dec 21 Live)',
+        );
+      });
+      expect(screen.getByTestId('overlay-detail-offline-cached-banner')).toBeTruthy();
+    } finally {
+      await cleanup();
+      unregister();
       queryClient.clear();
       for (const teardown of teardownCallbacks) {
         await teardown();

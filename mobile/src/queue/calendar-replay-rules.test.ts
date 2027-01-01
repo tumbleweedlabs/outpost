@@ -20,6 +20,7 @@ import {
   ONLINE_ONLY_CALENDAR_ACTIONS,
   OnlineOnlyCalendarActionError,
   assertCalendarActionQueueable,
+  buildCalendarEventRecoverySnapshot,
   canQueueCalendarEventResponse,
   confirmForegroundAttendeeNotification,
   confirmSaveWithoutNotifyingAttendees,
@@ -31,8 +32,10 @@ import {
   getCalendarRsvpV2CapabilityNotice,
   isOnlineOnlyCalendarAction,
   registerCalendarReplayRules,
+  resolveCalendarEventCreateTiming,
   type CalendarEventDeletePayload,
   type CalendarEventPatchPayload,
+  type CalendarEventRecoverySnapshot,
   type CalendarEventRespondPayload,
 } from './calendar-replay-rules';
 import { createPendingChangesEngine, type PendingChangesEngine } from './engine';
@@ -1386,5 +1389,151 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     expect(snap.counts.total).toBe(1);
     expect(snap.counts.failed).toBe(1);
     expect(snap.items[0]?.id).toBe(accepted404.id);
+  });
+
+  it('persists optional recoverySnapshot in durable payload JSON without sending it in PATCH body or triggering false attendee holds', async () => {
+    const attendeeList = ['alice@example.com', '  bob@example.com  ', ''];
+    const snapshotInput: CalendarEventRecoverySnapshot = {
+      calendar_id: 'cal_work',
+      summary: 'Design review',
+      start: '2026-12-21T15:00:00Z',
+      end: '2026-12-21T16:00:00Z',
+      timezone: 'America/Los_Angeles',
+      description: 'Agenda notes\nLine 2',
+      location: 'Room 402',
+      attendees: attendeeList,
+    };
+
+    const withSnapshot = await enqueueCalendarEventPatch(engine, stagingStore, {
+      serverEventId: 'evt_recovery_persist',
+      ifMatch: '"etag-r1"',
+      isRecurring: false,
+      patch: { location: 'Room 505' },
+      recoverySnapshot: snapshotInput,
+      hasExternalAttendees: false,
+      notifyAttendees: false,
+      displayLabel: 'Update "Design review"',
+    });
+
+    // Mutating caller's array after enqueue must not affect the durably persisted snapshot.
+    attendeeList.push('mutated@example.com');
+
+    // Also verify enqueue without recoverySnapshot omits the property cleanly.
+    const withoutSnapshot = await enqueueCalendarEventPatch(engine, stagingStore, {
+      serverEventId: 'evt_recovery_omitted',
+      ifMatch: '"etag-r2"',
+      isRecurring: false,
+      patch: { summary: 'No snapshot event' },
+      hasExternalAttendees: false,
+      notifyAttendees: false,
+    });
+
+    // Read directly back from durable SQLite to prove JSON persistence with zero schema migration.
+    const persistedRows = await durableStore.listPendingChanges();
+    const persistedWith = persistedRows.find((r) => r.id === withSnapshot.id);
+    const persistedWithout = persistedRows.find((r) => r.id === withoutSnapshot.id);
+
+    expect(
+      (persistedWith?.payload as CalendarEventPatchPayload | undefined)?.recoverySnapshot,
+    ).toEqual({
+      calendar_id: 'cal_work',
+      summary: 'Design review',
+      start: '2026-12-21T07:00:00',
+      end: '2026-12-21T08:00:00',
+      timezone: 'America/Los_Angeles',
+      description: 'Agenda notes\nLine 2',
+      location: 'Room 402',
+      attendees: ['alice@example.com', 'bob@example.com'],
+    });
+    expect(
+      'recoverySnapshot' in
+        ((persistedWithout?.payload as Record<string, unknown> | undefined) ?? {}),
+    ).toBe(false);
+
+    // buildCalendarEventRecoverySnapshot prefers wall_start/wall_end with timezone, and converts
+    // unzoned UTC instants into UTC wall times + timezone: 'UTC' (ignoring unzoned viewer wall times).
+    expect(
+      buildCalendarEventRecoverySnapshot(null, {
+        calendar_id: 'cal_personal',
+        summary: 'Dentist',
+        start: '2026-12-22T17:00:00Z',
+        end: '2026-12-22T18:00:00Z',
+        start_zone: 'America/Denver',
+        occurrence_details: {
+          wall_start: '2026-12-22T10:00:00',
+          wall_end: '2026-12-22T11:00:00',
+          timezone: 'America/Denver',
+          description: 'Bring insurance card',
+          location: 'Downtown Dental',
+          attendees: ['frontdesk@clinic.example'],
+        },
+      }),
+    ).toEqual({
+      calendar_id: 'cal_personal',
+      summary: 'Dentist',
+      start: '2026-12-22T10:00:00',
+      end: '2026-12-22T11:00:00',
+      timezone: 'America/Denver',
+      description: 'Bring insurance card',
+      location: 'Downtown Dental',
+      attendees: ['frontdesk@clinic.example'],
+    });
+
+    expect(
+      buildCalendarEventRecoverySnapshot({
+        calendar_id: 'cal_utc',
+        summary: 'Uncached UTC Event',
+        start: '2026-12-22T17:00:00Z',
+        end: '2026-12-22T18:00:00Z',
+        wall_start: '2026-12-22T09:00:00',
+        wall_end: '2026-12-22T10:00:00',
+      }),
+    ).toEqual({
+      calendar_id: 'cal_utc',
+      summary: 'Uncached UTC Event',
+      start: '2026-12-22T17:00:00',
+      end: '2026-12-22T18:00:00',
+      timezone: 'UTC',
+    });
+
+    // resolveCalendarEventCreateTiming keeps start & end in the same timezone on partial resize
+    // patches (even across zones) and omits timezone when converting to all-day.
+    expect(
+      resolveCalendarEventCreateTiming(
+        { end: '2026-12-09T06:00:00', timezone: 'America/New_York' },
+        { start: '2026-12-09T09:00:00', end: '2026-12-09T10:00:00', timezone: 'UTC' },
+        null,
+      ),
+    ).toEqual({
+      start: '2026-12-09T04:00:00',
+      end: '2026-12-09T06:00:00',
+      timezone: 'America/New_York',
+    });
+    expect(
+      resolveCalendarEventCreateTiming(
+        { start: '2026-12-10', end: '2026-12-11' },
+        { start: '2026-12-09T09:00:00', end: '2026-12-09T10:00:00', timezone: 'America/New_York' },
+        null,
+      ),
+    ).toEqual({
+      start: '2026-12-10',
+      end: '2026-12-11',
+    });
+
+    // Replaying the patch sends strictly payload.patch (never recoverySnapshot) and does not hold.
+    responder = (req) => {
+      if (req.method === 'PATCH') {
+        return jsonResponse({ id: 'evt_ok', etag: '"etag-next"' }, 200, { ETag: '"etag-next"' });
+      }
+      throw new Error(`Unexpected request: ${req.method} ${req.url}`);
+    };
+
+    await engine.start();
+    const flushed = await engine.flush();
+    expect(flushed.counts.total).toBe(0);
+    expect(requests).toHaveLength(2);
+
+    const firstPatchReq = requests.find((r) => r.url.includes('evt_recovery_persist'));
+    expect(firstPatchReq?.body).toEqual({ location: 'Room 505' });
   });
 });

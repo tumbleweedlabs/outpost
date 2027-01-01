@@ -82,6 +82,7 @@ import {
 import {
   CapabilityGateNotice,
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
 } from '@/core';
@@ -94,6 +95,7 @@ import {
   useOptionalShell,
 } from '@/navigation';
 import {
+  buildCalendarEventRecoverySnapshot,
   enqueueCalendarEventDelete,
   enqueueCalendarEventPatch,
   enqueueCalendarEventResponse,
@@ -465,6 +467,8 @@ export function CalendarEventDetailPane({
 }: CalendarEventDetailPaneProps) {
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
+  const calendarStore = appStores?.calendar ?? null;
   const authState = useOptionalWorkspaceSelector((s) => s.authState);
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
@@ -516,17 +520,15 @@ export function CalendarEventDetailPane({
   const [deletedDocScopeKey, setDeletedDocScopeKey] = useState<string | null>(null);
   const isDeletedScope = deletedDocScopeKey === docScopeKey;
 
-  const detailCacheStore = activeWorkspace?.storage?.cache ?? null;
-
   const detailQuery = useCalendarEventDetailQuery(apiClient, resolvedEventId, {
     recurrenceId: resolvedRecurrenceId,
-    cacheStore: detailCacheStore,
+    calendarStore,
     isOffline,
     enabled: Boolean(
-      (apiClient || detailCacheStore) &&
+      (apiClient || calendarStore) &&
       resolvedEventId &&
       !providedDocument &&
-      (!isOffline || Boolean(detailCacheStore)) &&
+      (!isOffline || Boolean(calendarStore)) &&
       !isDeletedScope,
     ),
   });
@@ -1975,6 +1977,28 @@ export function CalendarEventDetailPane({
             serverEventId: activeDoc.id,
             ifMatch: activeDoc.etag,
             patch: { calendar_id: targetCalendar.id },
+            recoverySnapshot: buildCalendarEventRecoverySnapshot(
+              hasFullEventDocument ? activeDoc : null,
+              item
+                ? {
+                    calendar_id: item.event.calendar_id || item.calendar.id,
+                    summary: item.event.summary || item.title,
+                    start: item.event.start,
+                    end: item.event.end,
+                    wall_start: item.event.occurrence_details?.wall_start,
+                    wall_end: item.event.occurrence_details?.wall_end,
+                    timezone:
+                      item.event.occurrence_details?.timezone ??
+                      item.event.start_zone ??
+                      item.sourceZone,
+                    end_timezone: item.event.occurrence_details?.end_timezone,
+                    start_zone: item.event.start_zone,
+                    description: item.event.occurrence_details?.description,
+                    location: item.event.occurrence_details?.location ?? item.location,
+                    attendees: item.event.occurrence_details?.attendees,
+                  }
+                : activeDoc,
+            ),
             isRecurring: false,
             isSyncedCalendar: Boolean(isSyncedCalendar || targetCalendar.sync_connection_id),
             hasExternalAttendees: hasExternalGuests,
@@ -2026,11 +2050,13 @@ export function CalendarEventDetailPane({
       detailQuery.dataUpdatedAt,
       docScopeKey,
       hasExternalGuests,
+      hasFullEventDocument,
       invalidateCalendar,
       isOffline,
       isReadOnly,
       isRecurring,
       isSyncedCalendar,
+      item,
       onMovedCalendar,
       queryClient,
       queueEngine,
