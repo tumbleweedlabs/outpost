@@ -932,6 +932,27 @@ describe('Notes store Instance fetch-and-cache operations (#1762)', () => {
       });
       expect(reopened.cacheWrite.committed).toBe(true);
       expect(await readNoteFromStore(env.core, 'nte_never_opened')).not.toBeNull();
+
+      // If the fetched Note itself is immediately evicted by maxBytes (e.g. never-opened body exceeds cap),
+      // report writtenCount: 0 alongside evictedIds and do not fence it.
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/notes/nte_oversized') {
+          return jsonResponse(
+            makeNoteDoc({
+              id: 'nte_oversized',
+              content: 'x'.repeat(80),
+            }),
+          );
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+      const preOversizedToken = env.core.fences.captureFetchToken();
+      const oversizedRes = await fetches.fetchNote({ noteId: 'nte_oversized', maxBytes: 40 });
+      expect(oversizedRes.cacheWrite.committed).toBe(true);
+      expect(oversizedRes.cacheWrite.writtenCount).toBe(0);
+      expect(oversizedRes.cacheWrite.evictedIds).toContain('nte_oversized');
+      expect(await readNoteFromStore(env.core, 'nte_oversized')).toBeNull();
+      expect(env.core.fences.isIdFenced('notes', 'nte_oversized', preOversizedToken)).toBe(false);
     });
 
     it('on confirmed single-Note HTTP 404: synchronously fences notes before eviction finishes, atomically evicts recent_opened_items + notes_offline_text, and throws NotesRequestError(404)', async () => {
@@ -1107,17 +1128,45 @@ describe('Notes store Instance fetch-and-cache operations (#1762)', () => {
       expect((await readNoteFromStore(env.core, 'nte_race'))?.content).toBe('Newest v3');
       expect(env.core.fences.isIdFenced('notes', 'nte_race', postNewestToken)).toBe(false);
 
-      // 3. Rebuild generation overtake discards pre-rebuild write cleanly.
+      // 3. Rebuild generation overtake discards pre-rebuild write cleanly, while a post-rebuild 404
+      // still fences 'notes' in memory without running a stale-generation SQLite eviction.
       const rebuildGate = createDeferred<Response>();
-      setHandler(() => rebuildGate.promise);
+      const rebuild404Gate = createDeferred<Response>();
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/notes/nte_rebuild') {
+          return rebuildGate.promise;
+        }
+        if (url.pathname === '/api/v1/notes/nte_rebuild_404') {
+          return rebuild404Gate.promise;
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
       const preRebuildPromise = fetches.fetchNote({ noteId: 'nte_rebuild' });
+      const preRebuild404Promise = fetches.fetchNote({ noteId: 'nte_rebuild_404' });
       await flushMicrotasks();
       await env.cache.rebuild();
+
+      // Capture a post-rebuild token simulating an in-flight post-rebuild hydration before 404 lands.
+      const postRebuildHydrationToken = env.core.fences.captureFetchToken();
+      await runNotesFtsTransaction(env.core, async (tx) => {
+        await upsertNotesOfflineTextTx(tx, [
+          makeOfflineNoteInput({ noteId: 'nte_rebuild_404', content: 'Post-rebuild row' }),
+        ]);
+      });
+
       rebuildGate.resolve(jsonResponse(makeNoteDoc({ id: 'nte_rebuild', content: 'Pre-rebuild' })));
       const preRebuildRes = await preRebuildPromise;
       expect(preRebuildRes.cacheWrite.committed).toBe(false);
       expect(preRebuildRes.cacheWrite.skipReason).toBe('stale_generation');
       expect(await readNoteFromStore(env.core, 'nte_rebuild')).toBeNull();
+
+      rebuild404Gate.resolve(jsonResponse({ detail: 'Deleted' }, { status: 404 }));
+      await expect(preRebuild404Promise).rejects.toMatchObject({ status: 404 });
+      // Memory fence IS active to block older post-rebuild hydration, while stale-generation SQLite eviction skipped.
+      expect(
+        env.core.fences.isIdFenced('notes', 'nte_rebuild_404', postRebuildHydrationToken),
+      ).toBe(true);
+      expect(await readNoteFromStore(env.core, 'nte_rebuild_404')).not.toBeNull();
 
       // 4. Non-disk-full SQLite failure during write-through is contained and forwarded to onBackgroundError.
       setHandler(() => jsonResponse(makeNoteDoc({ id: 'nte_err', content: 'Valid server copy' })));

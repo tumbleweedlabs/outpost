@@ -617,7 +617,7 @@ export async function fetchNoteInStore(
     throw new NotesRequestError(400, 'Note ID is required.');
   }
 
-  const { cache, queue, fences } = deps.core;
+  const { queue, fences } = deps.core;
   const expectedGeneration = options.expectedGeneration ?? queue.captureGeneration();
   const fenceToken = options.fenceToken ?? fences.captureFetchToken();
   const apiClient = selectApiClient(deps, options.client);
@@ -630,14 +630,11 @@ export async function fetchNoteInStore(
   if (!response.response.ok || response.data === undefined) {
     const requestError = toNotesRequestError(response, 'Could not open this note.');
 
-    if (
-      requestError.status === 404 &&
-      cache.getRebuildGeneration() === expectedGeneration &&
-      !deps.writeOrder.isStale(cleanId, fenceToken)
-    ) {
+    if (requestError.status === 404 && !deps.writeOrder.isStale(cleanId, fenceToken)) {
       // Synchronously fence `'notes'` BEFORE awaiting SQLite eviction so any
-      // concurrent in-flight fetch/hydration captured prior to this 404 cannot
-      // resurrect the deleted Note.
+      // concurrent in-flight fetch/hydration (including one started after a
+      // cache rebuild) captured prior to this 404 cannot resurrect the deleted
+      // Note. The SQLite eviction itself remains guarded by `expectedGeneration`.
       const fenceEpoch = fences.fenceId('notes', cleanId);
 
       await persistNotesCacheWriteSafely(
@@ -759,8 +756,8 @@ export async function fetchNoteInStore(
           { maxBytes: effectiveMaxBytes, now },
         );
 
-        writtenCount = 1;
         evictedIds = upsertResult.evictedIds;
+        writtenCount = evictedIds.includes(targetId) ? 0 : 1;
         committedId = targetId;
       });
 
