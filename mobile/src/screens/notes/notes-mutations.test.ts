@@ -644,6 +644,87 @@ describe('notes-mutations via stores.notes (#1772)', () => {
     expect(afterSecond.contentBytes).toBe(Buffer.byteLength(afterSecond.content, 'utf8'));
   });
 
+  it('drops stale offline tagNotes projections when a delete or newer save lands during readNote, and surfaces SQLite read errors', async () => {
+    await seedOfflineNote({
+      noteId: 'nte_tag_del',
+      title: 'Race Delete',
+      tags: ['home'],
+      content: '# Race Delete\n\nBody\n',
+    });
+
+    // Case 1: concurrent delete evicts & fences the note while readNote is pending,
+    // yet readNote resolves with the pre-delete snapshot. Pre-read fenceToken must drop the write.
+    const deleteDuringReadStore: NotesReadThroughStore = {
+      ...notesStore,
+      readNote: async (id: string) => {
+        const snapshot = await notesStore.readNote(id);
+        await notesStore.evictNotes([id], { fence: true });
+        return snapshot;
+      },
+    };
+    const deleteRaceCtx: NotesMutationContext = {
+      apiClient: null,
+      isOffline: true,
+      queueEngine: harness.engine,
+      stagingStore: harness.notesStagingStore,
+      notesStore: deleteDuringReadStore,
+      cacheStore: forbiddenCacheStore,
+      queryClient: new QueryClient(),
+    };
+    await tagNotes(deleteRaceCtx, [{ ...listItem('nte_tag_del', 'Race Delete'), tags: ['home'] }], ['work'], []);
+    expect(await notesStore.readNote('nte_tag_del')).toBeNull();
+    expect(core.fences.sizeForApp('notes')).toBe(1);
+
+    // Case 2: a newer save commits between readNote and upsertOfflineNotes; pre-read
+    // writeToken must prevent the older tag snapshot from overwriting the newer body/ETag.
+    await seedOfflineNote({
+      noteId: 'nte_tag_newer',
+      title: 'Newer Save',
+      tags: ['home'],
+      content: '# Newer Save\n\nOld body\n',
+      etag: '"v1"',
+    });
+    const newerSaveDuringReadStore: NotesReadThroughStore = {
+      ...notesStore,
+      readNote: async (id: string) => {
+        const snapshot = await notesStore.readNote(id);
+        await notesStore.upsertOfflineNotes([
+          {
+            ...snapshot!,
+            content: '# Newer Save\n\nFreshly saved body\n',
+            etag: '"v2"',
+          },
+        ]);
+        return snapshot;
+      },
+    };
+    await tagNotes(
+      { ...deleteRaceCtx, notesStore: newerSaveDuringReadStore },
+      [{ ...listItem('nte_tag_newer', 'Newer Save'), tags: ['home'] }],
+      ['work'],
+      [],
+    );
+    const preserved = (await notesStore.readNote('nte_tag_newer'))!;
+    expect(preserved.content).toBe('# Newer Save\n\nFreshly saved body\n');
+    expect(preserved.etag).toBe('"v2"');
+
+    // Case 3: a genuine SQLite read failure surfaces rather than reporting the note as skipped.
+    const failingReadStore: NotesReadThroughStore = {
+      ...notesStore,
+      readNote: async () => {
+        throw new Error('SQLITE_CORRUPT');
+      },
+    };
+    await expect(
+      tagNotes(
+        { ...deleteRaceCtx, notesStore: failingReadStore },
+        [listItem('nte_tag_newer', 'Newer Save')],
+        ['work'],
+        [],
+      ),
+    ).rejects.toThrow('SQLITE_CORRUPT');
+  });
+
   it('preserves transitional cacheStore fallback when notesStore is omitted for unmigrated callers', async () => {
     await upsertNotesOfflineText(cacheStore, [
       {

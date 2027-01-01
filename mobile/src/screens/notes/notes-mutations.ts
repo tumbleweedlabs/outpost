@@ -646,6 +646,10 @@ export async function renameNote(
 
   const nextFileName = noteFileNameFromTitle(outcome.title);
   if (ctx.notesStore) {
+    // Capture the write-order token strictly before reading the cached row so
+    // a newer save/replay committing between readNote and upsertOfflineNotes
+    // cannot be clobbered by this older body/ETag snapshot.
+    const writeToken = ctx.notesStore.captureFenceToken();
     const existing = await ctx.notesStore.readNote(note.id).catch(() => null);
     if (existing) {
       const dir = existing.path.slice(0, Math.max(0, existing.path.lastIndexOf('/')));
@@ -664,7 +668,7 @@ export async function renameNote(
           {
             ...(fenceToken !== undefined ? { fenceToken } : {}),
             ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
-            confirmedMutation: true,
+            writeToken,
           },
         )
         .catch(() => undefined);
@@ -812,10 +816,15 @@ export async function tagNotes(
   let skipped = 0;
   for (const note of notes) {
     const queueSave = async (): Promise<void> => {
+      // Capture both fence/write-order token and rebuild generation strictly
+      // before reading the cached row so a delete or newer save committing
+      // while readNote is pending cannot be resurrected or overwritten.
+      const fenceToken = ctx.notesStore?.captureFenceToken();
+      const expectedGeneration = ctx.notesStore?.captureGeneration();
       const record = ctx.notesStore
-        ? await ctx.notesStore.readNote(note.id).catch(() => null)
+        ? await ctx.notesStore.readNote(note.id)
         : ctx.cacheStore
-          ? await getOfflineNoteText(ctx.cacheStore, note.id).catch(() => null)
+          ? await getOfflineNoteText(ctx.cacheStore, note.id)
           : null;
       if (!record || !canQueue(ctx)) {
         skipped += 1;
@@ -825,8 +834,6 @@ export async function tagNotes(
       if (next === record.content) {
         return;
       }
-      const fenceToken = ctx.notesStore?.captureFenceToken();
-      const expectedGeneration = ctx.notesStore?.captureGeneration();
       await enqueueNoteSave(ctx.queueEngine!, ctx.stagingStore!, {
         serverNoteId: note.id,
         ifMatch: record.etag || null,
@@ -841,9 +848,8 @@ export async function tagNotes(
         const { contentBytes: _staleBytes, ...rest } = record;
         await ctx.notesStore
           .upsertOfflineNotes([{ ...rest, content: next, tags: nextTags }], {
-            ...(fenceToken !== undefined ? { fenceToken } : {}),
+            ...(fenceToken !== undefined ? { fenceToken, writeToken: fenceToken } : {}),
             ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
-            confirmedMutation: true,
           })
           .catch(() => undefined);
       } else if (ctx.cacheStore) {
