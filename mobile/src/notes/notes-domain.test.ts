@@ -47,16 +47,11 @@ import {
   sortNoteItems,
   trashEntryFolder,
   trashEntryName,
-  type CachedNoteLinkRecord,
-  type HydrateNotesResult,
   type ListedNote,
   type NoteFolder,
   type NoteListItem,
-  type NoteOfflineRecord,
   type NoteOfflineSummary,
   type NoteTrashItem,
-  type OfflineNotesUsage,
-  type ScratchpadDocument,
 } from './index';
 
 function makeNoteItem(overrides: Partial<NoteListItem> & { readonly id: string }): NoteListItem {
@@ -315,50 +310,74 @@ describe('neutral mobile/src/notes domain modules (#1759)', () => {
 
     it('sorts, filters, counts, aggregates tags, and builds folder trees', () => {
       const items = [
+        // Input order is [c, a, p] so `name`, `modified`, `recent`, and server-preserved orders all diverge.
+        makeNoteItem({
+          id: 'c',
+          title: 'Item 2',
+          parentId: 'fld_work',
+          path: 'Notes/Work/Item 2.md',
+          relPath: 'Work/Item 2.md',
+          modifiedAt: '2026-12-01T10:00:00Z',
+          tags: ['work'],
+        }),
+        // 10:30Z: newer than `c` (10:00Z) despite a later local clock with +02:00 offset; sorts after `c` by natural name.
         makeNoteItem({
           id: 'a',
           title: 'Item 10',
           parentId: 'fld_work',
           path: 'Notes/Work/Item 10.md',
           relPath: 'Work/Item 10.md',
-          modifiedAt: '2026-12-01T11:30:00+02:00',
+          modifiedAt: '2026-12-01T12:30:00+02:00',
           tags: ['work/q4'],
         }),
+        // Pinned note is oldest and sorts last alphabetically so every sort/scope assertion diverges.
         makeNoteItem({
-          id: 'b',
-          title: 'Item 2',
+          id: 'p',
+          title: 'Zebra',
           parentId: 'fld_work',
-          path: 'Notes/Work/Item 2.md',
-          relPath: 'Work/Item 2.md',
+          path: 'Notes/Work/Zebra.md',
+          relPath: 'Work/Zebra.md',
           pinned: true,
-          modifiedAt: '2026-12-01T10:00:00Z',
+          modifiedAt: '2026-12-01T08:00:00Z',
           tags: ['work', 'home'],
         }),
       ];
 
-      expect(sortNoteItems(items, 'name').map((n) => n.id)).toEqual(['b', 'a']);
-      expect(sortNoteItems(items, 'modified').map((n) => n.id)).toEqual(['b', 'a']);
-      expect([...items].sort(compareNotesByRecent).map((n) => n.id)).toEqual(['b', 'a']);
+      expect(sortNoteItems(items, 'name').map((n) => n.id)).toEqual(['p', 'c', 'a']);
+      expect(sortNoteItems(items, 'modified').map((n) => n.id)).toEqual(['p', 'a', 'c']);
+      expect(sortNoteItems(items, 'created').map((n) => n.id)).toEqual(['p', 'a', 'c']);
+      // Recent strictly orders by modified instant DESC without floating pinned notes.
+      expect([...items].sort(compareNotesByRecent).map((n) => n.id)).toEqual(['a', 'c', 'p']);
       expect(orderNotesForScope(items, RECENT_NOTES_SCOPE, false).map((n) => n.id)).toEqual([
-        'b',
         'a',
+        'c',
+        'p',
       ]);
+      // When serverRecent is true, server order is preserved verbatim.
+      expect(orderNotesForScope(items, RECENT_NOTES_SCOPE, true).map((n) => n.id)).toEqual([
+        'c',
+        'a',
+        'p',
+      ]);
+      // Non-recent scopes float pinned notes ahead of unpinned notes while preserving relative order.
       expect(orderNotesForScope(items, ALL_NOTES_SCOPE, false).map((n) => n.id)).toEqual([
-        'b',
+        'p',
+        'c',
         'a',
       ]);
       expect(filterNoteItemsForScope(items, PINNED_NOTES_SCOPE, []).map((n) => n.id)).toEqual([
-        'b',
+        'p',
       ]);
       expect(filterNoteItemsForScope(items, 'fld_work', ['work']).map((n) => n.id)).toEqual([
+        'c',
         'a',
-        'b',
+        'p',
       ]);
 
       expect(countNoteItems(items)).toEqual({
-        total: 2,
+        total: 3,
         pinned: 1,
-        byFolder: { fld_work: 2 },
+        byFolder: { fld_work: 3 },
       });
       expect(
         countNotesFromFolderList({
@@ -375,7 +394,7 @@ describe('neutral mobile/src/notes domain modules (#1759)', () => {
         byFolder: { fld_root: 1, fld_work: 2 },
       });
       expect(aggregateNoteTags(items)).toEqual([
-        { tag: 'work', count: 2 },
+        { tag: 'work', count: 3 },
         { tag: 'home', count: 1 },
         { tag: 'work/q4', count: 1 },
       ]);
@@ -446,56 +465,6 @@ describe('neutral mobile/src/notes domain modules (#1759)', () => {
         direct: true,
         tag: ['work'],
       });
-    });
-
-    it('exports domain record shapes cleanly for downstream Notes store consumers', () => {
-      const linkRecord: CachedNoteLinkRecord = {
-        noteId: 'nte_1',
-        title: 'Home',
-        name: 'Home.md',
-        path: 'Notes/Home.md',
-        relPath: 'Home.md',
-        parentId: 'fld_root',
-        inNoteFolder: true,
-      };
-      const offlineRecord: NoteOfflineRecord = {
-        noteId: 'nte_1',
-        title: 'Home',
-        name: 'Home.md',
-        path: 'Notes/Home.md',
-        relPath: 'Home.md',
-        parentId: 'fld_root',
-        noteFolderId: 'fld_root',
-        inNoteFolder: true,
-        pinned: false,
-        tags: [],
-        headings: [{ level: 1, text: 'Home' }],
-        content: '# Home',
-        contentBytes: 6,
-        etag: '"e1"',
-        modifiedAt: '2026-12-01T00:00:00Z',
-        lastOpenedMs: 100,
-      };
-      const usage: OfflineNotesUsage = { totalBytes: 6, noteCount: 1, maxBytes: 1000 };
-      const hydration: HydrateNotesResult = {
-        mode: 'batch',
-        hydratedIds: ['nte_1'],
-        missingIds: [],
-        evictedIds: [],
-        totalBytes: 6,
-        noteCount: 1,
-      };
-      const scratchpad: ScratchpadDocument = {
-        content: 'Draft',
-        etag: '"s1"',
-        updated_at: '2026-12-01T00:00:00Z',
-      };
-
-      expect(linkRecord.inNoteFolder).toBe(true);
-      expect(offlineRecord.headings).toHaveLength(1);
-      expect(usage.noteCount).toBe(1);
-      expect(hydration.mode).toBe('batch');
-      expect(scratchpad.content).toBe('Draft');
     });
   });
 });

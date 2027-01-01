@@ -301,14 +301,56 @@ const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATTERNS =
 const CONTACTS_DOMAIN_RESTRICTED_SYNTAX = createFrameworkFreeSyntax('mobile/src/contacts/**');
 
 const NOTES_DOMAIN_SCOPE = 'pure mobile/src/notes/** domain modules';
-const NOTES_DOMAIN_RESTRICTED_IMPORT_PATHS = createFrameworkFreeImportPaths(NOTES_DOMAIN_SCOPE);
+const NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX = [
+  '^expo($|-|\\/)',
+  '(^|\\/)(core|queue|storage|stores)(\\/|$)',
+].join('|');
+const NOTES_DOMAIN_RESTRICTED_IMPORT_PATHS = [
+  ...createFrameworkFreeImportPaths(NOTES_DOMAIN_SCOPE),
+  {
+    name: 'expo',
+    message: `${NOTES_DOMAIN_SCOPE} must stay Expo-free.`,
+  },
+];
 const NOTES_DOMAIN_RESTRICTED_IMPORT_PATTERNS = [
   ...createFrameworkFreeImportPatterns(NOTES_DOMAIN_SCOPE),
   ...createNoScratchpadSessionImportPatterns(NOTES_DOMAIN_SCOPE),
+  {
+    group: ['expo/*', 'expo-*', 'expo-*/*'],
+    message: `${NOTES_DOMAIN_SCOPE} must stay Expo-free.`,
+  },
+  {
+    group: ['**/core', '**/core/**', '@/core', '@/core/**'],
+    message: `${NOTES_DOMAIN_SCOPE} must not import from core/ (which re-exports React contexts).`,
+  },
+  {
+    group: ['**/queue', '**/queue/**', '@/queue', '@/queue/**'],
+    message: `${NOTES_DOMAIN_SCOPE} must not import from queue/ (which depends on notes/).`,
+  },
+  {
+    group: ['**/storage', '**/storage/**', '@/storage', '@/storage/**'],
+    message: `${NOTES_DOMAIN_SCOPE} must not import from storage/ (which depends on notes/).`,
+  },
+  {
+    group: ['**/stores', '**/stores/**', '@/stores', '@/stores/**'],
+    message: `${NOTES_DOMAIN_SCOPE} must not import from stores/ (which depends on notes/).`,
+  },
 ];
 const NOTES_DOMAIN_RESTRICTED_SYNTAX = [
   ...createFrameworkFreeSyntax(NOTES_DOMAIN_SCOPE),
   ...createNoScratchpadSessionSyntax(NOTES_DOMAIN_SCOPE),
+  {
+    selector: `ImportExpression[source.value=/${NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${NOTES_DOMAIN_SCOPE} must not dynamically import expo*, core/, queue/, storage/, or stores/.`,
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${NOTES_DOMAIN_SCOPE} must not require() expo*, core/, queue/, storage/, or stores/.`,
+  },
+  {
+    selector: `TSImportType[source.value=/${NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${NOTES_DOMAIN_SCOPE} must not reference expo*, core/, queue/, storage/, or stores/ via inline import() types.`,
+  },
 ];
 
 module.exports = defineConfig([

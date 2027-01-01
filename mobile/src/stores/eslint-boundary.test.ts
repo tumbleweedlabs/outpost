@@ -510,6 +510,56 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         expectedRule: 'no-restricted-syntax',
       },
       {
+        file: 'src/notes/types.ts',
+        code: "import { useOptionalActiveWorkspace } from '@/core';\nexport const h = useOptionalActiveWorkspace;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "import { useOptionalActiveWorkspace } from '../core/runtime-react';\nexport const h = useOptionalActiveWorkspace;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "import * as SQLite from 'expo-sqlite';\nexport const s = SQLite;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "import { NOTE_PENDING_ACTIONS } from '../queue/notes-replay-rules';\nexport const a = NOTE_PENDING_ACTIONS;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "import { enqueueNoteSave } from '@/queue';\nexport const e = enqueueNoteSave;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "import { openCacheDatabase } from '../storage';\nexport const o = openCacheDatabase;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "import { createStoreCoreBundle } from '../stores/core';\nexport const c = createStoreCoreBundle;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "export const load = () => import('expo-sqlite');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "export const load = () => require('@/core');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "export type Q = import('../queue/notes-replay-rules').NotePendingAction;\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
         file: 'src/notes/scratchpad-session.ts',
         code: "import { foo } from '../storage/node-sqlite-adapter';\nexport const x = foo;\n",
         expectedRule: 'no-restricted-imports',
