@@ -3256,5 +3256,563 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         await h.cleanup();
       }
     });
+
+    it('updates drive_cached_items.parent_id and item_json.parent_id in place on built-in Drive upsert so same-batch and separate-batch moves survive old-parent delete without a Drive delegate (#1737 critic #1)', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // --- Same-batch move + delete with NO storeDelegates.drive ---
+        await upsertCachedDriveItems(h.cache, [
+          {
+            itemId: 'fld_bi_old',
+            parentId: null,
+            kind: 'folder',
+            name: 'BiOld',
+            path: '/BiOld',
+            item: { id: 'fld_bi_old', parent_id: null, kind: 'folder', name: 'BiOld', path: '/BiOld' },
+          },
+          {
+            itemId: 'fld_bi_dest',
+            parentId: null,
+            kind: 'folder',
+            name: 'BiDest',
+            path: '/BiDest',
+            item: { id: 'fld_bi_dest', parent_id: null, kind: 'folder', name: 'BiDest', path: '/BiDest' },
+          },
+          {
+            itemId: 'fld_bi_sub',
+            parentId: 'fld_bi_old',
+            kind: 'folder',
+            name: 'Sub',
+            path: '/BiOld/Sub',
+            item: {
+              id: 'fld_bi_sub',
+              parent_id: 'fld_bi_old',
+              kind: 'folder',
+              name: 'Sub',
+              path: '/BiOld/Sub',
+            },
+          },
+          {
+            itemId: 'drv_bi_child',
+            parentId: 'fld_bi_sub',
+            kind: 'file',
+            name: 'Child.pdf',
+            path: '/BiOld/Sub/Child.pdf',
+            item: {
+              id: 'drv_bi_child',
+              parent_id: 'fld_bi_sub',
+              kind: 'file',
+              name: 'Child.pdf',
+              path: '/BiOld/Sub/Child.pdf',
+            },
+          },
+          {
+            itemId: 'drv_bi_stay',
+            parentId: 'fld_bi_old',
+            kind: 'file',
+            name: 'Stay.pdf',
+            path: '/BiOld/Stay.pdf',
+            item: {
+              id: 'drv_bi_stay',
+              parent_id: 'fld_bi_old',
+              kind: 'file',
+              name: 'Stay.pdf',
+              path: '/BiOld/Stay.pdf',
+            },
+          },
+        ]);
+        await upsertDriveSearchItems(h.cache, [
+          { itemId: 'fld_bi_old', parentId: null, kind: 'folder', name: 'BiOld', path: '/BiOld' },
+          {
+            itemId: 'fld_bi_sub',
+            parentId: 'fld_bi_old',
+            kind: 'folder',
+            name: 'Sub',
+            path: '/BiOld/Sub',
+          },
+          {
+            itemId: 'drv_bi_child',
+            parentId: 'fld_bi_sub',
+            kind: 'file',
+            name: 'BiMovedChildToken.pdf',
+            path: '/BiOld/Sub/Child.pdf',
+            extension: 'pdf',
+          },
+          {
+            itemId: 'drv_bi_stay',
+            parentId: 'fld_bi_old',
+            kind: 'file',
+            name: 'BiStayToken.pdf',
+            path: '/BiOld/Stay.pdf',
+            extension: 'pdf',
+          },
+        ]);
+        await upsertNotesOfflineText(h.cache, [
+          {
+            noteId: 'nt_bi_child',
+            title: 'BiMovedChildNote',
+            name: 'BiMovedChildNote.md',
+            path: '/BiOld/Sub/BiMovedChildNote.md',
+            parentId: 'fld_bi_sub',
+            content: 'Moved with subfolder in built-in coordinator.',
+            etag: '"nbi-1"',
+          },
+        ]);
+        await recordRecentOpenedItem(h.cache, {
+          pillar: 'drive',
+          itemId: 'drv_bi_child',
+          title: 'Child',
+        });
+
+        const hookCalls: (readonly string[])[] = [];
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDriveTombstones: (ids) => hookCalls.push(ids),
+        });
+
+        const staleToken = h.core.fences.captureFetchToken();
+        const sameBatchRes = await coordinator.reconcileSyncChanges([
+          {
+            seq: 1,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'fld_bi_sub',
+            parent_id: 'fld_bi_dest',
+            op: 'upsert',
+          },
+          {
+            seq: 2,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'fld_bi_old',
+            op: 'delete',
+          },
+        ]);
+
+        expect(sameBatchRes.ok).toBe(true);
+        // `drive_cached_items.parent_id` and `item_json.parent_id` were updated while preserving `path`.
+        const updatedSub = await h.cache.withDatabase((db) =>
+          db.getFirst<{ parent_id: string; path: string; item_json: string }>(
+            'SELECT parent_id, path, item_json FROM drive_cached_items WHERE item_id = ?',
+            ['fld_bi_sub'],
+          ),
+        );
+        expect(updatedSub?.parent_id).toBe('fld_bi_dest');
+        expect(updatedSub?.path).toBe('/BiOld/Sub');
+        expect(JSON.parse(updatedSub?.item_json ?? '{}')).toMatchObject({
+          id: 'fld_bi_sub',
+          parent_id: 'fld_bi_dest',
+          path: '/BiOld/Sub',
+        });
+
+        // Moved subfolder descendants survived; unmoved sibling was evicted.
+        expect(await searchDriveOffline(h.cache, 'BiMovedChildToken')).toHaveLength(1);
+        expect(await getOfflineNoteText(h.cache, 'nt_bi_child')).not.toBeNull();
+        expect(await searchDriveOffline(h.cache, 'BiStayToken')).toEqual([]);
+        expect(h.core.fences.isIdFenced('drive', 'drv_bi_child', staleToken)).toBe(false);
+        expect(h.core.fences.isIdFenced('notes', 'nt_bi_child', staleToken)).toBe(false);
+        expect(hookCalls.flat().sort()).toEqual(['drv_bi_stay', 'fld_bi_old']);
+        expect(
+          (await listRecentOpenedItems(h.cache)).some(
+            (r) => r.pillar === 'drive' && r.itemId === 'drv_bi_child',
+          ),
+        ).toBe(true);
+
+        // --- Separate-batch move (both to another folder and to root) + later old-parent delete ---
+        await upsertCachedDriveItems(h.cache, [
+          {
+            itemId: 'fld_sep_old',
+            parentId: null,
+            kind: 'folder',
+            name: 'SepOld',
+            path: '/SepOld',
+            item: { id: 'fld_sep_old', parent_id: null, kind: 'folder', name: 'SepOld', path: '/SepOld' },
+          },
+          {
+            itemId: 'drv_sep_to_dest',
+            parentId: 'fld_sep_old',
+            kind: 'file',
+            name: 'SepDest.pdf',
+            path: '/SepOld/SepDest.pdf',
+            item: {
+              id: 'drv_sep_to_dest',
+              parent_id: 'fld_sep_old',
+              kind: 'file',
+              name: 'SepDest.pdf',
+              path: '/SepOld/SepDest.pdf',
+            },
+          },
+          {
+            itemId: 'drv_sep_to_root',
+            parentId: 'fld_sep_old',
+            kind: 'file',
+            name: 'SepRoot.pdf',
+            path: '/SepOld/SepRoot.pdf',
+            item: {
+              id: 'drv_sep_to_root',
+              parent_id: 'fld_sep_old',
+              kind: 'file',
+              name: 'SepRoot.pdf',
+              path: '/SepOld/SepRoot.pdf',
+            },
+          },
+        ]);
+
+        hookCalls.length = 0;
+        const sepMoveToken = h.core.fences.captureFetchToken();
+        const batchMove = await coordinator.reconcileSyncChanges([
+          {
+            seq: 10,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'drv_sep_to_dest',
+            parent_id: 'fld_bi_dest',
+            op: 'upsert',
+          },
+          {
+            seq: 11,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'drv_sep_to_root',
+            parent_id: undefined,
+            op: 'upsert',
+          },
+        ]);
+        expect(batchMove.ok).toBe(true);
+
+        const sepRootRow = await h.cache.withDatabase((db) =>
+          db.getFirst<{ parent_id: string; item_json: string }>(
+            'SELECT parent_id, item_json FROM drive_cached_items WHERE item_id = ?',
+            ['drv_sep_to_root'],
+          ),
+        );
+        expect(sepRootRow?.parent_id).toBe('');
+        expect(JSON.parse(sepRootRow?.item_json ?? '{}')).toMatchObject({ parent_id: null });
+
+        const batchDelete = await coordinator.reconcileSyncChanges([
+          {
+            seq: 12,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'fld_sep_old',
+            op: 'delete',
+          },
+        ]);
+        expect(batchDelete.ok).toBe(true);
+        expect(hookCalls.flat()).toEqual(['fld_sep_old']);
+        expect(h.core.fences.isIdFenced('drive', 'drv_sep_to_dest', sepMoveToken)).toBe(false);
+        expect(h.core.fences.isIdFenced('drive', 'drv_sep_to_root', sepMoveToken)).toBe(false);
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('treats bulk Drive root parent_id as authoritative over stale search/Note parent_id, rejects child-derived paths owned by other folders, and evicts parentless Notes under verified deleted folders (#1737 critic #2, #3, #4)', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // --- Critic #2: Bulk root (`parent_id = ''`) takes precedence over stale search/Note parent_id ---
+        await upsertCachedDriveItems(h.cache, [
+          {
+            itemId: 'drv_bulk_root_file',
+            parentId: null,
+            kind: 'file',
+            name: 'BulkRootFile.pdf',
+            path: '',
+            item: { id: 'drv_bulk_root_file', parent_id: null, kind: 'file', name: 'BulkRootFile.pdf' },
+          },
+          {
+            itemId: 'nt_bulk_root_note',
+            parentId: null,
+            kind: 'file',
+            name: 'BulkRootNote.md',
+            path: '',
+            item: { id: 'nt_bulk_root_note', parent_id: null, kind: 'file', name: 'BulkRootNote.md' },
+          },
+        ]);
+        await upsertDriveSearchItems(h.cache, [
+          {
+            itemId: 'drv_bulk_root_file',
+            parentId: 'fld_root_override_del',
+            kind: 'file',
+            name: 'BulkRootFileToken.pdf',
+            path: '',
+            extension: 'pdf',
+          },
+        ]);
+        await upsertNotesOfflineText(h.cache, [
+          {
+            noteId: 'nt_bulk_root_note',
+            title: 'BulkRootNote',
+            name: 'BulkRootNote.md',
+            path: '',
+            parentId: 'fld_root_override_del',
+            noteFolderId: 'fld_root_override_del',
+            content: 'Moved to Drive root in drive_cached_items.',
+            etag: '"nbr-1"',
+          },
+        ]);
+
+        const rootEvict = await h.cache.withTransaction((tx) =>
+          evictDriveAndNoteSubtreeInTx(tx, 'fld_root_override_del'),
+        );
+        expect(rootEvict.affectedDriveIds).toEqual(['fld_root_override_del']);
+        expect(rootEvict.affectedNoteIds).toEqual([]);
+        expect(await searchDriveOffline(h.cache, 'BulkRootFileToken')).toHaveLength(1);
+        expect(await getOfflineNoteText(h.cache, 'nt_bulk_root_note')).not.toBeNull();
+
+        // --- Critic #3: Child-derived folder path rejected when owned by another cached folder or sibling directory ---
+        await upsertCachedDriveItems(h.cache, [
+          // Case 3a: `/OwnedOld` belongs to cached folder `fld_owned_old`
+          {
+            itemId: 'fld_owned_old',
+            parentId: null,
+            kind: 'folder',
+            name: 'OwnedOld',
+            path: '/OwnedOld',
+            item: { id: 'fld_owned_old', parent_id: null, kind: 'folder', name: 'OwnedOld', path: '/OwnedOld' },
+          },
+          {
+            itemId: 'drv_moved_into_uncached',
+            parentId: 'fld_uncached_target',
+            kind: 'file',
+            name: 'moved.pdf',
+            path: '/OwnedOld/moved.pdf',
+            item: {
+              id: 'drv_moved_into_uncached',
+              parent_id: 'fld_uncached_target',
+              kind: 'file',
+              name: 'moved.pdf',
+              path: '/OwnedOld/moved.pdf',
+            },
+          },
+          // Case 3b: `/SiblingOwned` has no cached folder row, only a direct sibling under `fld_other_owner`
+          {
+            itemId: 'drv_sibling_owner_proof',
+            parentId: 'fld_other_owner',
+            kind: 'file',
+            name: 'keep.pdf',
+            path: '/SiblingOwned/keep.pdf',
+            item: {
+              id: 'drv_sibling_owner_proof',
+              parent_id: 'fld_other_owner',
+              kind: 'file',
+              name: 'keep.pdf',
+              path: '/SiblingOwned/keep.pdf',
+            },
+          },
+          {
+            itemId: 'drv_moved_into_uncached_b',
+            parentId: 'fld_uncached_target_b',
+            kind: 'file',
+            name: 'movedB.pdf',
+            path: '/SiblingOwned/movedB.pdf',
+            item: {
+              id: 'drv_moved_into_uncached_b',
+              parent_id: 'fld_uncached_target_b',
+              kind: 'file',
+              name: 'movedB.pdf',
+              path: '/SiblingOwned/movedB.pdf',
+            },
+          },
+        ]);
+        await upsertDriveSearchItems(h.cache, [
+          {
+            itemId: 'drv_live_under_owned_sub',
+            parentId: 'fld_uncached_live_sub',
+            kind: 'file',
+            name: 'LiveUnderOwnedSubToken.pdf',
+            path: '/OwnedOld/Sub/live.pdf',
+            extension: 'pdf',
+          },
+          {
+            itemId: 'drv_live_under_sibling_sub',
+            parentId: 'fld_uncached_live_sub_b',
+            kind: 'file',
+            name: 'LiveUnderSiblingSubToken.pdf',
+            path: '/SiblingOwned/Sub/liveB.pdf',
+            extension: 'pdf',
+          },
+        ]);
+        await upsertNotesOfflineText(h.cache, [
+          {
+            noteId: 'nt_live_under_owned_sub',
+            title: 'LiveOwnedSubNote',
+            name: 'live.md',
+            path: '/OwnedOld/Sub/live.md',
+            parentId: 'fld_uncached_live_sub',
+            content: 'Unrelated live note under /OwnedOld/Sub.',
+            etag: '"nl-1"',
+          },
+        ]);
+
+        const evict3a = await h.cache.withTransaction((tx) =>
+          evictDriveAndNoteSubtreeInTx(tx, 'fld_uncached_target'),
+        );
+        expect(evict3a.folderPath).toBeNull();
+        expect([...evict3a.affectedDriveIds].sort()).toEqual([
+          'drv_moved_into_uncached',
+          'fld_uncached_target',
+        ]);
+        expect(evict3a.affectedNoteIds).toEqual([]);
+        expect(await searchDriveOffline(h.cache, 'LiveUnderOwnedSubToken')).toHaveLength(1);
+        expect(await getOfflineNoteText(h.cache, 'nt_live_under_owned_sub')).not.toBeNull();
+
+        const evict3b = await h.cache.withTransaction((tx) =>
+          evictDriveAndNoteSubtreeInTx(tx, 'fld_uncached_target_b'),
+        );
+        expect(evict3b.folderPath).toBeNull();
+        expect([...evict3b.affectedDriveIds].sort()).toEqual([
+          'drv_moved_into_uncached_b',
+          'fld_uncached_target_b',
+        ]);
+        expect(await searchDriveOffline(h.cache, 'LiveUnderSiblingSubToken')).toHaveLength(1);
+
+        // --- Critic #4: Note with no parent info anywhere under verified deleted folder IS evicted ---
+        await upsertCachedDriveItems(h.cache, [
+          {
+            itemId: 'fld_verified_notes',
+            parentId: null,
+            kind: 'folder',
+            name: 'VerifiedNotes',
+            path: '/VerifiedNotes',
+            item: {
+              id: 'fld_verified_notes',
+              parent_id: null,
+              kind: 'folder',
+              name: 'VerifiedNotes',
+              path: '/VerifiedNotes',
+            },
+          },
+        ]);
+        await upsertNotesOfflineText(h.cache, [
+          {
+            noteId: 'nt_parentless_under_verified',
+            title: 'ParentlessNote',
+            name: 'ParentlessNote.md',
+            path: '/VerifiedNotes/ParentlessNote.md',
+            parentId: null,
+            noteFolderId: null,
+            content: 'Note with no parent metadata stored anywhere.',
+            etag: '"np-none"',
+          },
+        ]);
+        await recordRecentOpenedItem(h.cache, {
+          pillar: 'notes',
+          itemId: 'nt_parentless_under_verified',
+          title: 'ParentlessNote',
+        });
+
+        const evict4 = await h.cache.withTransaction((tx) =>
+          evictDriveAndNoteSubtreeInTx(tx, 'fld_verified_notes'),
+        );
+        expect(evict4.folderPath).toBe('/VerifiedNotes');
+        expect(evict4.affectedNoteIds).toEqual(['nt_parentless_under_verified']);
+        expect(evict4.notesEvicted).toBe(1);
+        expect(evict4.recentItemsRemoved).toBe(1);
+        expect(await getOfflineNoteText(h.cache, 'nt_parentless_under_verified')).toBeNull();
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('skips stale live-upsert hook emission when fenced by a newer overlapping delete and isolates throwing hooks across observers and chunks (#1737 critic #5 & #6)', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // --- Critic #5: Overlapping delete batch fences `drv_race` after queued upsert batch's `markEpoch` ---
+        const deletedDuringRun = new Set<string>();
+        const blockerEntered = createDeferred<void>();
+        const releaseBlocker = createDeferred<void>();
+
+        const raceCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDriveTombstones: (ids) => {
+            for (const id of ids) {
+              deletedDuringRun.add(id);
+            }
+          },
+          onDriveLiveUpserts: (ids) => {
+            for (const id of ids) {
+              deletedDuringRun.delete(id);
+            }
+          },
+          storeDelegates: {
+            contacts: async () => {
+              blockerEntered.resolve();
+              await releaseBlocker.promise;
+            },
+          },
+        });
+
+        // Hold `SYNC_RECONCILE_LANE_KEY` busy with Batch 0.
+        const batch0Promise = raceCoord.reconcileSyncChanges([
+          { pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_hold', op: 'delete' },
+        ]);
+        await blockerEntered.promise;
+
+        // Queue Batch 1 (live upsert for `drv_race` + `drv_unrelated_live`), capturing its earlier `markEpoch`.
+        const batch1Promise = raceCoord.reconcileSyncChanges([
+          { pillar: 'drive', resource_type: 'item', resource_id: 'drv_race', op: 'upsert' },
+          {
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'drv_unrelated_live',
+            op: 'upsert',
+          },
+        ]);
+        deletedDuringRun.add('drv_unrelated_live');
+
+        // Before Batch 1 commits, overlapping Batch 2 marks a newer delete for `drv_race`!
+        const deleteBatch: readonly StoreSyncChange[] = [
+          { pillar: 'drive', resource_type: 'item', resource_id: 'drv_race', op: 'delete' },
+        ];
+        raceCoord.markSyncTombstones(deleteBatch);
+        expect(deletedDuringRun.has('drv_race')).toBe(true);
+
+        releaseBlocker.resolve();
+        await Promise.all([batch0Promise, batch1Promise]);
+
+        // Stale Batch 1 MUST NOT clear `drv_race` from `deletedDuringRun`, while unfenced `drv_unrelated_live` WAS cleared!
+        expect(deletedDuringRun.has('drv_race')).toBe(true);
+        expect(deletedDuringRun.has('drv_unrelated_live')).toBe(false);
+
+        // --- Critic #6: Throwing tombstone and live-upsert hooks are isolated per observer and per chunk ---
+        const survivingTombstones: (readonly string[])[] = [];
+        const survivingUpserts: (readonly string[])[] = [];
+
+        const isolatedCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDriveTombstones: () => {
+            throw new Error('throwing tombstone observer');
+          },
+          onDriveLiveUpserts: () => {
+            throw new Error('throwing live-upsert observer');
+          },
+        });
+        isolatedCoord.registerDriveTombstoneHook((ids) => survivingTombstones.push(ids));
+        isolatedCoord.registerDriveLiveUpsertHook((ids) => survivingUpserts.push(ids));
+
+        const isolatedRes = await isolatedCoord.reconcileSyncChanges(
+          [
+            { pillar: 'drive', resource_type: 'item', resource_id: 'drv_iso_del_1', op: 'delete' },
+            { pillar: 'drive', resource_type: 'item', resource_id: 'drv_iso_up_1', op: 'upsert' },
+            { pillar: 'drive', resource_type: 'item', resource_id: 'drv_iso_del_2', op: 'delete' },
+          ],
+          { chunkSize: 1 },
+        );
+
+        expect(isolatedRes.ok).toBe(true);
+        expect(isolatedRes.chunksCommitted).toBe(3);
+        expect(survivingTombstones).toEqual([['drv_iso_del_1'], ['drv_iso_del_2']]);
+        expect(survivingUpserts).toEqual([['drv_iso_up_1']]);
+      } finally {
+        await h.cleanup();
+      }
+    });
   });
 });

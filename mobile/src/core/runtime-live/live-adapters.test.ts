@@ -984,10 +984,16 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         },
         {
           itemId: 'drv_nested_spec',
+          parentId: 'fld_projects',
           kind: 'file',
           name: 'Spec.md',
           path: '/Projects/Spec.md',
-          item: { id: 'drv_nested_spec', name: 'Spec.md', kind: 'file' },
+          item: {
+            id: 'drv_nested_spec',
+            parent_id: 'fld_projects',
+            name: 'Spec.md',
+            kind: 'file',
+          },
         },
       ]);
       await upsertNotesOfflineText(cacheStore, [
