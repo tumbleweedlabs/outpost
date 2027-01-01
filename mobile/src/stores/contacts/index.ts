@@ -5,6 +5,28 @@ export {
 } from './contacts-store';
 
 export {
+  createContactsSyncReconcileDelegate,
+  reconcileContactsSyncChangeInTx,
+  type ContactGroupMembershipAction,
+  type EvictAddressBookOptions,
+  type EvictAddressBookResult,
+  type EvictContactsOptions,
+  type EvictContactsResult,
+  type ProjectContactMoveOptions,
+  type ProjectContactMoveResult,
+  type ProjectGroupMembershipOptions,
+  type ProjectGroupMembershipResult,
+  type ReconcileObservedContactsOptions,
+  type ReconcileObservedContactsResult,
+  type RemoveContactGroupOptions,
+  type RemoveContactGroupResult,
+  type SetGroupMembersOptions,
+  type SetGroupMembersResult,
+  type UpsertContactFromDetailOptions,
+  type UpsertContactFromDetailResult,
+} from './contacts-projections-reconcile';
+
+export {
   CONTACTS_CACHED_ADDRESS_BOOKS_KEY,
   CONTACTS_CACHED_GROUPS_KEY,
   CONTACTS_CACHED_INDEX_KEY_PREFIX,
