@@ -14,7 +14,7 @@ import {
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import type { CacheStore } from '@/storage';
+import type { DriveReadThroughStore } from '@/stores';
 import { HairlineDivider } from '@/surfaces';
 import { chromeMetrics, useTheme } from '@/theme';
 
@@ -26,7 +26,7 @@ export const INITIAL_VISIBLE_DRIVE_TAGS = 10;
 export interface DriveDrawerContentProps {
   readonly scope: DriveScope;
   readonly apiClient: OutpostApiClient | null;
-  readonly cacheStore?: CacheStore | null;
+  readonly driveStore?: DriveReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly showHidden: boolean;
   readonly tags: readonly DriveTag[];
@@ -55,7 +55,7 @@ function FolderTreeLevel({
   parentId,
   depth,
   apiClient,
-  cacheStore,
+  driveStore,
   isOffline,
   showHidden,
   activeKey,
@@ -64,7 +64,7 @@ function FolderTreeLevel({
   readonly parentId: string | null;
   readonly depth: number;
   readonly apiClient: OutpostApiClient | null;
-  readonly cacheStore?: CacheStore | null;
+  readonly driveStore?: DriveReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly showHidden: boolean;
   readonly activeKey: string;
@@ -78,7 +78,7 @@ function FolderTreeLevel({
     apiClient,
     parentId,
     showHidden,
-    cacheStore,
+    driveStore,
     isOffline,
   });
 
@@ -197,7 +197,7 @@ function FolderTreeLevel({
                 parentId={folder.id}
                 depth={depth + 1}
                 apiClient={apiClient}
-                cacheStore={cacheStore}
+                driveStore={driveStore}
                 isOffline={isOffline}
                 showHidden={showHidden}
                 activeKey={activeKey}
@@ -215,7 +215,7 @@ function FolderTreeLevel({
 export function DriveDrawerContent({
   scope,
   apiClient,
-  cacheStore,
+  driveStore,
   isOffline,
   showHidden,
   tags,
@@ -319,7 +319,7 @@ export function DriveDrawerContent({
             parentId={null}
             depth={0}
             apiClient={apiClient}
-            cacheStore={cacheStore}
+            driveStore={driveStore}
             isOffline={isOffline}
             showHidden={showHidden}
             activeKey={activeKey}

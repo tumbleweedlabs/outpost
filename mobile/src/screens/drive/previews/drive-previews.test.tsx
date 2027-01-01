@@ -1,4 +1,4 @@
-import { createOutpostClient } from '@outpost/api-client';
+import { createOutpostClient, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Dimensions, Platform, StyleSheet, Text } from 'react-native';
@@ -6,12 +6,14 @@ import * as GestureHandler from 'react-native-gesture-handler';
 import * as Reanimated from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
 import {
   WorkspaceRuntimeProvider,
   createStaticWorkspaceRuntime,
   type ActiveWorkspace,
   type MobileWorkspaceRuntime,
 } from '@/core';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
 import {
   BottomChromeInsetProvider,
   useRegisterBottomChromeInset,
@@ -23,11 +25,18 @@ import {
   createPendingChangesEngine,
   createPendingChangesRegistry,
   driveItemQueueKey,
+  enqueueDriveItemRename,
   registerDriveReplayRules,
   type DriveFileEditPayload,
 } from '@/queue';
-import { createDurableDriveStagingStore, openDurableDatabase } from '@/storage';
+import {
+  createDiskFullGuard,
+  createDurableDriveStagingStore,
+  openCacheDatabase,
+  openDurableDatabase,
+} from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { invalidateQueriesForOperationalEvent } from '@/sync/invalidation';
 import { ThemeProvider } from '@/theme';
 
@@ -1039,16 +1048,51 @@ describe('Drive native previews', () => {
     });
 
     async function createOfflinePreviewRuntime() {
+      const driver = createNodeSqliteDriver();
+      const { store: cacheStore } = await openCacheDatabase({ dbPath: ':memory:', driver });
       const durableStore = await openDurableDatabase({
         dbPath: ':memory:',
-        driver: createNodeSqliteDriver(),
+        driver,
+      });
+      const teardowns = new Set<SessionTeardownCallback>();
+      const offlineApi = {
+        GET: async () => {
+          throw new Error('Offline preview test must not hit network');
+        },
+      } as unknown as OutpostApiClient;
+      const stores = createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+        storage: { cache: cacheStore },
+        apiClient: offlineApi,
+        backgroundApiClient: offlineApi,
+        getCapabilities: () => [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+        httpTransport: {
+          instanceUrl: 'https://outpost.example.test',
+          getAccessToken: () => 'token-123',
+          fetchImpl: globalThis.fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: (fn) => {
+          teardowns.add(fn);
+          return () => {
+            teardowns.delete(fn);
+          };
+        },
       });
       const driveStagingStore = createDurableDriveStagingStore({ durableStore });
       const registry = createPendingChangesRegistry();
-      registerDriveReplayRules(registry, { durableStore, driveStagingStore });
+      registerDriveReplayRules(registry, {
+        durableStore,
+        driveStagingStore,
+        cacheStore,
+        driveStore: stores.drive,
+      });
       const queueEngine = createPendingChangesEngine({
         instanceUrl: 'https://outpost.example.test',
         durableStore,
+        cacheStore,
         registry,
         authSession: {
           state: {
@@ -1056,7 +1100,7 @@ describe('Drive native previews', () => {
             instanceUrl: 'https://outpost.example.test',
             familyId: 'fam_1',
             protocolStatus: 'compatible',
-            capabilities: [],
+            capabilities: [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
           },
           getAccessToken: async () => 'token-123',
           refreshSession: async () => ({ status: 'transient_error', error: new Error('offline') }),
@@ -1070,19 +1114,27 @@ describe('Drive native previews', () => {
         activeWorkspace: {
           storage: {
             durable: durableStore,
+            cache: cacheStore,
             layout: { pendingUploadsDir: '/tmp/pending-uploads' },
           } as unknown as ActiveWorkspace['storage'],
           queueEngine,
           driveStagingStore,
+          stores,
         },
       });
       return {
+        cacheStore,
         durableStore,
         driveStagingStore,
         queueEngine,
+        stores,
         workspaceRuntime,
         cleanup: async () => {
           await queueEngine.stop();
+          for (const fn of teardowns) {
+            await Promise.resolve(fn());
+          }
+          await cacheStore.close();
           await durableStore.close();
         },
       };
@@ -1177,6 +1229,84 @@ describe('Drive native previews', () => {
         expect(mockEditorProps[mockEditorProps.length - 1]).toMatchObject({
           initialMarkdown: '# Queued offline v2',
           readOnly: false,
+        });
+      } finally {
+        await rt.cleanup();
+      }
+    });
+
+    it('passes workspace stores.drive to enqueueDriveFileEdit so offline edits discover cached ancestor dependencies (#1750)', async () => {
+      const rt = await createOfflinePreviewRuntime();
+      try {
+        await rt.stores.drive.upsertCachedItems([
+          {
+            id: 'fld_root',
+            kind: 'folder',
+            name: 'Root',
+            path: 'Root',
+            hidden: false,
+            starred: false,
+            size_bytes: 0,
+          },
+          {
+            id: 'fld_mid',
+            kind: 'folder',
+            name: 'Mid',
+            parent_id: 'fld_root',
+            path: 'Root/Mid',
+            hidden: false,
+            starred: false,
+            size_bytes: 0,
+          },
+        ]);
+        const rootRename = await enqueueDriveItemRename(
+          rt.queueEngine,
+          {
+            itemId: 'fld_root',
+            kind: 'folder',
+            name: 'Root Renamed',
+            previousName: 'Root',
+            parentId: null,
+            expectedWriteEtag: '"w-root-1"',
+            capabilities: [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+          },
+          rt.durableStore,
+          rt.driveStagingStore,
+          rt.stores.drive,
+        );
+
+        const disk = new Map([
+          ['file:///durable/available-offline/Ideas.md', new TextEncoder().encode('# Offline v1')],
+        ]);
+        const env = createFakeEnv({
+          disk,
+          offlineFiles: [{ ...offlineFile('itm_md', 'Ideas.md'), contentEtag: '"disk-v1"' }],
+        });
+        const item = driveFile('itm_md', 'Ideas.md', {
+          parent_id: 'fld_mid',
+          path: 'Root/Mid/Ideas.md',
+        });
+        const previewView = await renderPreview({
+          item,
+          env,
+          isOffline: true,
+          workspaceRuntime: rt.workspaceRuntime,
+        });
+        await screen.findByTestId('mock-md-editor');
+        const editProps = mockEditorProps[mockEditorProps.length - 1]!;
+        await act(async () =>
+          (editProps.onChangeMarkdown as (text: string) => void)('# Offline v2 with ancestry'),
+        );
+        mockFlushMarkdown.mockResolvedValueOnce('# Offline v2 with ancestry');
+        await fireEvent.press(screen.getByTestId('drive-md-preview-close'));
+
+        await waitFor(async () => {
+          const rows = await rt.durableStore.listPendingChangesForItem(driveItemQueueKey('itm_md'));
+          expect(rows).toHaveLength(1);
+          expect(rows[0]!.dependsOnIds).toContain(rootRename.id);
+        });
+        await act(async () => {
+          await previewView.unmount();
         });
       } finally {
         await rt.cleanup();

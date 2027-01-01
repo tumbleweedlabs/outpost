@@ -54,6 +54,7 @@ import type {
   TaskDescriptionConflictSnapshot,
 } from '../storage/durable-wave2-staging';
 import type { CalendarReadThroughStore } from '../stores/calendar';
+import type { DriveReadThroughStore } from '../stores/drive';
 import {
   ConflictCompareSheet,
   HairlineDivider,
@@ -1010,6 +1011,8 @@ export interface SyncIssuesSheetProps {
   readonly driveStagingStore?: DurableDriveStagingStore | null;
   /** Live `DurableStore` override for Keep both conflict copy enqueueing (defaults to `useOptionalActiveWorkspace()?.storage?.durable`). */
   readonly durableStore?: DurableStore | null;
+  /** Optional Drive read-through store override for Keep both causal ancestry (defaults to `useOptionalMobileAppStores()?.drive ?? useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
+  readonly driveStore?: DriveReadThroughStore | null;
   /** Optional `CalendarReadThroughStore` override for pre-upgrade Calendar 404 lookup (defaults to `useOptionalMobileAppStores()?.calendar ?? null`). */
   readonly calendarStore?: CalendarReadThroughStore | null;
   /** Optional preloaded map of `pendingChangeId -> NoteConflictSnapshot` (Note and Scratchpad). */
@@ -1089,6 +1092,7 @@ export function SyncIssuesSheet({
   notesStagingStore: explicitNotesStagingStore,
   driveStagingStore: explicitDriveStagingStore,
   durableStore: explicitDurableStore,
+  driveStore: explicitDriveStore,
   calendarStore: explicitCalendarStore,
   noteConflicts: providedNoteConflicts,
   driveConflicts: providedDriveConflicts,
@@ -1131,6 +1135,10 @@ export function SyncIssuesSheet({
     explicitDurableStore !== undefined
       ? explicitDurableStore
       : (workspace?.storage?.durable ?? null);
+  const driveStore =
+    explicitDriveStore !== undefined
+      ? explicitDriveStore
+      : (appStores?.drive ?? workspace?.stores?.drive ?? null);
   const calendarStore =
     explicitCalendarStore !== undefined ? explicitCalendarStore : (appStores?.calendar ?? null);
   const pendingUploadsDir = workspace?.storage?.layout?.pendingUploadsDir ?? undefined;
@@ -1796,6 +1804,7 @@ export function SyncIssuesSheet({
           localDeviceName: resolvedLocalDeviceName,
           filesystem: storageFilesystem,
           pendingUploadsDir,
+          driveStore: driveStore ?? undefined,
         });
         setComparingDriveRecordId((prev) => (prev === record.id ? null : prev));
         invalidateDomainQueries('drive');
@@ -1804,6 +1813,7 @@ export function SyncIssuesSheet({
     [
       busyIds,
       driveStagingStore,
+      driveStore,
       durableStore,
       engine,
       invalidateDomainQueries,

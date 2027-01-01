@@ -24,7 +24,13 @@ import {
 } from '../../contacts';
 import { createPendingChangesRegistry } from '../../queue/registry';
 import { DEV_DIAGNOSTICS_TEST_ACTION } from '../../screens/dev-diagnostics/dev-diagnostics';
-import { DRIVE_PREFERENCES_QUERY_KEY } from '../../screens/drive/drive-queries';
+import {
+  DRIVE_PREFERENCES_QUERY_KEY,
+  driveQueryKeys,
+  type DriveItem,
+  type DriveListing,
+  type DriveTag,
+} from '../../drive';
 import {
   createDiskFullGuard,
   getCachedCalendarEvent,
@@ -996,10 +1002,16 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         },
         {
           itemId: 'drv_nested_spec',
+          parentId: 'fld_projects',
           kind: 'file',
           name: 'Spec.md',
           path: '/Projects/Spec.md',
-          item: { id: 'drv_nested_spec', name: 'Spec.md', kind: 'file' },
+          item: {
+            id: 'drv_nested_spec',
+            parent_id: 'fld_projects',
+            name: 'Spec.md',
+            kind: 'file',
+          },
         },
       ]);
       await upsertNotesOfflineText(cacheStore, [
@@ -1419,6 +1431,279 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       expect(prefetchBackground).toHaveBeenCalledWith(
         expect.objectContaining({
           budget: 'short',
+        }),
+      );
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  it('routes all Drive live-adapter sites (warm-up, background prefetch, and inactive-tab refresh) through ctx.stores.drive (#1746)', async () => {
+    const transport = createLiveInstanceTransportPort();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example',
+      auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+      fetch: async () => {
+        throw new Error('live adapters must delegate Drive calls to ctx.stores.drive');
+      },
+    });
+    const dummyCache = {} as CacheStore;
+    const dummyQueue = {} as PendingChangesEngine;
+    const dummyNotesStaging = {} as DurableNotesStagingStore;
+
+    const sampleFolder: DriveItem = {
+      id: 'fld_live_1',
+      kind: 'folder',
+      name: 'Projects',
+      path: 'Projects',
+      hidden: false,
+      starred: false,
+      size_bytes: 0,
+    };
+    const sampleFile: DriveItem = {
+      id: 'fil_live_1',
+      parent_id: 'fld_live_1',
+      kind: 'file',
+      name: 'Roadmap.pdf',
+      path: 'Projects/Roadmap.pdf',
+      hidden: false,
+      starred: true,
+      size_bytes: 1024,
+      modified_at: '2026-12-20T10:00:00Z',
+    };
+    const sampleListing: DriveListing = {
+      items: [sampleFile],
+      breadcrumbs: [],
+      has_more: false,
+      next_cursor: null,
+    };
+    const sampleRootListing: DriveListing = {
+      items: [sampleFolder],
+      breadcrumbs: [],
+      has_more: false,
+      next_cursor: null,
+    };
+    const sampleTags: readonly DriveTag[] = [{ path: 'work', count: 1 }];
+
+    let nextPrefetchOverrides: Partial<{
+      readonly aborted: boolean;
+      readonly staleGeneration: boolean;
+      readonly stoppedOnDiskFull: boolean;
+      readonly failedSteps: readonly string[];
+    }> = {};
+
+    const prefetchBackground = jest.fn(async (opts) => {
+      const showHidden = opts?.showHidden ?? false;
+      await opts?.onStep?.({
+        kind: 'recent',
+        showHidden,
+        listing: sampleListing,
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'starred',
+        showHidden,
+        listing: sampleListing,
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'tags',
+        tags: sampleTags,
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'root_listing',
+        showHidden,
+        listing: sampleRootListing,
+      });
+      await opts?.onStep?.({
+        kind: 'root_folders',
+        showHidden,
+        items: [sampleFolder],
+      });
+      return {
+        strategy: 'recursive' as const,
+        treeComplete: true,
+        itemsCached: 2,
+        foldersVisited: 0,
+        recursivePagesFetched: 1,
+        deltaChangesReplayed: 0,
+        recentCount: 1,
+        starredCount: 1,
+        tagsCount: 1,
+        stoppedOnDiskFull: nextPrefetchOverrides.stoppedOnDiskFull ?? false,
+        aborted: nextPrefetchOverrides.aborted ?? false,
+        staleGeneration: nextPrefetchOverrides.staleGeneration ?? false,
+        skippedSweepDueToFenceDrop: false,
+        failedSteps: nextPrefetchOverrides.failedSteps ?? [],
+      };
+    });
+    const stores = createTestMobileAppStores({
+      drive: {
+        prefetchBackground,
+      },
+    });
+
+    try {
+      // 1. Warm-up runner uses ctx.stores.drive.prefetchBackground with full budget & showHidden preference.
+      const warmupRunners = transport.createWarmupRunners!({
+        scope: { instanceUrl: 'https://outpost.example', familyId: 'fam_1', userId: 'usr_1' },
+        apiClient,
+        backgroundApiClient: apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        getCapabilities: () => ['drive_recursive_list'],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        getPreferences: async () => ({
+          ...DEFAULT_APP_PREFERENCES,
+          show_hidden_files: true,
+        }),
+      });
+      const warmupOutcome = await warmupRunners.drive!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(warmupOutcome).toEqual({ ok: true, stoppedOnDiskFull: false });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilities: ['drive_recursive_list'],
+          showHidden: true,
+          budget: 'full',
+        }),
+      );
+      expect(
+        queryClient.getQueryData(driveQueryKeys.listing('recent', null, 'modified', 'desc', true)),
+      ).toEqual({ pages: [sampleListing], pageParams: [null] });
+      expect(queryClient.getQueryData(driveQueryKeys.tags)).toEqual(sampleTags);
+      expect(queryClient.getQueryData(driveQueryKeys.folders(null, true))).toEqual([sampleFolder]);
+
+      // Stale generation during warm-up reports ok: false so Drive is not falsely marked warmed.
+      nextPrefetchOverrides = { staleGeneration: true };
+      const staleWarmupOutcome = await warmupRunners.drive!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(staleWarmupOutcome).toEqual({ ok: false, stoppedOnDiskFull: false });
+      nextPrefetchOverrides = {};
+
+      // 2. Background read-prefetch runner delegates to ctx.stores.drive and persists snapshots incrementally.
+      queryClient.clear();
+      const persistedKeys: unknown[] = [];
+      const bindings = await transport.createBackgroundReadPrefetchSteps!({
+        instanceUrl: 'https://outpost.example',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        capabilities: ['drive_recursive_list'],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        budget: 'short',
+        diskFullGuard: createDiskFullGuard(),
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+      prefetchBackground.mockClear();
+      await bindings.prefetchDrive!({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-20T12:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilities: ['drive_recursive_list'],
+          budget: 'short',
+        }),
+      );
+      expect(persistedKeys).toEqual([
+        driveQueryKeys.listing('recent', null, 'modified', 'desc', false),
+        driveQueryKeys.listing('starred', null, 'name', 'asc', false),
+        driveQueryKeys.tags,
+        driveQueryKeys.listing('folder', null, 'name', 'asc', false),
+        driveQueryKeys.folders(null, false),
+      ]);
+
+      // Stale generation in background runner surfaces a failed step so background-wake retries.
+      nextPrefetchOverrides = { staleGeneration: true };
+      const staleBgOutcome = await bindings.prefetchDrive!({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-20T12:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(staleBgOutcome?.failedSteps).toEqual(['drive:stale_generation']);
+      nextPrefetchOverrides = {};
+
+      // 3. Inactive-tab refresh delegates Drive to ctx.stores.drive.prefetchBackground with short budget & targetItemIds.
+      prefetchBackground.mockClear();
+      await transport.runInactiveTabPillarRefresh!({
+        pillar: 'drive',
+        changes: [
+          {
+            seq: 40,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'fil_live_1',
+            op: 'upsert',
+          },
+          {
+            seq: 41,
+            pillar: 'drive',
+            resource_type: 'drive_item',
+            resource_id: 'fld_live_1',
+            op: 'upsert',
+          },
+          {
+            seq: 42,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'fil_deleted',
+            op: 'delete',
+          },
+          {
+            seq: 43,
+            pillar: 'drive',
+            resource_type: 'storage',
+            resource_id: 'ws_1',
+            op: 'upsert',
+          },
+        ],
+        signal: new AbortController().signal,
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        capabilities: ['drive_recursive_list'],
+        instanceUrl: 'https://outpost.example',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilities: ['drive_recursive_list'],
+          budget: 'short',
+          targetItemIds: ['fil_live_1', 'fld_live_1'],
         }),
       );
     } finally {

@@ -5,26 +5,28 @@ import {
   createStoreCoreBundle,
   createSyncReconcileCoordinator,
   type CreateStoreCoreBundleOptions,
+  type DriveLiveUpsertHook,
   type DriveTombstoneHook,
   type LegacyBulkReconcilerDelegates,
   type SyncReconcileStoreDelegates,
 } from './core';
+import { createDriveReadThroughStore, type DriveReadThroughStore } from './drive';
 import { createOfflineSearchStore } from './search';
 import { createTasksReadThroughStore } from './tasks';
 
 export * from './calendar';
 export * from './contacts';
 export * from './core';
+export * from './drive';
 export * from './search';
 export * from './tasks';
 
 /**
  * Pre-wired optional per-App read-through store slots populated progressively
- * across Specs 14–16 (Drive, Notes, Email).
+ * across Specs 15–16 (Notes, Email).
  */
 export interface OptionalMobileAppStoreSlots {
   readonly mail?: unknown;
-  readonly drive?: unknown;
   readonly notes?: unknown;
 }
 
@@ -33,18 +35,20 @@ export interface CreateMobileAppStoresOptions {
   readonly core?: CreateStoreCoreBundleOptions;
   /** Optional default chunk size for `reconcileSyncChanges` transactions. */
   readonly defaultChunkSize?: number;
-  /** Pre-wired optional per-App store reconciliation delegates (Specs 14–16). */
+  /** Pre-wired optional per-App store reconciliation delegates (Specs 15–16). */
   readonly storeDelegates?: SyncReconcileStoreDelegates;
   /**
-   * Optional injected legacy bulk reconcilers (Mail, Drive)
+   * Optional injected legacy bulk reconciler (Mail)
    * composed outside `mobile/src/stores/**` so `stores/**` never imports `sync/`.
    */
   readonly legacyBulkReconcilers?: LegacyBulkReconcilerDelegates;
   /** Optional static Drive in-flight full-tree prefetch tombstone hook (Spec 14). */
   readonly onDriveTombstones?: DriveTombstoneHook;
+  /** Optional static Drive in-flight full-tree prefetch live-upsert hook (Spec 14). */
+  readonly onDriveLiveUpserts?: DriveLiveUpsertHook;
   /** Optional observer for non-disk-full background cache write failures. */
   readonly onBackgroundError?: (error: unknown) => void;
-  /** Pre-wired optional per-App read-through store instances (Specs 14–16). */
+  /** Pre-wired optional per-App read-through store instances (Specs 15–16). */
   readonly appStores?: OptionalMobileAppStoreSlots;
 }
 
@@ -52,7 +56,7 @@ export interface CreateMobileAppStoresOptions {
  * Assembles an isolated, session-scoped `MobileAppStores` bundle for one
  * `(Instance, User)` workspace (`ADR-0036`), wiring `StoreCoreBundle`,
  * `stores.search`, `stores.calendar`, `stores.tasks`, `stores.contacts`,
- * `stores.reconcileSyncChanges`, and `stores.markSyncTombstones`.
+ * `stores.drive`, `stores.reconcileSyncChanges`, and `stores.markSyncTombstones`.
  */
 export function createMobileAppStores(
   ctx: CreateAppStoresContext,
@@ -92,6 +96,7 @@ export function createMobileAppStores(
     ...(onBackgroundError ? { onBackgroundError } : {}),
   });
 
+  let driveRef: DriveReadThroughStore | null = null;
   const coordinator = createSyncReconcileCoordinator({
     cache: core.cache,
     queue: core.queue,
@@ -104,10 +109,27 @@ export function createMobileAppStores(
       calendar: options?.storeDelegates?.calendar ?? calendar.reconcileSyncChanges,
       tasks: options?.storeDelegates?.tasks ?? tasks.reconcileSyncChanges,
       contacts: options?.storeDelegates?.contacts ?? contacts.reconcileSyncChanges,
+      drive:
+        options?.storeDelegates?.drive ??
+        ((change, context) => driveRef!.reconcileSyncChanges(change, context)),
     },
     legacyBulkReconcilers: options?.legacyBulkReconcilers,
     onDriveTombstones: options?.onDriveTombstones,
+    onDriveLiveUpserts: options?.onDriveLiveUpserts,
   });
+
+  const drive = createDriveReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getCapabilities: ctx.getCapabilities,
+    getPreferences: ctx.getPreferences,
+    ...(onBackgroundError ? { onBackgroundError } : {}),
+    registerDriveTombstoneHook: (hook) => coordinator.registerDriveTombstoneHook(hook),
+    registerDriveLiveUpsertHook: (hook) => coordinator.registerDriveLiveUpsertHook(hook),
+    registerSessionTeardown: ctx.registerSessionTeardown,
+  });
+  driveRef = drive;
 
   const appStores = options?.appStores;
   const stores: MobileAppStores = {
@@ -115,11 +137,11 @@ export function createMobileAppStores(
     calendar,
     tasks,
     contacts,
+    drive,
     reconcileSyncChanges: (changes, reconcileOptions) =>
       coordinator.reconcileSyncChanges(changes, reconcileOptions),
     markSyncTombstones: (changes) => coordinator.markSyncTombstones(changes),
     ...(appStores?.mail !== undefined ? { mail: appStores.mail } : {}),
-    ...(appStores?.drive !== undefined ? { drive: appStores.drive } : {}),
     ...(appStores?.notes !== undefined ? { notes: appStores.notes } : {}),
   };
 

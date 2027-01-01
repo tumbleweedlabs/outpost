@@ -3,30 +3,159 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
+import {
+  QueryClient,
+  QueryClientProvider,
+  onlineManager,
+  type InfiniteData,
+  type QueryKey,
+} from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
-import { openCacheDatabase } from '@/storage';
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '@/core';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type MobileAppStores,
+  type SessionTeardownCallback,
+} from '@/core/runtime/app-stores';
+import { driveQueryKeys, type DriveItem, type DriveListing } from '@/drive';
+import { createDiskFullGuard, openCacheDatabase, type CacheStore } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { runDriveBackgroundPrefetch } from '@/sync/drive-background-prefetch';
 import { ThemeProvider } from '@/theme';
 
-import { DriveScreen } from './DriveScreen';
-import type { DriveItem } from './drive-logic';
+import { DriveScreen, type DriveScreenProps } from './DriveScreen';
 
 const INITIAL_METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: { top: 44, left: 0, right: 0, bottom: 34 },
 };
 
-describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)', () => {
+function makeDriveItem(
+  id: string,
+  kind: 'folder' | 'file',
+  name: string,
+  pathStr: string,
+  extra: Partial<DriveItem> = {},
+): DriveItem {
+  return {
+    id,
+    kind,
+    name,
+    path: pathStr,
+    hidden: false,
+    starred: false,
+    size_bytes: kind === 'folder' ? 0 : 1024,
+    ...extra,
+  };
+}
+
+function createTestDriveStores(
+  cacheStore: CacheStore,
+  apiClient: OutpostApiClient,
+): {
+  readonly stores: MobileAppStores;
+  readonly teardown: () => Promise<void>;
+} {
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
+    scope: { instanceUrl: 'https://outpost.test', familyId: 'fam_drive', userId: 'usr_drive' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
+    httpTransport: {
+      instanceUrl: 'https://outpost.test',
+      getAccessToken: () => 'tok_drive',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+  });
+  return {
+    stores,
+    teardown: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      teardowns.clear();
+    },
+  };
+}
+
+function createPrefetchApiClient(treeItems: readonly DriveItem[]): OutpostApiClient {
+  const starredItems = treeItems.filter((item) => item.starred);
+  const recentItems = treeItems.filter((item) => item.kind === 'file');
+  return {
+    GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+      const q = opts?.params?.query ?? {};
+      if (url === '/api/v1/drive/items' && q.recursive === true) {
+        return {
+          response: new Response(null, { status: 200, headers: { 'X-Outpost-Latest-Seq': '10' } }),
+          data: { items: treeItems, breadcrumbs: [], has_more: false, next_cursor: null },
+        };
+      }
+      if (url === '/api/v1/sync/changes') {
+        return {
+          response: new Response(null, { status: 200 }),
+          data: { items: [], latest_seq: 10, has_more: false },
+        };
+      }
+      if (url === '/api/v1/drive/items' && (q.view === 'recent' || q.view === 'starred')) {
+        const items = q.view === 'recent' ? recentItems : starredItems;
+        return {
+          response: new Response(null, { status: 200 }),
+          data: { items, breadcrumbs: [], has_more: false, next_cursor: null },
+        };
+      }
+      if (url === '/api/v1/drive/tags') {
+        return { response: new Response(null, { status: 200 }), data: { items: [] } };
+      }
+      throw new Error(`Unexpected background GET ${url}`);
+    }),
+  } as unknown as OutpostApiClient;
+}
+
+function renderDriveScreen(
+  queryClient: QueryClient,
+  props: DriveScreenProps,
+  stores: MobileAppStores,
+) {
+  const runtime = createStaticWorkspaceRuntime({
+    queryClient,
+    activeWorkspace: {
+      stores,
+    },
+  });
+  return render(
+    <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+      <ThemeProvider initialMode="light">
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <DriveScreen {...props} />
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>
+      </ThemeProvider>
+    </SafeAreaProvider>,
+  );
+}
+
+describe('DriveScreen offline prefetch & snapshot-bridge smoke suite (#1747)', () => {
   let tempDir: string;
 
   beforeEach(async () => {
     onlineManager.setOnline(true);
-    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-drive-offline-open-'));
+    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-drive-offline-smoke-'));
   });
 
   afterEach(async () => {
@@ -34,290 +163,150 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('opens an unvisited nested Drive folder, Recent, and Starred from cache.db while offline with zero network calls', async () => {
+  it('seeds QueryClient via runDriveBackgroundPrefetch({ stores }) and opens prefetched folders offline with zero network calls', async () => {
     const { store: cacheStore } = await openCacheDatabase({
       dbPath: path.join(tempDir, 'cache.db'),
       driver: createNodeSqliteDriver(),
     });
+    const treeItems: DriveItem[] = [
+      makeDriveItem('fld_projects', 'folder', 'Projects', 'Projects'),
+      makeDriveItem('fld_2026', 'folder', '2026', 'Projects/2026', { parent_id: 'fld_projects' }),
+      makeDriveItem('fil_roadmap', 'file', 'Q4-Roadmap.pdf', 'Projects/2026/Q4-Roadmap.pdf', {
+        parent_id: 'fld_2026',
+        starred: true,
+        size_bytes: 2048,
+        modified_at: '2026-12-20T09:00:00Z',
+      }),
+    ];
+    const { stores, teardown } = createTestDriveStores(
+      cacheStore,
+      createPrefetchApiClient(treeItems),
+    );
+    const seededQC = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const persistedKeys: QueryKey[] = [];
 
     try {
-      const treeItems: DriveItem[] = [
-        {
-          id: 'fld_projects',
-          kind: 'folder',
-          name: 'Projects',
-          path: 'Projects',
-          hidden: false,
-          starred: false,
-          size_bytes: 0,
-        },
-        {
-          id: 'fld_2026',
-          parent_id: 'fld_projects',
-          kind: 'folder',
-          name: '2026',
-          path: 'Projects/2026',
-          hidden: false,
-          starred: false,
-          size_bytes: 0,
-        },
-        {
-          id: 'fil_roadmap',
-          parent_id: 'fld_2026',
-          kind: 'file',
-          name: 'Q4-Roadmap.pdf',
-          path: 'Projects/2026/Q4-Roadmap.pdf',
-          hidden: false,
-          starred: true,
-          size_bytes: 2048,
-          modified_at: '2026-12-20T09:00:00Z',
-        },
-        {
-          id: 'fil_notes',
-          parent_id: 'fld_2026',
-          kind: 'file',
-          name: 'DesignNotes.md',
-          path: 'Projects/2026/DesignNotes.md',
-          hidden: false,
-          starred: false,
-          size_bytes: 1024,
-          modified_at: '2026-12-19T09:00:00Z',
-        },
-      ];
-
-      const bgApiClient = {
-        GET: jest.fn(
-          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-            const q = opts?.params?.query ?? {};
-            if (url === '/api/v1/drive/items' && q.recursive === true) {
-              return {
-                response: new Response(null, {
-                  status: 200,
-                  headers: { 'X-Outpost-Latest-Seq': '10' },
-                }),
-                data: { items: treeItems, breadcrumbs: [], has_more: false, next_cursor: null },
-              };
-            }
-            if (url === '/api/v1/sync/changes') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: { items: [], latest_seq: 10, has_more: false },
-              };
-            }
-            if (url === '/api/v1/drive/items' && q.view === 'recent') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: {
-                  items: [treeItems[2]!],
-                  breadcrumbs: [],
-                  has_more: false,
-                  next_cursor: null,
-                },
-              };
-            }
-            if (url === '/api/v1/drive/items' && q.view === 'starred') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: {
-                  items: [treeItems[2]!],
-                  breadcrumbs: [],
-                  has_more: false,
-                  next_cursor: null,
-                },
-              };
-            }
-            if (url === '/api/v1/drive/tags') {
-              return { response: new Response(null, { status: 200 }), data: { items: [] } };
-            }
-            throw new Error(`Unexpected background GET ${url}`);
-          },
-        ),
-      } as unknown as OutpostApiClient;
-
-      // 1. Background refresh warms cache.db headlessly (DriveScreen never mounted).
       const prefetchRes = await runDriveBackgroundPrefetch({
-        apiClient: bgApiClient,
-        cacheStore,
+        stores,
+        queryClient: seededQC,
         capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
         budget: 'full',
+        onPersistQueryKey: async (queryKey) => {
+          persistedKeys.push(queryKey);
+        },
       });
       expect(prefetchRes.treeComplete).toBe(true);
       expect(prefetchRes.failedSteps).toEqual([]);
 
-      // 2. Open DriveScreen offline on root with a fresh empty QueryClient — zero network calls.
+      const rootKey = driveQueryKeys.listing('folder', null, 'name', 'asc', false);
+      const seededRoot = seededQC.getQueryData<InfiniteData<DriveListing, string | null>>(rootKey);
+      expect(seededRoot?.pages[0]?.items?.map((item) => item.name)).toEqual(['Projects']);
+      expect(seededQC.getQueryState(rootKey)?.dataUpdatedAt).toBe(0);
+      expect(persistedKeys).toContainEqual(rootKey);
+      expect(persistedKeys).toContainEqual(
+        driveQueryKeys.listing('recent', null, 'modified', 'desc', false),
+      );
+      expect(persistedKeys).toContainEqual(
+        driveQueryKeys.listing('starred', null, 'name', 'asc', false),
+      );
+
+      const nestedStoreListing = await stores.drive.readListing({
+        view: 'folder',
+        folderId: 'fld_2026',
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect(nestedStoreListing.hasCachedData).toBe(true);
+      expect(nestedStoreListing.listing.breadcrumbs?.map((b) => b.name)).toEqual([
+        'Projects',
+        '2026',
+      ]);
+
       const offlineApiClient = {
         GET: jest.fn(async (url: string) => {
           throw new Error(`Network must not be called while offline: ${url}`);
         }),
       } as unknown as OutpostApiClient;
 
-      const rootQC = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-      const rootView = await render(
-        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-          <ThemeProvider initialMode="light">
-            <QueryClientProvider client={rootQC}>
-              <DriveScreen apiClient={offlineApiClient} cacheStore={cacheStore} isOffline />
-            </QueryClientProvider>
-          </ThemeProvider>
-        </SafeAreaProvider>,
+      const rendered = await renderDriveScreen(
+        seededQC,
+        {
+          apiClient: offlineApiClient,
+          cacheStore,
+          isOffline: true,
+        },
+        stores,
       );
-
       try {
         await waitFor(() => {
           expect(screen.getByText('Projects')).toBeTruthy();
           expect(screen.getByText('1 item')).toBeTruthy();
         });
-
-        // Navigate into unvisited Projects -> 2026 while offline!
         await fireEvent.press(screen.getByText('Projects'));
         await waitFor(() => {
           expect(screen.getByText('2026')).toBeTruthy();
-          expect(screen.getByText('2 items')).toBeTruthy();
         });
-
         await fireEvent.press(screen.getByText('2026'));
         await waitFor(() => {
-          expect(screen.getByText('DesignNotes.md')).toBeTruthy();
           expect(screen.getByText('Q4-Roadmap.pdf')).toBeTruthy();
         });
-
-        // Open Recent and Starred from drawer while offline!
-        await fireEvent.press(screen.getByTestId('drive-drawer-toggle'));
-        await fireEvent.press(screen.getByTestId('drive-drawer-view-recent'));
-        await waitFor(() => {
-          expect(screen.getByText('Q4-Roadmap.pdf')).toBeTruthy();
-        });
-
-        await fireEvent.press(screen.getByTestId('drive-drawer-toggle'));
-        await fireEvent.press(screen.getByTestId('drive-drawer-view-starred'));
-        await waitFor(() => {
-          expect(screen.getByText('Q4-Roadmap.pdf')).toBeTruthy();
-        });
-
         expect(offlineApiClient.GET).not.toHaveBeenCalled();
       } finally {
-        await rootView.unmount();
-        rootQC.clear();
-      }
-
-      // 3. Direct deep-link into unvisited nested folder `fld_2026` offline renders items + folder title.
-      const nestedQC = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-      const nestedView = await render(
-        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-          <ThemeProvider initialMode="light">
-            <QueryClientProvider client={nestedQC}>
-              <DriveScreen
-                apiClient={offlineApiClient}
-                cacheStore={cacheStore}
-                isOffline
-                routeFolderId="fld_2026"
-              />
-            </QueryClientProvider>
-          </ThemeProvider>
-        </SafeAreaProvider>,
-      );
-      try {
-        await waitFor(() => {
-          expect(screen.getByText('Q4-Roadmap.pdf')).toBeTruthy();
-          expect(screen.getByText('DesignNotes.md')).toBeTruthy();
-        });
-        expect(screen.getByTestId('drive-path-button')).toBeTruthy();
-        expect(offlineApiClient.GET).not.toHaveBeenCalled();
-      } finally {
-        await nestedView.unmount();
-        nestedQC.clear();
+        await rendered.unmount();
       }
     } finally {
+      seededQC.clear();
+      await teardown();
       await cacheStore.close();
     }
   });
 
-  it('renders cached directory listings immediately on online open while refreshing quietly behind the screen, and refreshes on reconnect after a network error', async () => {
+  it('paints a prefetched folder immediately on online open while live refresh is in flight, then swaps in fresh items', async () => {
     const { store: cacheStore } = await openCacheDatabase({
       dbPath: path.join(tempDir, 'cache.db'),
       driver: createNodeSqliteDriver(),
     });
-
-    try {
-      const cachedItem: DriveItem = {
-        id: 'fil_cached_v1',
+    const docsFolder = makeDriveItem('fld_docs', 'folder', 'Docs', 'Docs');
+    const cachedItem = makeDriveItem(
+      'fil_cached_v1',
+      'file',
+      'CachedDraft.md',
+      'Docs/CachedDraft.md',
+      {
         parent_id: 'fld_docs',
-        kind: 'file',
-        name: 'CachedDraft.md',
-        path: 'Docs/CachedDraft.md',
-        hidden: false,
-        starred: false,
         size_bytes: 512,
         modified_at: '2026-12-19T09:00:00Z',
-      };
-      const docsFolder: DriveItem = {
-        id: 'fld_docs',
-        kind: 'folder',
-        name: 'Docs',
-        path: 'Docs',
-        hidden: false,
-        starred: false,
-        size_bytes: 0,
-      };
-      const bgApi = {
-        GET: jest.fn(
-          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-            const q = opts?.params?.query ?? {};
-            if (url === '/api/v1/drive/items' && q.recursive === true) {
-              return {
-                response: new Response(null, {
-                  status: 200,
-                  headers: { 'X-Outpost-Latest-Seq': '5' },
-                }),
-                data: {
-                  items: [docsFolder, cachedItem],
-                  breadcrumbs: [],
-                  has_more: false,
-                  next_cursor: null,
-                },
-              };
-            }
-            if (url === '/api/v1/sync/changes') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: { items: [], latest_seq: 5, has_more: false },
-              };
-            }
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
-            };
-          },
-        ),
-      } as unknown as OutpostApiClient;
+      },
+    );
+    const freshItem = makeDriveItem(
+      'fil_fresh_v2',
+      'file',
+      'FreshFromServer.md',
+      'Docs/FreshFromServer.md',
+      { parent_id: 'fld_docs', modified_at: '2026-12-20T12:00:00Z' },
+    );
 
+    const { stores, teardown } = createTestDriveStores(
+      cacheStore,
+      createPrefetchApiClient([docsFolder, cachedItem]),
+    );
+    const onlineQC = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
       await runDriveBackgroundPrefetch({
-        apiClient: bgApi,
-        cacheStore,
+        stores,
         capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
       });
 
-      // 1. Online open with a held live request: cached item renders IMMEDIATELY while live fetch is pending.
       let releaseLiveListing!: () => void;
       const liveGate = new Promise<void>((resolve) => {
         releaseLiveListing = resolve;
       });
-      const freshItem: DriveItem = {
-        id: 'fil_fresh_v2',
-        parent_id: 'fld_docs',
-        kind: 'file',
-        name: 'FreshFromServer.md',
-        path: 'Docs/FreshFromServer.md',
-        hidden: false,
-        starred: false,
-        size_bytes: 1024,
-        modified_at: '2026-12-20T12:00:00Z',
-      };
-
       const onlineApi = {
         GET: jest.fn(
           async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
@@ -363,43 +352,37 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
         ),
       } as unknown as OutpostApiClient;
 
-      const onlineQC = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-      const onlineView = await render(
-        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-          <ThemeProvider initialMode="light">
-            <QueryClientProvider client={onlineQC}>
-              <DriveScreen
-                apiClient={onlineApi}
-                cacheStore={cacheStore}
-                isOffline={false}
-                routeFolderId="fld_docs"
-              />
-            </QueryClientProvider>
-          </ThemeProvider>
-        </SafeAreaProvider>,
+      const { stores: onlineStores, teardown: teardownOnline } = createTestDriveStores(
+        cacheStore,
+        onlineApi,
       );
-
+      const rendered = await renderDriveScreen(
+        onlineQC,
+        {
+          apiClient: onlineApi,
+          cacheStore,
+          isOffline: false,
+          routeFolderId: 'fld_docs',
+        },
+        onlineStores,
+      );
       try {
-        // Cached item is visible BEFORE the live listing request resolves!
         await waitFor(() => {
           expect(screen.getByText('CachedDraft.md')).toBeTruthy();
         });
         expect(screen.queryByText('FreshFromServer.md')).toBeNull();
         expect(screen.queryByTestId('drive-loading')).toBeNull();
 
-        // Release live fetch: fresh server item swaps in quietly behind the screen.
         releaseLiveListing();
         await waitFor(() => {
           expect(screen.getByText('FreshFromServer.md')).toBeTruthy();
         });
       } finally {
-        await onlineView.unmount();
-        onlineQC.clear();
+        await rendered.unmount();
+        await teardownOnline();
       }
 
-      // 2. Network error falls back cleanly to cache.db and auto-refreshes when reconnected.
+      // Network failure while online falls back cleanly to cache.db and auto-refreshes on reconnect.
       let networkOnline = false;
       const flakyApi = {
         GET: jest.fn(
@@ -413,16 +396,28 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
                 response: new Response(null, { status: 200 }),
                 data: {
                   items: [
-                    {
-                      ...freshItem,
-                      id: 'fil_reconnected',
-                      name: 'ReconnectedFile.md',
-                      path: 'Docs/ReconnectedFile.md',
-                    },
+                    makeDriveItem(
+                      'fil_reconnected',
+                      'file',
+                      'ReconnectedFile.md',
+                      'Docs/ReconnectedFile.md',
+                      { parent_id: 'fld_docs', modified_at: '2026-12-20T12:30:00Z' },
+                    ),
                   ],
                   breadcrumbs: [{ id: 'fld_docs', name: 'Docs', path: 'Docs' }],
                   has_more: false,
                   next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/me/preferences') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  etag: '"p1"',
+                  drive_layout: 'list',
+                  drive_root_layout: 'default',
+                  show_hidden_files: false,
                 },
               };
             }
@@ -447,21 +442,20 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
       const reconnectQC = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
-      const reconnectView = await render(
-        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-          <ThemeProvider initialMode="light">
-            <QueryClientProvider client={reconnectQC}>
-              <DriveScreen
-                apiClient={flakyApi}
-                cacheStore={cacheStore}
-                isOffline={false}
-                routeFolderId="fld_docs"
-              />
-            </QueryClientProvider>
-          </ThemeProvider>
-        </SafeAreaProvider>,
+      const { stores: flakyStores, teardown: teardownFlaky } = createTestDriveStores(
+        cacheStore,
+        flakyApi,
       );
-
+      const reconnectRendered = await renderDriveScreen(
+        reconnectQC,
+        {
+          apiClient: flakyApi,
+          cacheStore,
+          isOffline: false,
+          routeFolderId: 'fld_docs',
+        },
+        flakyStores,
+      );
       try {
         await waitFor(() => {
           expect(screen.getByText('CachedDraft.md')).toBeTruthy();
@@ -478,10 +472,13 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
           expect(screen.getByText('ReconnectedFile.md')).toBeTruthy();
         });
       } finally {
-        await reconnectView.unmount();
+        await reconnectRendered.unmount();
+        await teardownFlaky();
         reconnectQC.clear();
       }
     } finally {
+      onlineQC.clear();
+      await teardown();
       await cacheStore.close();
     }
   });

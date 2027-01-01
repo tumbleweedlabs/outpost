@@ -52,6 +52,7 @@ import {
 import type { StorageRootPaths } from '../../storage/paths';
 import type { CalendarReadThroughStore } from '../../stores/calendar';
 import type { ContactsReadThroughStore } from '../../stores/contacts';
+import type { DriveReadThroughStore } from '../../stores/drive';
 import { buildFts5MatchQuery, type OfflineSearchStore } from '../../stores/search';
 import type { TasksReadThroughStore } from '../../stores/tasks';
 import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
@@ -93,17 +94,17 @@ export interface TestMobileAppStoresOverrides {
   readonly calendar?: Partial<CalendarReadThroughStore>;
   readonly tasks?: Partial<TasksReadThroughStore>;
   readonly contacts?: Partial<ContactsReadThroughStore>;
+  readonly drive?: Partial<DriveReadThroughStore>;
   readonly reconcileSyncChanges?: MobileAppStores['reconcileSyncChanges'];
   readonly markSyncTombstones?: MobileAppStores['markSyncTombstones'];
   readonly mail?: unknown;
-  readonly drive?: unknown;
   readonly notes?: unknown;
 }
 
 /**
  * Builds a complete, deterministic, React-free `MobileAppStores` test double
  * with safe no-op/empty defaults for `search`, `calendar`, `tasks`, `contacts`,
- * `reconcileSyncChanges`, and `markSyncTombstones`.
+ * `drive`, `reconcileSyncChanges`, and `markSyncTombstones`.
  *
  * Returned store objects are frozen (`Object.freeze`); pass `jest.fn()` via
  * `overrides` instead of calling `jest.spyOn(...)` on them.
@@ -557,6 +558,164 @@ export function createTestMobileAppStores(
     ...overrides.contacts,
   });
 
+  const emptyDriveCacheWrite = {
+    status: 'committed' as const,
+    committed: true,
+    writtenCount: 0,
+    fencedDroppedCount: 0,
+    staleDroppedCount: 0,
+    droppedByFence: false,
+  };
+  const defaultDrive: DriveReadThroughStore = {
+    captureFenceToken: () => {
+      const token = nextFenceToken;
+      nextFenceToken += 1;
+      return token;
+    },
+    captureGeneration: () => 0,
+    readListing: async () => ({
+      listing: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
+      hasCachedData: false,
+    }),
+    readFolderChildren: async () => ({
+      items: [],
+      hasCachedData: false,
+    }),
+    readTags: async () => null,
+    readTagged: async () => ({
+      items: [],
+      next_cursor: null,
+      has_more: false,
+      hasCachedData: false,
+    }),
+    readItem: async () => null,
+    readItemsByIds: async () => [],
+    readTreeMeta: async () => null,
+    readFolderLayout: async () => undefined,
+    isFolderListed: async () => false,
+    isFoldersOnlyListed: async () => false,
+    readParentMap: async () => new Map<string, string | null>(),
+    readParentId: async () => undefined,
+    lookupKnownNonNoteDriveIds: async () => new Set<string>(),
+    fetchListing: async () => ({
+      data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
+      latestSeq: null,
+      cacheWrite: emptyDriveCacheWrite,
+    }),
+    fetchFolderChildren: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheWrite: emptyDriveCacheWrite,
+    }),
+    fetchRecursivePage: async () => {
+      const listing = { items: [], breadcrumbs: [], has_more: false, next_cursor: null };
+      return {
+        listing,
+        data: listing,
+        latestSeq: null,
+        cacheWrite: emptyDriveCacheWrite,
+      };
+    },
+    fetchTags: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheWrite: emptyDriveCacheWrite,
+    }),
+    fetchTagged: async () => ({
+      data: { items: [], next_cursor: null, has_more: false },
+      latestSeq: null,
+      cacheWrite: emptyDriveCacheWrite,
+    }),
+    fetchItem: async ({ id }) => {
+      throw new Error(
+        `Unexpected drive.fetchItem(${id}) call on createTestMobileAppStores (provide drive.fetchItem override)`,
+      );
+    },
+    upsertCachedItems: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      writtenCount: 0,
+      fencedDroppedCount: 0,
+      staleDroppedCount: 0,
+      droppedByFence: false,
+    }),
+    projectReplayedItem: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      writtenCount: 0,
+      fencedDroppedCount: 0,
+      staleDroppedCount: 0,
+      droppedByFence: false,
+      pathPrefixRewritten: false,
+      rewrittenBulkCount: 0,
+      rewrittenSearchCount: 0,
+      rewrittenNotesCount: 0,
+      fallbackApplied: false,
+    }),
+    evictSubtree: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      bulkDeleted: 0,
+      searchDeleted: 0,
+      notesDeleted: 0,
+      recentItemsRemoved: 0,
+      snapshotsUpdated: 0,
+      affectedDriveIds: [],
+      affectedNoteIds: [],
+      deletedFolderPaths: [],
+    }),
+    markTreeIncomplete: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      written: true,
+      droppedByFence: false,
+      droppedByStale: false,
+    }),
+    markFolderListed: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      written: true,
+      droppedByFence: false,
+      droppedByStale: false,
+    }),
+    writeFolderLayout: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      written: true,
+      droppedByFence: false,
+      droppedByStale: false,
+    }),
+    reconcileSyncChanges: async () => undefined,
+    notifyDriveTombstones: () => undefined,
+    notifyDriveLiveUpserts: () => undefined,
+    prefetchBackground: async () => ({
+      strategy: 'recursive',
+      treeComplete: false,
+      itemsCached: 0,
+      foldersVisited: 0,
+      recursivePagesFetched: 0,
+      deltaChangesReplayed: 0,
+      recentCount: 0,
+      starredCount: 0,
+      tagsCount: 0,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      staleGeneration: false,
+      skippedSweepDueToFenceDrop: false,
+      failedSteps: [],
+    }),
+  };
+  const drive: DriveReadThroughStore = Object.freeze({
+    ...defaultDrive,
+    ...overrides.drive,
+  });
+
   const reconcileSyncChanges: MobileAppStores['reconcileSyncChanges'] =
     overrides.reconcileSyncChanges ??
     (async () => ({
@@ -593,10 +752,10 @@ export function createTestMobileAppStores(
     calendar,
     tasks,
     contacts,
+    drive,
     reconcileSyncChanges,
     markSyncTombstones,
     ...(overrides.mail !== undefined ? { mail: overrides.mail } : {}),
-    ...(overrides.drive !== undefined ? { drive: overrides.drive } : {}),
     ...(overrides.notes !== undefined ? { notes: overrides.notes } : {}),
   });
 }

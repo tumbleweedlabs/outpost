@@ -7,6 +7,7 @@ import { createOutpostClient } from '@outpost/api-client';
 
 import type { SessionTeardownCallback } from '../../core/runtime/app-stores';
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
+import { createDiskFullGuard } from '../../storage/disk-full';
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
 import {
   listRecentOpenedItems,
@@ -16,14 +17,14 @@ import {
 } from '../../storage/recent-activity';
 import {
   upsertCalendarSearchItems,
-  upsertDriveSearchItems,
   upsertMailSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
 } from '../../storage/search-index';
 import { createCalendarReadThroughStore } from '../calendar';
 import { createContactsReadThroughStore, type ContactsReadThroughStore } from '../contacts';
-import { createDiskFullGuard, createStoreCoreBundle } from '../core';
+import { createStoreCoreBundle } from '../core';
+import { createDriveReadThroughStore, type DriveReadThroughStore } from '../drive';
 import { buildFts5MatchQuery, createOfflineSearchStore, type OfflineSearchStore } from './index';
 
 describe('OfflineSearchStore (stores.search)', () => {
@@ -41,6 +42,7 @@ describe('OfflineSearchStore (stores.search)', () => {
     readonly cache: CacheStore;
     readonly searchStore: OfflineSearchStore;
     readonly contactsStore: ContactsReadThroughStore;
+    readonly driveStore: DriveReadThroughStore;
     readonly dispose: () => Promise<void>;
   }> {
     const driver = createNodeSqliteDriver();
@@ -69,10 +71,16 @@ describe('OfflineSearchStore (stores.search)', () => {
       apiClient,
       backgroundApiClient: apiClient,
     });
+    const driveStore = createDriveReadThroughStore({
+      core,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
     return {
       cache,
       searchStore,
       contactsStore,
+      driveStore,
       dispose: async () => {
         for (const fn of teardowns) {
           await Promise.resolve(fn()).catch(() => undefined);
@@ -115,7 +123,7 @@ describe('OfflineSearchStore (stores.search)', () => {
     });
 
     it('performs zero SQLite mutations across all six FTS tables and recents when invoking every store method', async () => {
-      const { cache, searchStore, contactsStore, dispose } = await openTestCache();
+      const { cache, searchStore, contactsStore, driveStore, dispose } = await openTestCache();
 
       try {
         await upsertMailSearchItems(cache, [
@@ -176,13 +184,16 @@ describe('OfflineSearchStore (stores.search)', () => {
             modifiedAt: '2026-12-19T10:00:00.000Z',
           },
         ]);
-        await upsertDriveSearchItems(cache, [
+        await driveStore.upsertCachedItems([
           {
-            itemId: 'drv_1',
+            id: 'drv_1',
             kind: 'file',
             name: 'solstice-budget.pdf',
             path: '/Solstice/solstice-budget.pdf',
-            modifiedAt: '2026-12-19T10:00:00.000Z',
+            hidden: false,
+            starred: false,
+            size_bytes: 1024,
+            modified_at: '2026-12-19T10:00:00.000Z',
           },
         ]);
         await recordRecentSearch(cache, {
@@ -1236,44 +1247,44 @@ describe('OfflineSearchStore (stores.search)', () => {
     });
 
     it('supports diacritic-folded Drive queries, hidden-file exclusion/inclusion, kind, parent, starred, extension, and nested tags', async () => {
-      const { cache, searchStore } = await openTestCache();
+      const { cache, searchStore, driveStore } = await openTestCache();
 
       try {
-        await upsertDriveSearchItems(cache, [
+        await driveStore.upsertCachedItems([
           {
-            itemId: 'drv_manual',
-            parentId: 'drv_folder',
+            id: 'drv_manual',
+            parent_id: 'drv_folder',
             kind: 'file',
             name: 'Résumé-Outboard-Manual.pdf',
             path: '/Boats/Résumé-Outboard-Manual.pdf',
-            sizeBytes: 4096,
+            size_bytes: 4096,
             starred: true,
             hidden: false,
             tags: ['marine/engine'],
-            modifiedAt: '2026-12-19T09:00:00.000Z',
+            modified_at: '2026-12-19T09:00:00.000Z',
           },
           {
-            itemId: 'drv_hidden',
-            parentId: 'drv_folder',
+            id: 'drv_hidden',
+            parent_id: 'drv_folder',
             kind: 'file',
             name: '.outboard-secret.txt',
             path: '/Boats/.outboard-secret.txt',
-            sizeBytes: 128,
+            size_bytes: 128,
             starred: false,
             hidden: true,
             tags: ['marine'],
-            modifiedAt: '2026-12-18T09:00:00.000Z',
+            modified_at: '2026-12-18T09:00:00.000Z',
           },
           {
-            itemId: 'drv_folder',
-            parentId: null,
+            id: 'drv_folder',
             kind: 'folder',
             name: 'Boats',
             path: '/Boats',
+            size_bytes: 0,
             starred: false,
             hidden: false,
             tags: ['marine'],
-            modifiedAt: '2026-12-17T09:00:00.000Z',
+            modified_at: '2026-12-17T09:00:00.000Z',
           },
         ]);
 
@@ -1313,7 +1324,7 @@ describe('OfflineSearchStore (stores.search)', () => {
 
   describe('searchUnified', () => {
     it('queries all six FTS5 tables in scope=all, honors single-App scopes, limits, and filter-only queries', async () => {
-      const { cache, searchStore, contactsStore, dispose } = await openTestCache();
+      const { cache, searchStore, contactsStore, driveStore, dispose } = await openTestCache();
 
       try {
         await Promise.all([
@@ -1389,14 +1400,16 @@ describe('OfflineSearchStore (stores.search)', () => {
               modifiedAt: '2026-12-19T08:00:00.000Z',
             },
           ]),
-          upsertDriveSearchItems(cache, [
+          driveStore.upsertCachedItems([
             {
-              itemId: 'd_1',
+              id: 'd_1',
               kind: 'file',
               name: 'solstice-tickets.pdf',
               path: '/Trips/solstice-tickets.pdf',
+              size_bytes: 512,
               starred: true,
-              modifiedAt: '2026-12-19T07:00:00.000Z',
+              hidden: false,
+              modified_at: '2026-12-19T07:00:00.000Z',
             },
           ]),
         ]);

@@ -167,6 +167,7 @@ export {
   type DriveItemRenamePayload,
   type DriveItemTrashPayload,
   type DrivePendingAction,
+  type DriveReplayCacheProjectionDirective,
   type DriveReplayRulesDeps,
   type DriveReplayUploadLimits,
   type EnqueueDriveFileCreateInput,

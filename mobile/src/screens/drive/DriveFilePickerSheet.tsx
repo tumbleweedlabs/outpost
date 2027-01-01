@@ -10,7 +10,8 @@ import {
   useOptionalWorkspaceSelector,
   type WorkspaceRuntimeSnapshot,
 } from '@/core';
-import { searchDriveOffline, type CacheStore } from '@/storage';
+import type { CacheStore } from '@/storage';
+import type { DriveReadThroughStore, OfflineSearchStore } from '@/stores';
 import { SingleLineSearchInput, SwipeDismissSheet, SwipeDismissSheetFlatList } from '@/surfaces';
 import { chromeMetrics, useTheme } from '@/theme';
 
@@ -22,13 +23,34 @@ import {
   pluralize,
   type DriveItem,
 } from './drive-logic';
-import { flattenDrivePages, useDriveListingQuery } from './drive-queries';
+import { flattenDrivePages, getDriveStoreSeedVersion, useDriveListingQuery } from './drive-queries';
+
+const searchStoreVersions = new WeakMap<OfflineSearchStore, number>();
+let nextSearchStoreVersion = 1;
+
+function getSearchStoreVersion(searchStore: OfflineSearchStore | null): number {
+  if (!searchStore) {
+    return 0;
+  }
+  let version = searchStoreVersions.get(searchStore);
+  if (version === undefined) {
+    version = nextSearchStoreVersion;
+    nextSearchStoreVersion += 1;
+    searchStoreVersions.set(searchStore, version);
+  }
+  return version;
+}
 
 export interface DriveFilePickerSheetProps {
   readonly visible: boolean;
   readonly title?: string;
   readonly confirmLabel?: string;
   readonly apiClient?: OutpostApiClient | null;
+  /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
+  readonly driveStore?: DriveReadThroughStore | null;
+  /** Optional offline search store override (defaults to `useOptionalActiveWorkspace()?.stores?.search ?? null`). */
+  readonly searchStore?: OfflineSearchStore | null;
+  /** Kept optional for Mail and Markdown editor prop compatibility. */
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly showHidden?: boolean;
@@ -71,7 +93,8 @@ function DriveFilePickerBody({
   title = 'Attach from Drive',
   confirmLabel = 'Attach',
   apiClient: apiClientProp,
-  cacheStore: cacheStoreProp,
+  driveStore: driveStoreProp,
+  searchStore: searchStoreProp,
   isOffline: isOfflineProp,
   showHidden = false,
   initialFolderId = null,
@@ -91,9 +114,12 @@ function DriveFilePickerBody({
   const workspace = useOptionalActiveWorkspace();
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
-  const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
+  const driveStore =
+    driveStoreProp !== undefined ? driveStoreProp : (workspace?.stores?.drive ?? null);
+  const searchStore =
+    searchStoreProp !== undefined ? searchStoreProp : (workspace?.stores?.search ?? null);
   const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
+  const useOfflineMode = isOffline || apiClient === null;
 
   const [trail, setTrail] = useState<readonly { id: string; name: string }[]>(() =>
     initialFolderId ? [{ id: initialFolderId, name: 'Folder' }] : [],
@@ -109,23 +135,32 @@ function DriveFilePickerBody({
     sort: 'name',
     order: 'asc',
     showHidden,
-    cacheStore,
-    enabled: !isOffline && apiClient !== null,
+    driveStore,
+    isOffline,
+    enabled: !useOfflineMode,
   });
 
   // Local SQLite fallback when offline (always sets networkMode: 'always').
+  const trimmedSearch = searchText.trim();
   const offlineQuery = useQuery<DriveItem[]>({
-    queryKey: ['drive-file-picker-offline', current?.id ?? 'root', searchText.trim(), showHidden],
-    enabled: (isOffline || apiClient === null) && cacheStore !== null,
+    queryKey: [
+      'drive-file-picker-offline',
+      current?.id ?? 'root',
+      trimmedSearch,
+      showHidden,
+      getDriveStoreSeedVersion(driveStore),
+      getSearchStoreVersion(searchStore),
+    ],
+    enabled:
+      useOfflineMode && (trimmedSearch.length > 0 ? searchStore !== null : driveStore !== null),
     networkMode: 'always',
     staleTime: 5_000,
     queryFn: async () => {
-      if (!cacheStore) {
-        return [];
-      }
-      const trimmed = searchText.trim();
-      if (trimmed.length > 0) {
-        const hits = await searchDriveOffline(cacheStore, trimmed, {
+      if (trimmedSearch.length > 0) {
+        if (!searchStore) {
+          return [];
+        }
+        const hits = await searchStore.searchDrive(trimmedSearch, {
           limit: 100,
           includeHidden: showHidden,
         });
@@ -138,55 +173,24 @@ function DriveFilePickerBody({
           starred: hit.starred,
           size_bytes: hit.sizeBytes,
           tags: [...hit.tags],
+          ...(hit.mediaType ? { mime_type: hit.mediaType } : {}),
           ...(hit.parentId ? { parent_id: hit.parentId } : {}),
           ...(hit.modifiedAt ? { modified_at: hit.modifiedAt } : {}),
         }));
       }
-      const rows = await cacheStore.withDatabase((db) =>
-        db.getAll<{
-          item_id: string;
-          parent_id: string | null;
-          kind: 'file' | 'folder';
-          name: string;
-          path: string;
-          size_bytes: number;
-          starred: number;
-          hidden: number;
-          tags_json: string;
-          modified_at: string;
-        }>(
-          `SELECT item_id, parent_id, kind, name, path, size_bytes, starred, hidden, tags_json, modified_at
-           FROM drive_search_items
-           WHERE (${showHidden ? '1 = 1' : 'hidden = 0'})
-             AND (${current?.id ? 'parent_id = ?' : "(parent_id IS NULL OR parent_id = '')"})
-           ORDER BY CASE WHEN kind = 'folder' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC
-           LIMIT 200`,
-          current?.id ? [current.id] : [],
-        ),
-      );
-      return rows.map((row): DriveItem => {
-        let tags: string[] = [];
-        try {
-          const parsed: unknown = JSON.parse(row.tags_json);
-          if (Array.isArray(parsed)) {
-            tags = parsed.filter((t): t is string => typeof t === 'string');
-          }
-        } catch {
-          tags = [];
-        }
-        return {
-          id: row.item_id,
-          kind: row.kind,
-          name: row.name,
-          path: row.path,
-          hidden: Number(row.hidden) === 1,
-          starred: Number(row.starred) === 1,
-          size_bytes: Number(row.size_bytes),
-          tags,
-          ...(row.parent_id ? { parent_id: row.parent_id } : {}),
-          ...(row.modified_at ? { modified_at: row.modified_at } : {}),
-        };
+      if (!driveStore) {
+        return [];
+      }
+      const cached = await driveStore.readListing({
+        view: 'folder',
+        folderId: current?.id ?? null,
+        sort: 'name',
+        order: 'asc',
+        showHidden,
+        includeSearchFallback: true,
+        limit: 200,
       });
+      return [...(cached.listing.items ?? [])];
     },
   });
 
@@ -199,13 +203,16 @@ function DriveFilePickerBody({
   );
 
   const rawItems = useMemo<readonly DriveItem[]>(() => {
-    if (isOffline || apiClient === null) {
+    if (useOfflineMode) {
       return offlineQuery.data ?? [];
     }
     return flattenDrivePages(listingQuery.data) as readonly DriveItem[];
-  }, [apiClient, isOffline, listingQuery.data, offlineQuery.data]);
+  }, [listingQuery.data, offlineQuery.data, useOfflineMode]);
 
   const visibleItems = useMemo(() => {
+    if (useOfflineMode) {
+      return rawItems;
+    }
     const query = searchText.trim().toLowerCase();
     return rawItems.filter((item) => {
       if (
@@ -217,7 +224,7 @@ function DriveFilePickerBody({
       }
       return true;
     });
-  }, [rawItems, searchText]);
+  }, [rawItems, searchText, useOfflineMode]);
 
   const selectedFiles = useMemo(() => [...selectedById.values()], [selectedById]);
 
@@ -239,8 +246,7 @@ function DriveFilePickerBody({
     });
   };
 
-  const isLoading =
-    isOffline || apiClient === null ? offlineQuery.isLoading : listingQuery.isLoading;
+  const isLoading = useOfflineMode ? offlineQuery.isLoading : listingQuery.isLoading;
   const confirmText =
     selectedFiles.length > 0 ? `${confirmLabel} (${selectedFiles.length})` : confirmLabel;
 

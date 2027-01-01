@@ -4,30 +4,22 @@ import path from 'node:path';
 
 import {
   createDiskFullGuard,
-  deleteCachedDriveItems,
-  deleteCachedDriveSubtree,
   deleteCachedMailConversations,
   deleteCachedMailConversationsByFolder,
   deleteCachedMailMessages,
-  getCachedDriveBreadcrumbs,
-  getCachedDriveFolderStats,
-  getCachedDriveItem,
   getCachedMailConversation,
   getCachedMailMessage,
   getCachedMailSafeHtml,
   isSafeBlockedMailHtmlDocument,
-  listCachedDriveChildren,
-  listCachedDriveRecent,
-  listCachedDriveStarred,
+  listCachedCalendarOccurrences,
   listCachedMailConversations,
   listCachedMailMessages,
   pruneCachedMailBefore,
   reconcileCachedMailConversationViewLinks,
   reconcileCachedMailMessageViewLinks,
-  replaceCachedDriveTree,
+  replaceCachedCalendarOccurrencesInRange,
   saveCachedMailSafeHtml,
   upsertCachedContacts,
-  upsertCachedDriveItems,
   upsertCachedMailConversations,
   upsertCachedMailMessages,
 } from './bulk-cache';
@@ -222,177 +214,6 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
     }
   });
 
-  it('stores full Drive tree metadata, computes breadcrumbs & folder stats, sorts listings locally, and deletes subtrees', async () => {
-    const driver = createNodeSqliteDriver();
-    const { store } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'drive-bulk.db'),
-      driver,
-    });
-
-    try {
-      await replaceCachedDriveTree(store, [
-        {
-          itemId: 'fld_projects',
-          parentId: null,
-          kind: 'folder',
-          name: 'Projects',
-          path: 'Projects',
-          modifiedAt: '2026-12-10T00:00:00.000Z',
-          item: { id: 'fld_projects', kind: 'folder', name: 'Projects' },
-        },
-        {
-          itemId: 'fld_2026',
-          parentId: 'fld_projects',
-          kind: 'folder',
-          name: '2026',
-          path: 'Projects/2026',
-          modifiedAt: '2026-12-12T00:00:00.000Z',
-          item: { id: 'fld_2026', kind: 'folder', name: '2026' },
-        },
-        {
-          itemId: 'fil_spec',
-          parentId: 'fld_2026',
-          kind: 'file',
-          name: 'Spec.pdf',
-          path: 'Projects/2026/Spec.pdf',
-          mimeType: 'application/pdf',
-          sizeBytes: 2048,
-          starred: true,
-          modifiedAt: '2026-12-20T00:00:00.000Z',
-          etag: '"e-spec"',
-          writeEtag: '"w-spec"',
-          item: { id: 'fil_spec', kind: 'file', name: 'Spec.pdf' },
-        },
-        {
-          itemId: 'fil_hidden',
-          parentId: 'fld_projects',
-          kind: 'file',
-          name: '.DS_Store',
-          path: 'Projects/.DS_Store',
-          hidden: true,
-          sizeBytes: 64,
-          modifiedAt: '2026-12-21T00:00:00.000Z',
-          item: { id: 'fil_hidden', kind: 'file', name: '.DS_Store', hidden: true },
-        },
-        {
-          itemId: 'fil_root_note',
-          parentId: null,
-          kind: 'file',
-          name: 'README.md',
-          path: 'README.md',
-          mimeType: 'text/markdown',
-          sizeBytes: 512,
-          modifiedAt: '2026-12-19T00:00:00.000Z',
-          item: { id: 'fil_root_note', kind: 'file', name: 'README.md' },
-        },
-      ]);
-
-      // Root children: folders first, then files.
-      const rootChildren = await listCachedDriveChildren(store, { parentId: null });
-      expect(rootChildren.map((i) => i.itemId)).toEqual(['fld_projects', 'fil_root_note']);
-
-      // Hidden filtering respected.
-      const projectsDefault = await listCachedDriveChildren(store, { parentId: 'fld_projects' });
-      expect(projectsDefault.map((i) => i.itemId)).toEqual(['fld_2026']);
-      const projectsWithHidden = await listCachedDriveChildren(store, {
-        parentId: 'fld_projects',
-        showHidden: true,
-      });
-      expect(projectsWithHidden.map((i) => i.itemId)).toEqual(['fld_2026', 'fil_hidden']);
-
-      // Recent (files only, newest first) & Starred.
-      expect((await listCachedDriveRecent(store)).map((i) => i.itemId)).toEqual([
-        'fil_spec',
-        'fil_root_note',
-      ]);
-      expect((await listCachedDriveStarred(store)).map((i) => i.itemId)).toEqual(['fil_spec']);
-
-      // Breadcrumbs walk parent_id up to root, and return [] if an ancestor is missing (L9).
-      expect(await getCachedDriveBreadcrumbs(store, 'fld_2026')).toEqual([
-        { id: 'fld_projects', name: 'Projects', path: 'Projects' },
-        { id: 'fld_2026', name: '2026', path: 'Projects/2026' },
-      ]);
-      await upsertCachedDriveItems(store, [
-        {
-          itemId: 'fld_orphan',
-          parentId: 'fld_missing_ancestor',
-          kind: 'folder',
-          name: 'Orphan',
-          path: 'Missing/Orphan',
-          item: { id: 'fld_orphan', kind: 'folder', name: 'Orphan' },
-        },
-        // Sibling with same ASCII letters in lowercase to prove case-sensitive subtree delete (L1).
-        {
-          itemId: 'fld_projects_lower',
-          parentId: null,
-          kind: 'folder',
-          name: 'projects',
-          path: 'projects',
-          item: { id: 'fld_projects_lower', kind: 'folder', name: 'projects' },
-        },
-        {
-          itemId: 'fil_projects_lower',
-          parentId: 'fld_projects_lower',
-          kind: 'file',
-          name: 'keep.txt',
-          path: 'projects/keep.txt',
-          item: { id: 'fil_projects_lower', kind: 'file', name: 'keep.txt' },
-        },
-      ]);
-      expect(await getCachedDriveBreadcrumbs(store, 'fld_orphan')).toEqual([]);
-
-      // Derived folder stats match #1284 contract (with & without hidden items).
-      const statsDefault = await getCachedDriveFolderStats(store, ['fld_projects', 'fld_2026']);
-      expect(statsDefault.get('fld_projects')).toMatchObject({
-        itemCount: 1,
-        hasSubfolders: true,
-      });
-      expect(statsDefault.get('fld_2026')).toMatchObject({
-        itemCount: 1,
-        hasSubfolders: false,
-      });
-      const statsHidden = await getCachedDriveFolderStats(store, ['fld_projects'], {
-        showHidden: true,
-      });
-      expect(statsHidden.get('fld_projects')?.itemCount).toBe(2);
-
-      // Subtree delete removes `Projects/` + descendants without touching `projects/keep.txt` (L1) or root README.
-      expect(await deleteCachedDriveSubtree(store, 'fld_projects')).toBe(4);
-      expect(await getCachedDriveItem(store, 'fil_spec')).toBeNull();
-      expect(await getCachedDriveItem(store, 'fil_projects_lower')).not.toBeNull();
-      expect(await getCachedDriveItem(store, 'fil_root_note')).not.toBeNull();
-
-      // Missing parent row with no pathPrefix still walks nested descendants via parent_id BFS (L1).
-      await upsertCachedDriveItems(store, [
-        {
-          itemId: 'fld_grandchild',
-          parentId: 'fld_orphan',
-          kind: 'file',
-          name: 'nested.txt',
-          path: 'Missing/Orphan/nested.txt',
-          item: { id: 'fld_grandchild' },
-        },
-      ]);
-      expect(await deleteCachedDriveSubtree(store, 'fld_missing_ancestor')).toBe(2);
-      expect(await getCachedDriveItem(store, 'fld_orphan')).toBeNull();
-      expect(await getCachedDriveItem(store, 'fld_grandchild')).toBeNull();
-
-      await upsertCachedDriveItems(store, [
-        {
-          itemId: 'fil_extra',
-          parentId: null,
-          kind: 'file',
-          name: 'Extra.txt',
-          path: 'Extra.txt',
-          item: { id: 'fil_extra' },
-        },
-      ]);
-      expect(await deleteCachedDriveItems(store, ['fil_extra'])).toBe(1);
-    } finally {
-      await store.close();
-    }
-  });
-
   it('halts subsequent chunked bulk writes cleanly when DiskFullGuard trips on SQLITE_FULL', async () => {
     const onDiskFull = jest.fn();
     const guard = createDiskFullGuard({ onDiskFull });
@@ -432,16 +253,14 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
     });
 
     try {
-      const items = Array.from({ length: 6 }, (_, i) => ({
-        itemId: `fil_${i}`,
-        parentId: null,
-        kind: 'file' as const,
-        name: `File-${i}.txt`,
-        path: `File-${i}.txt`,
-        item: { id: `fil_${i}` },
+      const contacts = Array.from({ length: 6 }, (_, i) => ({
+        contactId: `cnt_${i}`,
+        addressBookId: 'ab_1',
+        displayName: `Contact ${i}`,
+        summary: { id: `cnt_${i}` },
       }));
 
-      const writeRes = await upsertCachedDriveItems(store, items, {
+      const writeRes = await upsertCachedContacts(store, contacts, {
         chunkSize: 2,
         diskFullGuard: guard,
       });
@@ -472,7 +291,7 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
     }
   });
 
-  it('uses chunked generation-marker replaces that preserve prior Drive tree rows if disk fills mid-refresh (M5)', async () => {
+  it('uses chunked generation-marker replaces that preserve prior Calendar rows if disk fills mid-refresh (M5)', async () => {
     const baseDriver = createNodeSqliteDriver();
     let failNextTx = false;
     let txCount = 0;
@@ -507,83 +326,93 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
       driver: flakyDriver,
     });
 
+    const rangeStartMs = Date.parse('2026-12-01T00:00:00.000Z');
+    const rangeEndMs = Date.parse('2027-01-01T00:00:00.000Z');
+
     try {
-      // Seed initial Drive tree.
-      await replaceCachedDriveTree(
+      // Seed initial Calendar occurrence in December 2026.
+      await replaceCachedCalendarOccurrencesInRange(
         store,
         [
           {
-            itemId: 'fil_old_keep',
-            parentId: null,
-            kind: 'file',
-            name: 'Keep.txt',
-            path: 'Keep.txt',
-            item: { id: 'fil_old_keep' },
+            eventId: 'evt_old_keep',
+            calendarId: 'cal_work',
+            startIso: '2026-12-10T09:00:00.000Z',
+            endIso: '2026-12-10T10:00:00.000Z',
+            payload: { id: 'evt_old_keep', summary: 'Keep' },
           },
         ],
-        { chunkSize: 1 },
+        { rangeStartMs, rangeEndMs, chunkSize: 1 },
       );
 
-      // Simulate disk-full on the sweep/second chunk -> prior item is NOT wiped!
+      // Simulate disk-full on the sweep/first chunk -> prior Calendar row is NOT wiped!
       const guard = createDiskFullGuard();
       const txBefore = txCount;
       failNextTx = true;
-      const aborted = await replaceCachedDriveTree(
+      const aborted = await replaceCachedCalendarOccurrencesInRange(
         store,
         [
           {
-            itemId: 'fil_new_1',
-            parentId: null,
-            kind: 'file',
-            name: 'New1.txt',
-            path: 'New1.txt',
-            item: { id: 'fil_new_1' },
+            eventId: 'evt_new_1',
+            calendarId: 'cal_work',
+            startIso: '2026-12-15T09:00:00.000Z',
+            endIso: '2026-12-15T10:00:00.000Z',
+            payload: { id: 'evt_new_1', summary: 'New 1' },
           },
           {
-            itemId: 'fil_new_2',
-            parentId: null,
-            kind: 'file',
-            name: 'New2.txt',
-            path: 'New2.txt',
-            item: { id: 'fil_new_2' },
+            eventId: 'evt_new_2',
+            calendarId: 'cal_work',
+            startIso: '2026-12-16T09:00:00.000Z',
+            endIso: '2026-12-16T10:00:00.000Z',
+            payload: { id: 'evt_new_2', summary: 'New 2' },
           },
         ],
-        { chunkSize: 1, diskFullGuard: guard },
+        { rangeStartMs, rangeEndMs, chunkSize: 1, diskFullGuard: guard },
       );
       expect(aborted.stoppedOnDiskFull).toBe(true);
-      expect(await getCachedDriveItem(store, 'fil_old_keep')).not.toBeNull();
+      expect(
+        (
+          await listCachedCalendarOccurrences(store, {
+            startMs: rangeStartMs,
+            endMs: rangeEndMs,
+          })
+        ).map((o) => o.eventId),
+      ).toEqual(['evt_old_keep']);
 
       // Successful chunked replace uses multiple transactions (chunk1 + chunk2 + sweep) and removes old generation.
       guard.reset();
       const txBeforeOk = txCount;
-      const ok = await replaceCachedDriveTree(
+      const ok = await replaceCachedCalendarOccurrencesInRange(
         store,
         [
           {
-            itemId: 'fil_new_1',
-            parentId: null,
-            kind: 'file',
-            name: 'New1.txt',
-            path: 'New1.txt',
-            item: { id: 'fil_new_1' },
+            eventId: 'evt_new_1',
+            calendarId: 'cal_work',
+            startIso: '2026-12-15T09:00:00.000Z',
+            endIso: '2026-12-15T10:00:00.000Z',
+            payload: { id: 'evt_new_1', summary: 'New 1' },
           },
           {
-            itemId: 'fil_new_2',
-            parentId: null,
-            kind: 'file',
-            name: 'New2.txt',
-            path: 'New2.txt',
-            item: { id: 'fil_new_2' },
+            eventId: 'evt_new_2',
+            calendarId: 'cal_work',
+            startIso: '2026-12-16T09:00:00.000Z',
+            endIso: '2026-12-16T10:00:00.000Z',
+            payload: { id: 'evt_new_2', summary: 'New 2' },
           },
         ],
-        { chunkSize: 1, diskFullGuard: guard },
+        { rangeStartMs, rangeEndMs, chunkSize: 1, diskFullGuard: guard },
       );
       expect(ok).toEqual({ writtenCount: 2, stoppedOnDiskFull: false });
       expect(txCount - txBeforeOk).toBe(3); // 2 chunk upserts + 1 old-generation sweep
       expect(txBefore).toBeGreaterThan(0);
-      expect(await getCachedDriveItem(store, 'fil_old_keep')).toBeNull();
-      expect(await getCachedDriveItem(store, 'fil_new_1')).not.toBeNull();
-      expect(await getCachedDriveItem(store, 'fil_new_2')).not.toBeNull();
+      expect(
+        (
+          await listCachedCalendarOccurrences(store, {
+            startMs: rangeStartMs,
+            endMs: rangeEndMs,
+          })
+        ).map((o) => o.eventId),
+      ).toEqual(['evt_new_1', 'evt_new_2']);
     } finally {
       await store.close();
     }

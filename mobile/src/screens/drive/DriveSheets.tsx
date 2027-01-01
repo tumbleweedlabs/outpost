@@ -36,6 +36,7 @@ import {
   type PendingChangesSnapshot,
 } from '@/queue';
 import type { CacheStore, DurableStore } from '@/storage';
+import type { DriveReadThroughStore } from '@/stores';
 import {
   ActionSheet,
   SwipeDismissSheet,
@@ -60,11 +61,7 @@ import {
   loadRememberedDriveFolder,
   setRememberedDriveFolder,
 } from './drive-picker-memory';
-import {
-  getPendingOfflineFolderChildren,
-  listCachedDriveFolders,
-  projectPendingDriveChanges,
-} from './drive-offline';
+import { getPendingOfflineFolderChildren, projectPendingDriveChanges } from './drive-offline';
 import {
   createDriveFolder,
   driveErrorMessage,
@@ -467,6 +464,8 @@ export interface DriveFolderPickerSheetProps {
   readonly rememberLastDestination?: boolean;
   /** Optional scope key for remembered destinations (e.g. `'mail-save-to-drive'`). Implies `rememberLastDestination`. */
   readonly memoryKey?: string;
+  /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
+  readonly driveStore?: DriveReadThroughStore | null;
   /** Optional `cache.db` override for persisted last-folder memory (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Optional `PendingChangesEngine` for offline folder creation & pending folder browsing. */
@@ -514,6 +513,7 @@ function DriveFolderPickerBody({
   initialFolderId,
   rememberLastDestination = false,
   memoryKey,
+  driveStore: driveStoreProp,
   cacheStore: cacheStoreProp,
   queueEngine: queueEngineProp,
   durableStore: durableStoreProp,
@@ -531,6 +531,8 @@ function DriveFolderPickerBody({
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
+  const driveStore =
+    driveStoreProp !== undefined ? driveStoreProp : (workspace?.stores?.drive ?? null);
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const queueEngine =
@@ -592,33 +594,49 @@ function DriveFolderPickerBody({
   }, [cacheStore, initialFolderId, resolvedMemoryKey, shouldRemember]);
 
   const current = trail.at(-1) ?? null;
+  const useOfflineFolders = isOffline || apiClient === null;
   const children = useDriveFolderChildrenQuery({
     apiClient,
     parentId: current?.id ?? null,
     showHidden,
-    cacheStore,
+    driveStore,
     isOffline,
-    enabled: !isOffline,
+    enabled: !useOfflineFolders,
   });
   const [cachedOfflineFolders, setCachedOfflineFolders] = useState<readonly DriveItem[]>([]);
   useEffect(() => {
-    if (!isOffline) {
+    if (!useOfflineFolders || !driveStore) {
       return;
     }
     let cancelled = false;
-    void listCachedDriveFolders(cacheStore, current?.id ?? null, showHidden).then((loaded) => {
-      if (!cancelled) {
-        setCachedOfflineFolders(loaded);
-      }
-    });
+    void driveStore
+      .readFolderChildren({
+        parentId: current?.id ?? null,
+        showHidden,
+        includeSearchFallback: true,
+      })
+      .then((loaded) => {
+        if (!cancelled) {
+          setCachedOfflineFolders(loaded.items);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCachedOfflineFolders([]);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [cacheStore, current?.id, isOffline, showHidden]);
+  }, [current?.id, driveStore, showHidden, useOfflineFolders]);
 
   const folders = useMemo(() => {
     const excluded = new Set(excludeIds);
-    const base = isOffline ? cachedOfflineFolders : (children.data ?? []);
+    const base = useOfflineFolders
+      ? driveStore
+        ? cachedOfflineFolders
+        : []
+      : (children.data ?? []);
     const projected = queueSnapshot
       ? projectPendingDriveChanges(
           base,
@@ -639,7 +657,15 @@ function DriveFolderPickerBody({
       merged.push(folder);
     }
     return merged;
-  }, [cachedOfflineFolders, children.data, current?.id, excludeIds, isOffline, queueSnapshot]);
+  }, [
+    cachedOfflineFolders,
+    children.data,
+    current?.id,
+    driveStore,
+    excludeIds,
+    queueSnapshot,
+    useOfflineFolders,
+  ]);
 
   const closeNewFolderForm = () => {
     setNewFolderOpen(false);
@@ -672,6 +698,7 @@ function DriveFolderPickerBody({
             parentId: current?.id ?? null,
           },
           workspace?.driveStagingStore ?? undefined,
+          driveStore ?? undefined,
         );
         if (!mountedRef.current) {
           return;

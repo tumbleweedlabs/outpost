@@ -22,31 +22,24 @@ function loadMailInvalidation() {
   return require('../../sync/invalidation') as typeof import('../../sync/invalidation');
 }
 
-function loadDriveBackgroundPrefetch() {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../sync/drive-background-prefetch') as typeof import('../../sync/drive-background-prefetch');
-}
-
 /**
- * Builds the two remaining legacy bulk-cache reconciler delegates (Mail,
- * Drive) outside `mobile/src/stores/**` so `stores/**` stays strictly
- * free of `sync/` imports while foreground and headless sync reconciliation
- * evict legacy offline tables cleanly and propagate disk-full errors & aborts.
- * Calendar, Tasks, and Contacts reconcile atomically via their read-through
- * store delegates.
+ * Builds the remaining legacy bulk-cache reconciler delegate (Mail) outside
+ * `mobile/src/stores/**` so `stores/**` stays strictly free of `sync/` imports
+ * while foreground and headless sync reconciliation evict legacy offline tables
+ * cleanly and propagate disk-full errors & aborts.
+ * Calendar, Tasks, Contacts, and Drive reconcile atomically via their
+ * read-through store delegates.
  */
 export function createLiveLegacyBulkReconcilers(): LegacyBulkReconcilerDelegates {
   return {
     mail: (cache, changes, options) =>
       loadMailInvalidation().reconcileMailBulkCacheForSyncChanges(cache, changes, options),
-    drive: (cache, changes, options) =>
-      loadDriveBackgroundPrefetch().reconcileDriveBulkCacheForSyncChanges(cache, changes, options),
   };
 }
 
 /**
  * Production `createAppStores` factory composing `createMobileAppStores` with
- * the two remaining injected legacy bulk reconcilers (Mail, Drive)
+ * the remaining injected legacy bulk reconciler (Mail)
  * identically for foreground sessions and cold headless background wakes.
  */
 export function createLiveMobileAppStores(
