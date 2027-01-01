@@ -2956,7 +2956,7 @@ describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via sto
       expect(within(elodieRow).getByText('Élodie Gómez')).toBeTruthy();
       expect(searchContactsSpy).toHaveBeenCalledWith('elodie gom', { limit: 8 });
 
-      // 4) Punctuation / FTS5-operator-only input returns empty cleanly without throwing.
+      // 4) Punctuation / FTS5-operator-only input resolves cleanly to [] without throwing.
       const punctuationQuery = 'NOT (OR) : ^ * ---';
       await fireEvent.changeText(
         screen.getByTestId('calendar-editor-attendee-input'),
@@ -2964,6 +2964,15 @@ describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via sto
       );
       await waitFor(() => {
         expect(searchContactsSpy).toHaveBeenCalledWith(punctuationQuery, { limit: 8 });
+      });
+      const punctuationCallIndex = searchContactsSpy.mock.calls.findLastIndex(
+        ([queryArg]) => queryArg === punctuationQuery,
+      );
+      const punctuationResult = searchContactsSpy.mock.results[punctuationCallIndex]?.value;
+      await act(async () => {
+        await expect(punctuationResult).resolves.toEqual([]);
+      });
+      await waitFor(() => {
         expect(screen.queryByTestId('calendar-editor-attendee-suggestions')).toBeNull();
       });
     } finally {
