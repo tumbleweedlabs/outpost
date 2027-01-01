@@ -1504,7 +1504,12 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
     });
 
     try {
-      // 1. Warm-up runner uses ctx.stores.calendar.prefetchBackground with full budget & preference timezone.
+      // 1. Warm-up runner delegates to ctx.stores.calendar.prefetchBackground with full budget,
+      //    omitting timezone so stores.calendar resolves calendar_timezone directly via its own getPreferences().
+      const warmupGetPreferences = jest.fn(async () => ({
+        ...DEFAULT_APP_PREFERENCES,
+        calendar_timezone: 'America/Chicago',
+      }));
       const warmupRunners = transport.createWarmupRunners!({
         scope: { instanceUrl: 'https://outpost.example', familyId: 'fam_1', userId: 'usr_1' },
         apiClient,
@@ -1519,10 +1524,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
         protocolRevision: transport.protocolPolicy!.protocolRevision,
-        getPreferences: async () => ({
-          ...DEFAULT_APP_PREFERENCES,
-          calendar_timezone: 'America/Chicago',
-        }),
+        getPreferences: warmupGetPreferences,
       });
       const warmupOutcome = await warmupRunners.calendar!({
         signal: new AbortController().signal,
@@ -1531,9 +1533,10 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         powerState: UNKNOWN_DEVICE_POWER_STATE,
       });
       expect(warmupOutcome).toEqual({ ok: true, stoppedOnDiskFull: false });
+      expect(warmupGetPreferences).not.toHaveBeenCalled();
       expect(prefetchBackground).toHaveBeenCalledWith(
         expect.objectContaining({
-          timezone: 'America/Chicago',
+          timezone: undefined,
           budget: 'full',
           capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
         }),

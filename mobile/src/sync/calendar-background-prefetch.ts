@@ -125,11 +125,11 @@ function createCalendarPrefetchStepBridge(
           if (!fullyCovered && existing === undefined) {
             continue;
           }
-          if (fullyCovered) {
+          if (fullyCovered && !step.incomplete) {
             const filtered = filterOccurrencesForRange(step.items, qStart, qEnd, qTz);
             queryClient.setQueryData<CalendarOccurrencesRangeResult>(key, {
               items: filtered,
-              incomplete: step.incomplete,
+              incomplete: false,
             });
           } else {
             const retained = step.incomplete

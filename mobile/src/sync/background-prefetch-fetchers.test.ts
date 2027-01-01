@@ -2119,6 +2119,179 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
     }
   });
 
+  it('Calendar snapshot bridge preserves cached occurrences, deduplicates by (id, recurrence_id), and preserves dataUpdatedAt & isInvalidated when a fully covered window receives an incomplete step (#1708 review)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
+      const coveredKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-10', '2026-12-20', 'UTC');
+      const emptyCoveredKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-12', '2026-12-18', 'UTC');
+      const priorUpdatedAt = 1_700_000_002_000;
+
+      queryClient.setQueryData(
+        coveredKey,
+        {
+          items: [
+            {
+              id: 'evt_omitted_truncated',
+              calendar_id: 'cal_work',
+              summary: 'Omitted By Truncation',
+              start: '2026-12-11T10:00:00Z',
+              end: '2026-12-11T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"omit-1"',
+            },
+            {
+              id: 'evt_series',
+              recurrence_id: '2026-12-14T09:00:00Z',
+              calendar_id: 'cal_work',
+              summary: 'Weekly Sync (old time)',
+              start: '2026-12-14T09:00:00Z',
+              end: '2026-12-14T10:00:00Z',
+              editable_start: true,
+              recurring: true,
+              etag: '"rec-v1"',
+            },
+            {
+              id: 'evt_series',
+              recurrence_id: '2026-12-17T09:00:00Z',
+              calendar_id: 'cal_work',
+              summary: 'Weekly Sync (second instance)',
+              start: '2026-12-17T09:00:00Z',
+              end: '2026-12-17T10:00:00Z',
+              editable_start: true,
+              recurring: true,
+              etag: '"rec-2"',
+            },
+          ],
+          incomplete: false,
+        },
+        { updatedAt: priorUpdatedAt },
+      );
+      await queryClient.invalidateQueries({
+        queryKey: coveredKey,
+        exact: true,
+        refetchType: 'none',
+      });
+      // Seed an existing cache entry with undefined data (e.g. pending query) that is also fully covered.
+      queryClient.getQueryCache().build(queryClient, { queryKey: emptyCoveredKey });
+
+      const persistObserved: {
+        readonly key: unknown;
+        readonly isInvalidated: boolean | undefined;
+        readonly dataUpdatedAt: number | undefined;
+      }[] = [];
+
+      const stores = createTestMobileAppStores({
+        calendar: {
+          prefetchBackground: async (opts) => {
+            await opts?.onStep?.({
+              kind: 'occurrences',
+              items: [
+                {
+                  id: 'evt_series',
+                  recurrence_id: '2026-12-14T09:00:00Z',
+                  calendar_id: 'cal_work',
+                  summary: 'Weekly Sync (rescheduled)',
+                  start: '2026-12-15T11:00:00Z',
+                  end: '2026-12-15T12:00:00Z',
+                  editable_start: true,
+                  recurring: true,
+                  etag: '"rec-v2"',
+                },
+                {
+                  id: 'evt_new_in_step',
+                  calendar_id: 'cal_work',
+                  summary: 'Fresh Event',
+                  start: '2026-12-16T14:00:00Z',
+                  end: '2026-12-16T15:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"new-1"',
+                },
+              ],
+              rangeStart: '2026-12-01',
+              rangeEnd: '2026-12-31',
+              timezone: 'UTC',
+              incomplete: true,
+              latestSeq: '70',
+            });
+            return {
+              status: 'completed',
+              timezone: 'UTC',
+              calendarsCount: 0,
+              occurrencesCached: 2,
+              eventsHydrated: 0,
+              birthdaysCount: 0,
+              rangeStart: '2026-12-01',
+              rangeEnd: '2026-12-31',
+              stoppedOnDiskFull: false,
+              aborted: false,
+              failedSteps: [],
+            };
+          },
+        },
+      });
+
+      await runCalendarBackgroundPrefetch({
+        stores,
+        queryClient,
+        budget: 'short',
+        onPersistQueryKey: async (key) => {
+          const state = queryClient.getQueryState(key);
+          persistObserved.push({
+            key,
+            isInvalidated: state?.isInvalidated,
+            dataUpdatedAt: state?.dataUpdatedAt,
+          });
+        },
+      });
+
+      // Invalidated state and dataUpdatedAt were preserved BEFORE onPersistQueryKey ran.
+      expect(persistObserved[0]).toEqual({
+        key: coveredKey,
+        isInvalidated: true,
+        dataUpdatedAt: priorUpdatedAt,
+      });
+      expect(queryClient.getQueryState(coveredKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(coveredKey)?.dataUpdatedAt).toBe(priorUpdatedAt);
+
+      // Previously cached omitted occurrences & other recurrence instances stay;
+      // rescheduled occurrence is deduplicated by (id, recurrence_id) and updated; incomplete is true.
+      const patched = queryClient.getQueryData<{
+        readonly items: readonly {
+          readonly id: string;
+          readonly recurrence_id?: string;
+          readonly start: string;
+          readonly summary: string;
+        }[];
+        readonly incomplete: boolean;
+      }>(coveredKey);
+      expect(patched?.incomplete).toBe(true);
+      expect(
+        patched?.items.map((item) => `${item.id}#${item.recurrence_id ?? ''}@${item.start}`),
+      ).toEqual([
+        'evt_series#2026-12-14T09:00:00Z@2026-12-15T11:00:00Z',
+        'evt_new_in_step#@2026-12-16T14:00:00Z',
+        'evt_omitted_truncated#@2026-12-11T10:00:00Z',
+        'evt_series#2026-12-17T09:00:00Z@2026-12-17T09:00:00Z',
+      ]);
+
+      // Fully covered query with undefined prior data receives the filtered incomplete payload cleanly.
+      const seededEmpty = queryClient.getQueryData<{
+        readonly items: readonly { readonly id: string }[];
+        readonly incomplete: boolean;
+      }>(emptyCoveredKey);
+      expect(seededEmpty?.incomplete).toBe(true);
+      expect(seededEmpty?.items.map((item) => item.id)).toEqual(['evt_series', 'evt_new_in_step']);
+      expect(persistObserved.map((entry) => entry.key)).toEqual([coveredKey, emptyCoveredKey]);
+    } finally {
+      queryClient.clear();
+    }
+  });
+
   it('Contacts: prefetches Address Books, Contact Groups, A-Z index, list metadata, and group memberships; stops cleanly on disk-full', async () => {
     const { store } = await openCacheDatabase({
       dbPath: path.join(tempDir, 'contacts.db'),

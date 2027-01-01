@@ -849,13 +849,11 @@ function createLiveWarmupRunners(
       };
     },
     calendar: async ({ signal }) => {
-      const prefs = await ctx.getPreferences().catch(() => null);
       const { runCalendarBackgroundPrefetch } = loadCalendarBackgroundPrefetch();
       const res = await runCalendarBackgroundPrefetch({
         stores: ctx.stores,
         queryClient: ctx.queryClient,
         capabilities: ctx.getCapabilities(),
-        timezone: prefs?.calendar_timezone,
         budget: 'full',
         signal,
       });
