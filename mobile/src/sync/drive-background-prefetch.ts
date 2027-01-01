@@ -1,8 +1,7 @@
-import type { OutpostApiClient } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
 import type { CapabilitySource } from '../auth/capabilities';
-import { DEFAULT_APP_PREFERENCES, type MobileAppStores } from '../core/runtime/app-stores';
+import type { MobileAppStores } from '../core/runtime/app-stores';
 import {
   DRIVE_PREFERENCES_QUERY_KEY,
   driveQueryKeys,
@@ -10,16 +9,13 @@ import {
   type DriveListing,
   type DriveTag,
 } from '../drive';
-import type { CacheStore } from '../storage/cache-db';
-import { createDiskFullGuard, type DiskFullGuard } from '../storage/disk-full';
-import {
-  createMobileAppStores,
-  type DriveBackgroundPrefetchResult,
-  type DriveBackgroundPrefetchStepEvent,
-  type DrivePrefetchBudget,
-  type DrivePrefetchStrategy,
+import type { DiskFullGuard } from '../storage/disk-full';
+import type {
+  DriveBackgroundPrefetchResult,
+  DriveBackgroundPrefetchStepEvent,
+  DrivePrefetchBudget,
+  DrivePrefetchStrategy,
 } from '../stores';
-import type { SyncChangeItem } from './types';
 
 export type { DriveBackgroundPrefetchResult, DrivePrefetchBudget, DrivePrefetchStrategy };
 
@@ -167,84 +163,14 @@ export interface RunDriveBackgroundPrefetchOptions {
 }
 
 /**
- * Temporary compatibility options for pre-migration Drive prefetch test suites
- * (`drive-offline-prefetch.test.tsx`, `drive-tree-prefetch.test.ts`); deleted in #1747.
- */
-export interface LegacyRunDriveBackgroundPrefetchOptions
-  extends Omit<RunDriveBackgroundPrefetchOptions, 'stores'> {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
-}
-
-function createCompatMobileAppStores(
-  cacheStore: CacheStore,
-  apiClient: OutpostApiClient,
-): MobileAppStores {
-  return createMobileAppStores({
-    scope: { instanceUrl: 'https://outpost.local', familyId: 'compat', userId: 'compat' },
-    storage: { cache: cacheStore },
-    apiClient,
-    backgroundApiClient: apiClient,
-    getCapabilities: () => [],
-    httpTransport: {
-      instanceUrl: 'https://outpost.local',
-      getAccessToken: () => null,
-      fetchImpl: globalThis.fetch,
-      protocolRevision: 1,
-    },
-    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
-    getPreferences: async () => DEFAULT_APP_PREFERENCES,
-    registerSessionTeardown: () => () => undefined,
-  });
-}
-
-const LEGACY_COMPAT_CACHE_KEYS = [
-  'drive:cached:tree:meta',
-  'drive:cached:view:recent:visible',
-  'drive:cached:view:recent:hidden',
-  'drive:cached:view:starred:visible',
-  'drive:cached:view:starred:hidden',
-] as const;
-
-async function unwrapLegacyCompatCacheValues(cacheStore: CacheStore): Promise<void> {
-  if (typeof cacheStore.getValue !== 'function' || typeof cacheStore.setValue !== 'function') {
-    return;
-  }
-  for (const key of LEGACY_COMPAT_CACHE_KEYS) {
-    const raw = await cacheStore.getValue<unknown>(key).catch(() => null);
-    if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'data' in raw) {
-      const envelope = raw as { readonly data?: unknown; readonly cachedAt?: unknown };
-      if (envelope.data && typeof envelope.data === 'object' && !Array.isArray(envelope.data)) {
-        const cachedAt =
-          typeof envelope.cachedAt === 'string' ? envelope.cachedAt : new Date().toISOString();
-        await cacheStore
-          .setValue(key, { ...(envelope.data as Record<string, unknown>), cachedAt }, cachedAt)
-          .catch(() => undefined);
-      }
-    }
-  }
-}
-
-/**
  * Thin snapshot-bridge adapter delegating Drive background prefetch to
  * `stores.drive.prefetchBackground` and bridging each completed step's
  * snapshot incrementally into `QueryClient` + `onPersistQueryKey`.
  */
-export function runDriveBackgroundPrefetch(
-  options: RunDriveBackgroundPrefetchOptions,
-): Promise<DriveBackgroundPrefetchResult>;
-export function runDriveBackgroundPrefetch(
-  options: LegacyRunDriveBackgroundPrefetchOptions,
-): Promise<DriveBackgroundPrefetchResult>;
 export async function runDriveBackgroundPrefetch(
-  options: RunDriveBackgroundPrefetchOptions | LegacyRunDriveBackgroundPrefetchOptions,
+  options: RunDriveBackgroundPrefetchOptions,
 ): Promise<DriveBackgroundPrefetchResult> {
-  const isLegacyCompat = !('stores' in options);
-  const stores = isLegacyCompat
-    ? createCompatMobileAppStores(options.cacheStore, options.apiClient)
-    : options.stores;
-
-  const result = await stores.drive.prefetchBackground({
+  return options.stores.drive.prefetchBackground({
     capabilities: options.capabilities,
     showHidden: resolveShowHiddenHint(options.queryClient, options.showHidden),
     budget: options.budget,
@@ -263,34 +189,4 @@ export async function runDriveBackgroundPrefetch(
       options.signal,
     ),
   });
-
-  if (isLegacyCompat && !result.stoppedOnDiskFull) {
-    await unwrapLegacyCompatCacheValues(options.cacheStore);
-  }
-  return result;
-}
-
-/**
- * Temporary compatibility wrapper for pre-migration Drive integration tests
- * (`drive-tree-prefetch.test.ts`); deleted in #1747.
- */
-export async function reconcileDriveBulkCacheForSyncChanges(
-  cacheStore: CacheStore,
-  changes: readonly SyncChangeItem[],
-  options?: {
-    readonly diskFullGuard?: DiskFullGuard;
-    readonly signal?: AbortSignal;
-  },
-): Promise<void> {
-  if (typeof cacheStore.withTransaction !== 'function') {
-    return;
-  }
-  const stores = createCompatMobileAppStores(cacheStore, {} as OutpostApiClient);
-  const res = await stores.reconcileSyncChanges(changes, {
-    diskFullGuard: options?.diskFullGuard,
-    signal: options?.signal,
-  });
-  if (res.ok) {
-    await unwrapLegacyCompatCacheValues(cacheStore);
-  }
 }
