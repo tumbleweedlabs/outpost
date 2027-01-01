@@ -1,5 +1,6 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 
+import type { CapabilitySource } from '../../auth/capabilities';
 import type {
   AddressBook,
   ContactDetail,
@@ -11,6 +12,11 @@ import type {
 import type { StoreCoreBundle } from '../core/index';
 import type { StoreSyncReconcileDelegate } from '../core/reconcile-coordinator';
 import type { FenceToken } from '../core/tombstone-fence';
+import {
+  prefetchContactsBackgroundInStore,
+  type ContactsBackgroundPrefetchOptions,
+  type ContactsBackgroundPrefetchResult,
+} from './contacts-prefetch';
 import {
   createContactsSyncReconcileDelegate,
   evictAddressBookInStore,
@@ -69,6 +75,8 @@ export interface ContactsReadThroughStoreDeps {
   readonly core: StoreCoreBundle;
   readonly apiClient: OutpostApiClient;
   readonly backgroundApiClient: OutpostApiClient;
+  /** Optional server-capability reader used to default `hasUnifiedContacts` in `prefetchBackground`. */
+  readonly getCapabilities?: () => CapabilitySource;
   /** Optional observer for non-disk-full local cache write failures. */
   readonly onBackgroundError?: (error: unknown) => void;
 }
@@ -152,6 +160,11 @@ export interface ContactsReadThroughStore {
 
   // Delta-sync reconciliation delegate (runs inside SyncReconcileCoordinator's tx)
   readonly reconcileSyncChanges: StoreSyncReconcileDelegate;
+
+  // Background prefetch (periodic short/full, quiet delta detail refresh, and sign-in warm-up)
+  readonly prefetchBackground: (
+    options?: ContactsBackgroundPrefetchOptions,
+  ) => Promise<ContactsBackgroundPrefetchResult>;
 }
 
 /**
@@ -176,6 +189,10 @@ export function createContactsReadThroughStore(
     indexInvalidation,
     syncState,
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
+  };
+  const prefetchDeps = {
+    ...readFetchDeps,
+    ...(deps.getCapabilities ? { getCapabilities: deps.getCapabilities } : {}),
   };
   const reconcileSyncChanges = createContactsSyncReconcileDelegate(projectionsDeps);
 
@@ -237,5 +254,8 @@ export function createContactsReadThroughStore(
     ) => reconcileObservedContactsInStore(projectionsDeps, observedIds, options),
 
     reconcileSyncChanges,
+
+    prefetchBackground: (options?: ContactsBackgroundPrefetchOptions) =>
+      prefetchContactsBackgroundInStore(prefetchDeps, options),
   });
 }
