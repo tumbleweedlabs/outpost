@@ -14,7 +14,7 @@ import {
   WorkspaceRuntimeProvider,
   type MobileAppStores,
 } from '@/core';
-import { createTestMobileAppStores } from '@/core/runtime/test-harness';
+import { createDeferred, createTestMobileAppStores } from '@/core/runtime/test-harness';
 import {
   getOverlayDetailStack,
   OverlayDetailHost,
@@ -25,7 +25,6 @@ import {
   createDiskFullGuard,
   listRecentOpenedItems,
   openCacheDatabase,
-  upsertCalendarSearchItems,
   upsertMailSearchItems,
   upsertNotesOfflineText,
   type CacheStore,
@@ -575,16 +574,30 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
 
   it('lists Calendars from this device in the Calendar picker while TanStack Query is offline', async () => {
     const { client } = createWave3ApiClient();
-    await upsertCalendarSearchItems(cacheStore, [
-      {
-        eventId: 'evt_ferry',
-        calendarId: 'cal_travel',
-        calendarName: 'Travel',
-        summary: 'Ferry to the island',
-        start: '2026-12-19T09:00:00Z',
-        end: '2026-12-19T10:00:00Z',
-      },
-    ]);
+    await stores.calendar.upsertCachedEventDocuments(
+      [
+        {
+          id: 'evt_ferry',
+          calendar_id: 'cal_travel',
+          summary: 'Ferry to the island',
+          start: '2026-12-19T09:00:00Z',
+          end: '2026-12-19T10:00:00Z',
+          wall_start: '2026-12-19T09:00:00',
+          wall_end: '2026-12-19T10:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"ferry-1"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+      ],
+      { calendarNameById: new Map([['cal_travel', 'Travel']]) },
+    );
 
     // The Calendar list comes from a local SQLite read, so TanStack's offline pause
     // must not hold it back.
@@ -605,6 +618,218 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
       expect(screen.getByTestId('unified-search-calendar-option-cal_travel')).toBeTruthy();
     });
     expect(screen.getByText('Travel')).toBeTruthy();
+  });
+
+  it('ingests online Calendar hits via stores.calendar.ingestSearchHits across All-scope search and Load more with fencing, rich-doc preservation, and rebuild safety (#1720)', async () => {
+    // Seed one rich cached Calendar event document and one event that will be evicted mid-flight.
+    await stores.calendar.upsertCachedEventDocuments(
+      [
+        {
+          id: 'evt_w3_rich',
+          calendar_id: 'cal_travel',
+          summary: 'Harbor Boat Briefing',
+          location: 'Pier 12',
+          description: 'Bring boarding passes for the river boat',
+          start: '2026-12-20T09:00:00Z',
+          end: '2026-12-20T10:00:00Z',
+          wall_start: '2026-12-20T09:00:00',
+          wall_end: '2026-12-20T10:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"w3-rich-1"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+        {
+          id: 'evt_w3_deleted',
+          calendar_id: 'cal_travel',
+          summary: 'Cancelled Boat Charter',
+          start: '2026-12-21T09:00:00Z',
+          end: '2026-12-21T10:00:00Z',
+          wall_start: '2026-12-21T09:00:00',
+          wall_end: '2026-12-21T10:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"w3-del-1"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+      ],
+      { calendarNameById: new Map([['cal_travel', 'Travel']]) },
+    );
+
+    const initialCalDeferred = createDeferred<{
+      readonly data: {
+        readonly items: readonly Record<string, unknown>[];
+        readonly has_more: boolean;
+        readonly next_cursor: string | null;
+        readonly incomplete: boolean;
+      };
+      readonly response: Response;
+    }>();
+    const page2CalDeferred = createDeferred<{
+      readonly data: {
+        readonly items: readonly Record<string, unknown>[];
+        readonly has_more: boolean;
+        readonly next_cursor: string | null;
+        readonly incomplete: boolean;
+      };
+      readonly response: Response;
+    }>();
+
+    const { client: baseClient } = createWave3ApiClient();
+    const client = {
+      ...baseClient,
+      GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+        const query = opts?.params?.query ?? {};
+        if (url === '/api/v1/calendar/search') {
+          if (query.cursor === 'w3_cal_cursor_2') {
+            return page2CalDeferred.promise;
+          }
+          return initialCalDeferred.promise;
+        }
+        return (baseClient.GET as jest.Mock)(url, opts);
+      }),
+    } as unknown as OutpostApiClient;
+
+    const ingestPromises: Promise<Awaited<ReturnType<typeof stores.calendar.ingestSearchHits>>>[] =
+      [];
+    const spiedStores: MobileAppStores = {
+      ...stores,
+      calendar: Object.freeze({
+        ...stores.calendar,
+        ingestSearchHits: jest.fn(
+          (...args: Parameters<typeof stores.calendar.ingestSearchHits>) => {
+            const p = stores.calendar.ingestSearchHits(...args);
+            ingestPromises.push(p);
+            return p;
+          },
+        ),
+      }),
+    };
+
+    await renderSearch({ apiClient: client, cacheStore, stores: spiedStores });
+
+    // Initial search in `all` scope fans out across Notes, Drive, and Calendar together.
+    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'boat');
+    await waitFor(() => {
+      expect(client.GET).toHaveBeenCalledWith(
+        '/api/v1/calendar/search',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            query: expect.objectContaining({ q: 'boat' }),
+          }),
+        }),
+      );
+    });
+
+    // Evict evt_w3_deleted while initial search is in flight.
+    await stores.calendar.evictEvents(['evt_w3_deleted']);
+
+    await act(async () => {
+      initialCalDeferred.resolve({
+        data: {
+          items: [
+            {
+              id: 'evt_w3_rich',
+              calendar_id: 'cal_travel',
+              calendar: 'Travel',
+              start: '2026-12-20T09:00:00Z',
+              summary_highlight: { text: 'Harbor Boat Briefing', spans: [] },
+            },
+            {
+              id: 'evt_w3_deleted',
+              calendar_id: 'cal_travel',
+              calendar: 'Travel',
+              start: '2026-12-21T09:00:00Z',
+              summary_highlight: { text: 'Cancelled Boat Charter', spans: [] },
+            },
+            {
+              id: 'evt_w3_fresh',
+              calendar_id: 'cal_harbor',
+              calendar: 'Harbor',
+              start: '2026-12-22T09:00:00Z',
+              summary_highlight: { text: 'Sunset Boat Cruise', spans: [] },
+            },
+          ],
+          has_more: true,
+          next_cursor: 'w3_cal_cursor_2',
+          incomplete: false,
+        },
+        response: new Response(null, { status: 200 }),
+      });
+    });
+
+    await waitFor(async () => {
+      expect(screen.getByTestId('unified-search-note-hit-itm_note_kyoto')).toBeTruthy();
+      expect(screen.getByTestId('unified-search-drive-hit-itm_file_manifest')).toBeTruthy();
+      const fresh = await stores.search.searchCalendar('Sunset Boat Cruise');
+      expect(fresh.map((h) => h.eventId)).toEqual(['evt_w3_fresh']);
+    });
+    expect(await stores.search.searchCalendar('Cancelled Boat Charter')).toEqual([]);
+    const rich = await stores.search.searchCalendar('Pier 12');
+    expect(rich.map((h) => h.eventId)).toEqual(['evt_w3_rich']);
+
+    // Switch to Calendar scope, trigger Load more, and rebuild cache mid-flight to prove stale-generation safety.
+    await fireEvent.press(screen.getByTestId('unified-search-scope-calendar'));
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-load-more-calendar')).toBeTruthy();
+    });
+    const ingestCountBeforeLoadMore = ingestPromises.length;
+    await fireEvent.press(screen.getByTestId('unified-search-load-more-calendar'));
+    await waitFor(() => {
+      expect(client.GET).toHaveBeenCalledWith(
+        '/api/v1/calendar/search',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            query: expect.objectContaining({ cursor: 'w3_cal_cursor_2' }),
+          }),
+        }),
+      );
+    });
+
+    await cacheStore.rebuild();
+
+    await act(async () => {
+      page2CalDeferred.resolve({
+        data: {
+          items: [
+            {
+              id: 'evt_w3_stale_page2',
+              calendar_id: 'cal_harbor',
+              calendar: 'Harbor',
+              start: '2026-12-25T09:00:00Z',
+              summary_highlight: { text: 'Stale Rebuild Boat Page2', spans: [] },
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+          incomplete: false,
+        },
+        response: new Response(null, { status: 200 }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(ingestPromises.length).toBeGreaterThan(ingestCountBeforeLoadMore);
+    });
+    expect(await ingestPromises[ingestCountBeforeLoadMore]).toMatchObject({
+      ok: false,
+      skipped: true,
+      stoppedReason: 'stale_generation',
+      ingestedCount: 0,
+    });
+    expect(await stores.search.searchCalendar('Stale Rebuild Boat Page2')).toEqual([]);
   });
 
   it('shows an error instead of "No matching results" when the offline search itself fails', async () => {

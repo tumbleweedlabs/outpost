@@ -1,10 +1,23 @@
-import { recordQuerySeq, requireData, type OutpostApiClient } from '@outpost/api-client';
+import { recordQuerySeq, type OutpostApiClient } from '@outpost/api-client';
 import { queryOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
+import {
+  compareCalendars,
+  fetchCalendarsPages,
+  type FetchCalendarsPagesOptions,
+  type FetchCalendarsPagesResult,
+} from './calendars-api';
+import { CALENDARS_QUERY_KEY, PREFERENCES_QUERY_KEY } from './query-keys';
 import type { CalendarResource, ServerPreferences } from './types';
 
-export const CALENDARS_QUERY_KEY = ['calendar', 'calendars'] as const;
-export const PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const;
+export {
+  CALENDARS_QUERY_KEY,
+  PREFERENCES_QUERY_KEY,
+  compareCalendars,
+  fetchCalendarsPages,
+  type FetchCalendarsPagesOptions,
+  type FetchCalendarsPagesResult,
+};
 
 export interface InviteCalendarPreferenceStore {
   read(): Promise<string | null>;
@@ -24,10 +37,6 @@ export function createMemoryInviteCalendarStore(
       current = calendarId;
     },
   };
-}
-
-function compareCalendars(a: CalendarResource, b: CalendarResource): number {
-  return a.order - b.order || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
 }
 
 /** True when a Calendar is hosted locally by Outpost and accepts local writes. */
@@ -80,20 +89,8 @@ export async function fetchCalendars(
   apiClient: OutpostApiClient,
   options?: { readonly signal?: AbortSignal },
 ): Promise<CalendarResource[]> {
-  const items: CalendarResource[] = [];
-  let after: string | undefined;
-  do {
-    const result = await apiClient.GET('/api/v1/calendars', {
-      signal: options?.signal,
-      params: { query: { after } },
-    });
-    const page = requireData(result);
-    if (page.items) {
-      items.push(...page.items);
-    }
-    after = page.next_cursor ?? undefined;
-  } while (after);
-  return items.sort(compareCalendars);
+  const { items } = await fetchCalendarsPages(apiClient, options);
+  return items;
 }
 
 /** Shared TanStack Query definition for `GET /api/v1/calendars`. */

@@ -145,7 +145,6 @@ import {
   getViewerTimezone,
   hasBlockedTaskOperator,
   hasEffectiveSearchQuery,
-  hydrateOnlineCalendarSearchHitsIntoCache,
   listCalendarsOnline,
   listTaskStagesOnline,
   normalizeOfflineCalendarHit,
@@ -915,6 +914,10 @@ export function UnifiedSearchScreen({
     ] as const,
     enabled: onlineUnifiedEnabled,
     queryFn: async ({ signal }) => {
+      const calendarFenceToken =
+        scope === 'all' || scope === 'calendar' ? stores?.calendar.captureFenceToken() : undefined;
+      const calendarExpectedGeneration =
+        scope === 'all' || scope === 'calendar' ? stores?.calendar.captureGeneration() : undefined;
       const taskFenceToken =
         scope === 'all' || scope === 'tasks' ? stores?.tasks.captureFenceToken() : undefined;
       const expectedGeneration =
@@ -935,10 +938,15 @@ export function UnifiedSearchScreen({
         },
         signal,
       );
-      if (cacheStore && result.calendar.items.length > 0) {
-        void hydrateOnlineCalendarSearchHitsIntoCache(cacheStore, result.calendar.items).catch(
-          () => undefined,
-        );
+      if (stores && calendarFenceToken !== undefined && result.calendar.items.length > 0) {
+        void stores.calendar
+          .ingestSearchHits(result.calendar.items, {
+            fenceToken: calendarFenceToken,
+            ...(calendarExpectedGeneration !== undefined
+              ? { expectedGeneration: calendarExpectedGeneration }
+              : {}),
+          })
+          .catch(() => undefined);
       }
       if (stores && taskFenceToken !== undefined && result.tasks.items.length > 0) {
         void stores.tasks
@@ -1566,6 +1574,8 @@ export function UnifiedSearchScreen({
     setLoadingMoreCalendar(true);
     setLoadMoreCalendarError(null);
     try {
+      const calendarFenceToken = stores?.calendar.captureFenceToken();
+      const calendarExpectedGeneration = stores?.calendar.captureGeneration();
       const page = await searchCalendarOnline(apiClient, {
         q: effectiveCalendarQuery,
         calendarId: calendarFilters.calendarId,
@@ -1576,8 +1586,15 @@ export function UnifiedSearchScreen({
         cursor: calendarNextCursor,
       });
       const nextItems = (page.items ?? []).map(normalizeOnlineCalendarHit);
-      if (cacheStore && nextItems.length > 0) {
-        void hydrateOnlineCalendarSearchHitsIntoCache(cacheStore, nextItems).catch(() => undefined);
+      if (stores && calendarFenceToken !== undefined && nextItems.length > 0) {
+        void stores.calendar
+          .ingestSearchHits(nextItems, {
+            fenceToken: calendarFenceToken,
+            ...(calendarExpectedGeneration !== undefined
+              ? { expectedGeneration: calendarExpectedGeneration }
+              : {}),
+          })
+          .catch(() => undefined);
       }
       setExtraCalendarState((prev) => ({
         key: currentKey,
@@ -1599,13 +1616,13 @@ export function UnifiedSearchScreen({
     }
   }, [
     apiClient,
-    cacheStore,
     calendarFilters.calendarId,
     calendarNextCursor,
     calendarResetKey,
     effectiveCalendarQuery,
     loadingMoreCalendar,
     resolvedCalendarRange.range,
+    stores,
     timezone,
   ]);
 
@@ -3541,6 +3558,7 @@ export function UnifiedSearchScreen({
         groupsByBook={groupsByBook}
         apiClient={apiClient}
         cacheStore={cacheStore}
+        contactsStore={stores?.contacts ?? null}
         isOffline={isOffline}
         overlayMode
         onShowAllInMail={handleShowAllInMailFromContact}

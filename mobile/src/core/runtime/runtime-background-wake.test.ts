@@ -1,3 +1,4 @@
+import { createOutpostClient } from '@outpost/api-client';
 import { hashKey, type QueryClient } from '@tanstack/react-query';
 
 import { MOBILE_CAPABILITIES } from '../../auth/capabilities';
@@ -18,7 +19,12 @@ import { openDurableDatabase } from '../../storage/durable-db';
 import { buildStorageLayout } from '../../storage/paths';
 import { openMobileStorage } from '../../storage/storage';
 import type { SqliteDatabase } from '../../storage/types';
-import { createMobileAppStores } from '../../stores';
+import {
+  createCalendarReadThroughStore,
+  createDiskFullGuard,
+  createMobileAppStores,
+  createStoreCoreBundle,
+} from '../../stores';
 import type { AppPreferencesSnapshot, CreateAppStoresContext, MobileAppStores } from './app-stores';
 import { executeRuntimeBackgroundTask, registerRuntimeBackgroundTask } from './background-wake';
 import type { StartedRuntimeSession } from './create-runtime';
@@ -2545,6 +2551,28 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
               },
             ]);
             expect(upsertRes.ok).toBe(true);
+            const calPushRes = await ctx.stores.calendar.upsertCachedEventDocuments([
+              {
+                id: 'evt_headless_push_1',
+                calendar_id: 'cal_work',
+                summary: 'Warmed by cold push wake',
+                start: '2026-01-15T15:00:00Z',
+                end: '2026-01-15T16:00:00Z',
+                wall_start: '2026-01-15T15:00:00',
+                wall_end: '2026-01-15T16:00:00',
+                timezone: 'UTC',
+                availability: 'busy',
+                editable_start: true,
+                recurring: false,
+                etag: 'etag_evt_headless_push_1',
+                icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+                alarm_offsets: null,
+                other_alarms: 0,
+                attendees: null,
+                can_counter: false,
+              },
+            ]);
+            expect(calPushRes.ok).toBe(true);
             timeline.push('push:stores_used');
             return { status: 'completed' };
           },
@@ -2571,6 +2599,28 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
                   },
                 ]);
                 expect(upsertRes.ok).toBe(true);
+                const calPeriodicRes = await ctx.stores.calendar.upsertCachedEventDocuments([
+                  {
+                    id: 'evt_headless_periodic_1',
+                    calendar_id: 'cal_work',
+                    summary: 'Warmed by cold periodic wake',
+                    start: '2026-01-16T15:00:00Z',
+                    end: '2026-01-16T16:00:00Z',
+                    wall_start: '2026-01-16T15:00:00',
+                    wall_end: '2026-01-16T16:00:00',
+                    timezone: 'UTC',
+                    availability: 'busy',
+                    editable_start: true,
+                    recurring: false,
+                    etag: 'etag_evt_headless_periodic_1',
+                    icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+                    alarm_offsets: null,
+                    other_alarms: 0,
+                    attendees: null,
+                    can_counter: false,
+                  },
+                ]);
+                expect(calPeriodicRes.ok).toBe(true);
                 timeline.push('periodic:stores_used');
               },
             };
@@ -2679,6 +2729,26 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           dbPath: layout.cacheDbPath,
           driver: baseDriver,
         });
+        const verifyTeardownController = new AbortController();
+        const verifyTeardowns: (() => Promise<void> | void)[] = [];
+        const verifyApiClient = createOutpostClient({
+          baseUrl: BASE_URL,
+          auth: { mode: 'bearer', getAccessToken: async () => 'at_bg_1' },
+        });
+        const verifyCore = createStoreCoreBundle({
+          storage: { cache: verifyCache },
+          createDiskFullGuard,
+          teardownSignal: verifyTeardownController.signal,
+          registerSessionTeardown: (fn) => {
+            verifyTeardowns.push(fn);
+            return () => undefined;
+          },
+        });
+        const verifyCalendarStore = createCalendarReadThroughStore({
+          core: verifyCore,
+          apiClient: verifyApiClient,
+          backgroundApiClient: verifyApiClient,
+        });
         try {
           const rows = await verifyCache.withDatabase((db) =>
             db.getAll<{ readonly task_id: string }>(
@@ -2689,7 +2759,18 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
             'tsk_headless_periodic_1',
             'tsk_headless_push_1',
           ]);
+          const periodicCalEvent =
+            await verifyCalendarStore.readEventDetail('evt_headless_periodic_1');
+          const pushCalEvent = await verifyCalendarStore.readEventDetail('evt_headless_push_1');
+          expect([periodicCalEvent?.id, pushCalEvent?.id]).toEqual([
+            'evt_headless_periodic_1',
+            'evt_headless_push_1',
+          ]);
         } finally {
+          verifyTeardownController.abort();
+          for (const fn of verifyTeardowns) {
+            await Promise.resolve(fn());
+          }
           await verifyCache.close();
         }
       } finally {
@@ -2834,8 +2915,10 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         expect(createAppStoresSpy).toHaveBeenCalledTimes(1);
         expect(observedPushStores).toHaveLength(1);
         expect(observedPushStores[0]).toBe(activeStores);
+        expect(observedPushStores[0]?.calendar).toBe(activeStores.calendar);
         expect(observedPrefetchStores).toHaveLength(1);
         expect(observedPrefetchStores[0]).toBe(activeStores);
+        expect(observedPrefetchStores[0]?.calendar).toBe(activeStores.calendar);
 
         // Disposing the runtime aborts foreground teardownSignal before draining teardowns and closing cache.db.
         await runtime.dispose();

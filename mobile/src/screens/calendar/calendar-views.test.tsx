@@ -9,9 +9,11 @@ import * as Reanimated from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { CalendarResource } from '@/calendar-primitives';
+import { createStaticWorkspaceRuntime, WorkspaceRuntimeProvider } from '@/core';
 import { AppShell } from '@/navigation';
-import { openCacheDatabase } from '@/storage';
+import { createDiskFullGuard, openCacheDatabase } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { TASK_CHECK_POP_SCALE, ToastHost, resetToastStore } from '@/surfaces';
 import {
   ThemeProvider,
@@ -1605,7 +1607,7 @@ describe('CalendarScreen', () => {
     ).toBe('line-through');
   });
 
-  it('preserves Calendar events offline across view switches via overlapping cached ranges and cache.db fallback even when onlineManager is offline', async () => {
+  it('preserves Calendar events offline across view switches via overlapping cached ranges and stores.calendar fallback even when onlineManager is offline', async () => {
     const { store: cacheStore } = await openCacheDatabase({
       dbPath: ':memory:',
       driver: createNodeSqliteDriver(),
@@ -1613,6 +1615,29 @@ describe('CalendarScreen', () => {
     const sharedQueryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
     });
+    const makeCalendarStores = (client: OutpostApiClient) =>
+      createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+        storage: { cache: cacheStore },
+        apiClient: client,
+        backgroundApiClient: client,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.local',
+          getAccessToken: () => 'tok_test',
+          fetchImpl: fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard,
+        getPreferences: async () => ({
+          calendar_timezone: 'UTC',
+          show_hidden_files: false,
+          mail_conversation_grouping: true,
+          mail_hidden_views: [],
+        }),
+        registerSessionTeardown: () => () => undefined,
+      });
+
     try {
       const onlineClient = createMockCalendarApiClient({
         events: [
@@ -1624,16 +1649,20 @@ describe('CalendarScreen', () => {
           }),
         ],
       });
+      const onlineRuntime = createStaticWorkspaceRuntime({
+        activeWorkspace: { stores: makeCalendarStores(onlineClient) },
+      });
 
       const { view } = await renderWithProviders(
-        <CalendarScreen
-          apiClient={onlineClient}
-          cacheStore={cacheStore}
-          queryClient={sharedQueryClient}
-          isOffline={false}
-          now={new Date('2026-12-09T12:00:00Z')}
-          deviceTimeZone="UTC"
-        />,
+        <WorkspaceRuntimeProvider runtime={onlineRuntime}>
+          <CalendarScreen
+            apiClient={onlineClient}
+            queryClient={sharedQueryClient}
+            isOffline={false}
+            now={new Date('2026-12-09T12:00:00Z')}
+            deviceTimeZone="UTC"
+          />
+        </WorkspaceRuntimeProvider>,
         { width: 390, height: 844, mode: 'light', queryClient: sharedQueryClient },
       );
 
@@ -1649,6 +1678,9 @@ describe('CalendarScreen', () => {
           throw new Error('Offline');
         }),
       } as unknown as OutpostApiClient;
+      const offlineRuntime = createStaticWorkspaceRuntime({
+        activeWorkspace: { stores: makeCalendarStores(failingOfflineClient) },
+      });
 
       await view.rerender(
         <SafeAreaProvider
@@ -1657,18 +1689,19 @@ describe('CalendarScreen', () => {
             insets: { top: 20, right: 0, bottom: 20, left: 0 },
           }}
         >
-          <QueryClientProvider client={sharedQueryClient}>
-            <ThemeProvider initialPaletteId="graphite" initialMode="light">
-              <CalendarScreen
-                apiClient={failingOfflineClient}
-                cacheStore={cacheStore}
-                queryClient={sharedQueryClient}
-                isOffline
-                now={new Date('2026-12-09T12:00:00Z')}
-                deviceTimeZone="UTC"
-              />
-            </ThemeProvider>
-          </QueryClientProvider>
+          <WorkspaceRuntimeProvider runtime={offlineRuntime}>
+            <QueryClientProvider client={sharedQueryClient}>
+              <ThemeProvider initialPaletteId="graphite" initialMode="light">
+                <CalendarScreen
+                  apiClient={failingOfflineClient}
+                  queryClient={sharedQueryClient}
+                  isOffline
+                  now={new Date('2026-12-09T12:00:00Z')}
+                  deviceTimeZone="UTC"
+                />
+              </ThemeProvider>
+            </QueryClientProvider>
+          </WorkspaceRuntimeProvider>
         </SafeAreaProvider>,
       );
 
@@ -1682,22 +1715,23 @@ describe('CalendarScreen', () => {
       expect(screen.queryByTestId('calendar-error-banner')).toBeNull();
 
       // Cold offline mount with empty QueryClient and onlineManager.setOnline(false)
-      // still hydrates calendars, events, and tasks from cache.db without pausing!
+      // still hydrates calendars, events, and tasks from stores.calendar without pausing!
       await cleanup();
       const coldOfflineQueryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
 
       await renderWithProviders(
-        <CalendarScreen
-          apiClient={failingOfflineClient}
-          cacheStore={cacheStore}
-          queryClient={coldOfflineQueryClient}
-          isOffline
-          initialView="day"
-          now={new Date('2026-12-09T12:00:00Z')}
-          deviceTimeZone="UTC"
-        />,
+        <WorkspaceRuntimeProvider runtime={offlineRuntime}>
+          <CalendarScreen
+            apiClient={failingOfflineClient}
+            queryClient={coldOfflineQueryClient}
+            isOffline
+            initialView="day"
+            now={new Date('2026-12-09T12:00:00Z')}
+            deviceTimeZone="UTC"
+          />
+        </WorkspaceRuntimeProvider>,
         { width: 390, height: 844, mode: 'light', queryClient: coldOfflineQueryClient },
       );
 

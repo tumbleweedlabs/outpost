@@ -3,7 +3,6 @@ import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query'
 
 import type { CapabilitySource } from '../auth/capabilities';
 import type { MobileAppStores } from '../core/runtime/app-stores';
-import { fetchCalendarOccurrencesRange } from '../screens/calendar/calendar-queries';
 import {
   fetchMailListPage,
   type MailListPageResult,
@@ -52,7 +51,7 @@ import {
 export interface BackgroundPrefetchFetcherDeps {
   readonly apiClient: OutpostApiClient;
   readonly cacheStore?: CacheStore | null;
-  readonly stores?: Pick<MobileAppStores, 'tasks' | 'drive'> | null;
+  readonly stores?: Pick<MobileAppStores, 'tasks' | 'calendar' | 'contacts' | 'drive'> | null;
   readonly queryClient?: QueryClient;
   readonly capabilities?: CapabilitySource;
 }
@@ -92,18 +91,20 @@ export function createBackgroundPrefetchFetchers(
     }
 
     if (root === 'calendar' && kind === 'occurrences') {
-      if (typeof a !== 'string' || typeof b !== 'string' || typeof c !== 'string') {
+      if (!stores || typeof a !== 'string' || typeof b !== 'string' || typeof c !== 'string') {
         return null;
       }
-      return (signal) =>
-        fetchCalendarOccurrencesRange(apiClient, {
+      return async (signal) => {
+        const res = await stores.calendar.fetchOccurrencesRange({
           start: a,
           end: b,
           timezone: c,
           signal,
           capabilities,
-          cacheStore,
+          client: 'background',
         });
+        return res.data;
+      };
     }
 
     if (root === 'tasks' && kind === 'list') {
@@ -129,8 +130,7 @@ export function createBackgroundPrefetchFetchers(
 }
 
 export interface CreateCalendarBackgroundPrefetchRunnerDeps {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'calendar'>;
   readonly queryClient?: QueryClient;
   readonly capabilities?: CapabilitySource;
   readonly timezone?: string | null;
@@ -139,15 +139,15 @@ export interface CreateCalendarBackgroundPrefetchRunnerDeps {
 
 /**
  * Builds the `prefetchCalendar` runner passed to `runBackgroundReadPrefetch`,
- * keeping screen/calendar imports isolated from `background-prefetch.ts`.
+ * delegating directly to `stores.calendar.prefetchBackground` through the thin
+ * snapshot-bridge adapter.
  */
 export function createCalendarBackgroundPrefetchRunner(
   deps: CreateCalendarBackgroundPrefetchRunnerDeps,
 ): (ctx: PrefetchPillarContext) => Promise<CalendarBackgroundPrefetchResult> {
   return (ctx) =>
     runCalendarBackgroundPrefetch({
-      apiClient: deps.apiClient,
-      cacheStore: deps.cacheStore,
+      stores: deps.stores,
       queryClient: deps.queryClient,
       capabilities: deps.capabilities,
       timezone: deps.timezone,
@@ -160,8 +160,7 @@ export function createCalendarBackgroundPrefetchRunner(
 }
 
 export interface CreateContactsBackgroundPrefetchRunnerDeps {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'contacts'>;
   readonly queryClient?: QueryClient;
   readonly hasUnifiedContacts?: boolean;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
@@ -169,15 +168,15 @@ export interface CreateContactsBackgroundPrefetchRunnerDeps {
 
 /**
  * Builds the `prefetchContacts` runner passed to `runBackgroundReadPrefetch`,
- * keeping screen/contacts imports isolated from `background-prefetch.ts`.
+ * delegating directly to `stores.contacts.prefetchBackground` through the thin
+ * snapshot-bridge adapter.
  */
 export function createContactsBackgroundPrefetchRunner(
   deps: CreateContactsBackgroundPrefetchRunnerDeps,
 ): (ctx: PrefetchPillarContext) => Promise<ContactsBackgroundPrefetchResult> {
-  return (ctx) =>
-    runContactsBackgroundPrefetch({
-      apiClient: deps.apiClient,
-      cacheStore: deps.cacheStore,
+  return async (ctx) => {
+    const res = await runContactsBackgroundPrefetch({
+      stores: deps.stores,
       queryClient: deps.queryClient,
       hasUnifiedContacts: deps.hasUnifiedContacts,
       budget: ctx.budget,
@@ -186,6 +185,19 @@ export function createContactsBackgroundPrefetchRunner(
       diskFullGuard: ctx.diskFullGuard,
       onPersistQueryKey: deps.onPersistQueryKey,
     });
+    if (
+      res.failedSteps.length === 0 &&
+      (res.status === 'unauthorized' ||
+        res.status === 'app_too_old' ||
+        res.status === 'stale_generation')
+    ) {
+      return {
+        ...res,
+        failedSteps: [`contacts:${res.status}`],
+      };
+    }
+    return res;
+  };
 }
 
 export interface CreateTasksBackgroundPrefetchRunnerDeps {

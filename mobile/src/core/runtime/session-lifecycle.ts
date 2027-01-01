@@ -829,7 +829,9 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         getCapabilities: () => ctx.getCapabilities(),
       });
 
-      unregisterContactsRules = registerContactsReplayRules(queueRegistry);
+      unregisterContactsRules = registerContactsReplayRules(queueRegistry, {
+        contactsStore: stores.contacts,
+      });
 
       const backgroundGate = createBackgroundReplayGate({
         isForeground: () => ctx.foregroundBridge.getSnapshot() === 'foreground',

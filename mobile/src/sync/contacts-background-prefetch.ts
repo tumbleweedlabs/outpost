@@ -1,50 +1,111 @@
-import type { OutpostApiClient } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
 import {
-  CONTACTS_PAGE_SIZE,
   contactsQueryKeys,
-  fetchAddressBooks,
-  fetchAllContactGroupsWithStatus,
-  fetchContactDetail,
-  fetchContactsIndex,
-  fetchContactsPage,
-  readCachedAddressBooksFromDb,
-  readCachedContactGroupsFromDb,
-  resolveDefaultContactsScope,
-  writeCachedAddressBooksToDb,
-  writeCachedContactGroupsToDb,
-  type AddressBook,
   type ContactDetailResult,
   type ContactPageResult,
-  type ContactSummary,
-  type ContactsScope,
   type GroupSummary,
-} from '../screens/contacts/contacts-queries';
+} from '../contacts';
+import type { AppTooOldDetails } from '../core/contracts';
+import type { MobileAppStores } from '../core/runtime/app-stores';
+import type { DiskFullGuard } from '../storage/disk-full';
 import {
-  createDiskFullGuard,
-  deleteCachedContacts,
-  deleteCachedContactsByAddressBook,
-  getCachedContact,
-  isDiskFullError,
-  reconcileCachedContacts,
-  removeGroupFromCachedContacts,
-  runWithDiskFullGuard,
-  setCachedContactGroupMembers,
-  type DiskFullGuard,
-} from '../storage/bulk-cache';
-import type { CacheStore } from '../storage/cache-db';
-import type { SyncChangeItem } from './types';
+  CONTACTS_FULL_BUDGET_MAX_PAGES,
+  CONTACTS_SHORT_BUDGET_MAX_PAGES,
+  DEFAULT_CONTACT_DETAIL_CONCURRENCY,
+  type ContactsBackgroundPrefetchResult,
+  type ContactsBackgroundPrefetchStatus,
+  type ContactsPrefetchBudget,
+  type ContactsPrefetchStepEvent,
+} from '../stores';
 
-export const CONTACTS_FULL_BUDGET_MAX_PAGES = 50;
-export const CONTACTS_SHORT_BUDGET_MAX_PAGES = 2;
-const MAX_DELTA_CONTACT_DETAIL_FETCHES = 10;
+export {
+  CONTACTS_FULL_BUDGET_MAX_PAGES,
+  CONTACTS_SHORT_BUDGET_MAX_PAGES,
+  DEFAULT_CONTACT_DETAIL_CONCURRENCY,
+};
+export type {
+  ContactsBackgroundPrefetchResult,
+  ContactsBackgroundPrefetchStatus,
+  ContactsPrefetchBudget,
+};
 
-export type ContactsPrefetchBudget = 'short' | 'full';
+/**
+ * Bridges incremental `stores.contacts.prefetchBackground` step completions into
+ * `QueryClient` and persists compact launch snapshots immediately after each
+ * step so an OS background wake expiry never loses partial progress.
+ */
+function createContactsPrefetchStepBridge(
+  queryClient: QueryClient | undefined,
+  onPersistQueryKey: ((queryKey: QueryKey) => Promise<void>) | undefined,
+): ((step: ContactsPrefetchStepEvent) => Promise<void>) | undefined {
+  if (!queryClient) {
+    return undefined;
+  }
+  return async (step) => {
+    switch (step.kind) {
+      case 'address_books': {
+        const key = contactsQueryKeys.addressBooks();
+        queryClient.setQueryData(key, [...step.books]);
+        await onPersistQueryKey?.(key);
+        return;
+      }
+      case 'groups': {
+        const key = contactsQueryKeys.groups(step.bookIdsKey);
+        const groupsByBook: Record<string, GroupSummary[]> = {};
+        for (const [bookId, groups] of Object.entries(step.groupsByBook)) {
+          groupsByBook[bookId] = [...groups];
+        }
+        queryClient.setQueryData(key, groupsByBook);
+        await onPersistQueryKey?.(key);
+        return;
+      }
+      case 'index': {
+        const key = contactsQueryKeys.index(step.scopeKey, step.sort, step.groupId);
+        queryClient.setQueryData(key, step.index);
+        await onPersistQueryKey?.(key);
+        return;
+      }
+      case 'list': {
+        const key = contactsQueryKeys.list(step.scopeKey, step.sort, step.groupId, null);
+        queryClient.setQueryData<InfiniteData<ContactPageResult, string | null>>(key, {
+          pages: [...step.pages],
+          pageParams: [...step.pageParams],
+        });
+        await onPersistQueryKey?.(key);
+        return;
+      }
+      case 'detail': {
+        queryClient.setQueryData<ContactDetailResult>(
+          contactsQueryKeys.detail(step.contactId),
+          step.detail,
+        );
+        return;
+      }
+    }
+  };
+}
+
+function createIsDetailFreshInMemory(
+  queryClient: QueryClient | undefined,
+): ((contactId: string, expectedEtag: string | null) => boolean) | undefined {
+  if (!queryClient) {
+    return undefined;
+  }
+  return (contactId, expectedEtag) => {
+    const normalizedExpected = expectedEtag?.trim();
+    if (!normalizedExpected) {
+      return false;
+    }
+    const existing = queryClient.getQueryData<ContactDetailResult>(
+      contactsQueryKeys.detail(contactId),
+    );
+    return Boolean(existing && existing.etag.trim() === normalizedExpected);
+  };
+}
 
 export interface RunContactsBackgroundPrefetchOptions {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'contacts'>;
   readonly queryClient?: QueryClient;
   readonly hasUnifiedContacts?: boolean;
   readonly budget?: ContactsPrefetchBudget;
@@ -56,500 +117,68 @@ export interface RunContactsBackgroundPrefetchOptions {
   readonly targetContactIds?: readonly string[];
   /** Optional override for max pages per scope (primarily for deterministic cap tests). */
   readonly maxPagesPerScope?: number;
+  readonly onAppTooOld?: (details: AppTooOldDetails) => void;
 }
 
-export interface ContactsBackgroundPrefetchResult {
-  readonly booksCount: number;
-  readonly groupsCount: number;
-  readonly contactsCached: number;
-  readonly detailsHydrated: number;
-  readonly stoppedOnDiskFull: boolean;
-  readonly failedSteps: readonly string[];
+export interface RunContactsWarmupPrefetchOptions {
+  readonly stores: Pick<MobileAppStores, 'contacts'>;
+  readonly queryClient?: QueryClient;
+  readonly hasUnifiedContacts?: boolean;
+  /** Bounded worker concurrency for full Contact detail hydration (defaults to `6`). */
+  readonly detailConcurrency?: number;
+  /** Optional override for max pages per scope (primarily for deterministic cap tests). */
+  readonly maxPagesPerScope?: number;
+  readonly signal?: AbortSignal;
+  readonly now?: () => number;
+  readonly diskFullGuard?: DiskFullGuard;
+  readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
+  readonly onAppTooOld?: (details: AppTooOldDetails) => void;
 }
 
 /**
- * Prefetches `Address Book`s, `Contact Group`s, A-Z index, and contact list
- * metadata into `cache.db` (`cache_values` + `contacts_cached_items` + FTS5)
- * and `QueryClient`, even when the Contacts tab has never been visited (#1326).
- *
- * - Caps pagination on `'short'` daytime bursts so Contacts never starves other Apps.
- * - Never deletes cached contacts or group memberships when pagination hits the
- *   page cap with `has_more: true`, or for contacts concurrently cached after
- *   this run started.
- * - Preserves cached groups for any book whose groups request fails or aborts.
- * - Stops cleanly on disk-full (`SQLITE_FULL` / `ENOSPC`) errors.
+ * Thin snapshot-bridge adapter delegating periodic and inactive-tab delta
+ * Contacts background prefetch to `stores.contacts.prefetchBackground` and
+ * persisting each completed step's snapshot incrementally into `QueryClient` +
+ * `onPersistQueryKey`.
  */
-export async function runContactsBackgroundPrefetch(
+export function runContactsBackgroundPrefetch(
   options: RunContactsBackgroundPrefetchOptions,
 ): Promise<ContactsBackgroundPrefetchResult> {
-  const {
-    apiClient,
-    cacheStore,
-    queryClient,
-    hasUnifiedContacts = true,
-    signal,
-    onPersistQueryKey,
-  } = options;
-  const nowMs = (options.now ?? Date.now)();
-  const runStartedAtIso = new Date(nowMs).toISOString();
-  const budget: ContactsPrefetchBudget = options.budget ?? 'full';
-  const maxPagesPerScope =
-    options.maxPagesPerScope ??
-    (budget === 'short' ? CONTACTS_SHORT_BUDGET_MAX_PAGES : CONTACTS_FULL_BUDGET_MAX_PAGES);
-  const diskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
-
-  const failedSteps: string[] = [];
-  let booksCount = 0;
-  let groupsCount = 0;
-  let contactsCached = 0;
-  let detailsHydrated = 0;
-
-  const makeResult = (stoppedOnDiskFull: boolean): ContactsBackgroundPrefetchResult => ({
-    booksCount,
-    groupsCount,
-    contactsCached,
-    detailsHydrated,
-    stoppedOnDiskFull,
-    failedSteps,
+  return options.stores.contacts.prefetchBackground({
+    budget: options.budget,
+    maxPagesPerScope: options.maxPagesPerScope,
+    hasUnifiedContacts: options.hasUnifiedContacts,
+    targetContactIds: options.targetContactIds,
+    diskFullGuard: options.diskFullGuard,
+    signal: options.signal,
+    now: options.now,
+    onAppTooOld: options.onAppTooOld,
+    onStep: createContactsPrefetchStepBridge(options.queryClient, options.onPersistQueryKey),
   });
-
-  if (signal?.aborted || diskFullGuard.isDiskFull()) {
-    return makeResult(diskFullGuard.isDiskFull());
-  }
-
-  let books: AddressBook[] = [];
-  try {
-    books = await fetchAddressBooks(apiClient, { signal, cacheStore, diskFullGuard });
-    if (diskFullGuard.isDiskFull()) {
-      booksCount = books.length;
-      return makeResult(true);
-    }
-    booksCount = books.length;
-    if (queryClient && !signal?.aborted) {
-      queryClient.setQueryData(contactsQueryKeys.addressBooks(), books);
-      if (onPersistQueryKey) {
-        const persisted = await diskFullGuard.run(() =>
-          onPersistQueryKey(contactsQueryKeys.addressBooks()),
-        );
-        if (!persisted.ok) {
-          return makeResult(true);
-        }
-      }
-    }
-  } catch (error) {
-    if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-      return makeResult(true);
-    }
-    if (!signal?.aborted) {
-      failedSteps.push('address_books');
-    }
-    return makeResult(false);
-  }
-
-  if (books.length === 0) {
-    await writeCachedContactGroupsToDb(cacheStore, {}, { diskFullGuard, now: runStartedAtIso });
-    await reconcileCachedContacts(cacheStore, [], {
-      onlyAtOrBeforeCachedAt: runStartedAtIso,
-      priority: 'background',
-      diskFullGuard,
-    });
-    return makeResult(diskFullGuard.isDiskFull());
-  }
-
-  let groupsByBook: Record<string, GroupSummary[]> = {};
-  const bookIdsKey = books.map((b) => b.id).join(',');
-  try {
-    const groupsRes = await fetchAllContactGroupsWithStatus(apiClient, books, {
-      signal,
-      cacheStore,
-      diskFullGuard,
-    });
-    if (diskFullGuard.isDiskFull()) {
-      return makeResult(true);
-    }
-    groupsByBook = groupsRes.groupsByBook;
-    if (groupsRes.failedBookIds.length > 0 && !signal?.aborted) {
-      failedSteps.push('groups');
-    }
-    for (const list of Object.values(groupsByBook)) {
-      groupsCount += list.length;
-    }
-    if (queryClient && !signal?.aborted) {
-      queryClient.setQueryData(contactsQueryKeys.groups(bookIdsKey), groupsByBook);
-      if (onPersistQueryKey) {
-        const persisted = await diskFullGuard.run(() =>
-          onPersistQueryKey(contactsQueryKeys.groups(bookIdsKey)),
-        );
-        if (!persisted.ok) {
-          return makeResult(true);
-        }
-      }
-    }
-  } catch (error) {
-    if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-      return makeResult(true);
-    }
-    if (!signal?.aborted) {
-      failedSteps.push('groups');
-    }
-  }
-
-  const defaultScope = resolveDefaultContactsScope(books, hasUnifiedContacts);
-  const scopesToWarm: Exclude<ContactsScope, { readonly kind: 'trash' }>[] = [];
-  if (defaultScope && defaultScope.kind !== 'trash') {
-    scopesToWarm.push(defaultScope);
-  }
-  if (!defaultScope || defaultScope.kind !== 'all') {
-    for (const book of books) {
-      if (!scopesToWarm.some((s) => s.kind === 'book' && s.bookId === book.id)) {
-        scopesToWarm.push({ kind: 'book', bookId: book.id });
-      }
-    }
-  }
-
-  const observedIds = new Set<string>();
-  let allScopesCompleted = budget === 'full';
-
-  for (const scope of scopesToWarm) {
-    if (signal?.aborted || diskFullGuard.isDiskFull()) {
-      allScopesCompleted = false;
-      break;
-    }
-    const scopeKey = scope.kind === 'all' ? 'all' : scope.bookId;
-
-    // Fetch A-Z index for the scope.
-    try {
-      const index = await fetchContactsIndex(apiClient, {
-        scope,
-        sort: 'first',
-        signal,
-        cacheStore,
-        diskFullGuard,
-      });
-      if (diskFullGuard.isDiskFull()) {
-        contactsCached = observedIds.size;
-        return makeResult(true);
-      }
-      if (queryClient && !signal?.aborted) {
-        const indexKey = contactsQueryKeys.index(scopeKey, 'first', null);
-        queryClient.setQueryData(indexKey, index);
-        if (onPersistQueryKey) {
-          const persisted = await diskFullGuard.run(() => onPersistQueryKey(indexKey));
-          if (!persisted.ok) {
-            contactsCached = observedIds.size;
-            return makeResult(true);
-          }
-        }
-      }
-    } catch (error) {
-      if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-        contactsCached = observedIds.size;
-        return makeResult(true);
-      }
-      // Index is best-effort because readCachedContactsIndexFromDb can derive it from contacts_cached_items.
-    }
-
-    const pages: ContactPageResult[] = [];
-    const pageParams: (string | null)[] = [];
-    let cursor: string | null = null;
-    let scopeCompleted = false;
-
-    for (let pageIndex = 0; pageIndex < maxPagesPerScope; pageIndex += 1) {
-      if (signal?.aborted || diskFullGuard.isDiskFull()) {
-        break;
-      }
-      try {
-        const page = await fetchContactsPage(apiClient, {
-          scope,
-          sort: 'first',
-          cursor,
-          direction: 'after',
-          limit: CONTACTS_PAGE_SIZE,
-          signal,
-          cacheStore,
-          diskFullGuard,
-        });
-        if (diskFullGuard.isDiskFull()) {
-          contactsCached = observedIds.size;
-          return makeResult(true);
-        }
-        pages.push(page);
-        pageParams.push(cursor);
-        for (const item of page.items) {
-          observedIds.add(item.id);
-        }
-        if (!page.has_more || !page.next_cursor || page.next_cursor === cursor) {
-          scopeCompleted = true;
-          break;
-        }
-        cursor = page.next_cursor;
-      } catch (error) {
-        if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-          contactsCached = observedIds.size;
-          return makeResult(true);
-        }
-        if (!signal?.aborted) {
-          failedSteps.push(`contacts:${scopeKey}`);
-        }
-        break;
-      }
-    }
-
-    if (!scopeCompleted) {
-      allScopesCompleted = false;
-    }
-
-    if (pages.length > 0 && !signal?.aborted) {
-      const listKey = contactsQueryKeys.list(scopeKey, 'first', null, null);
-      if (queryClient) {
-        queryClient.setQueryData<InfiniteData<ContactPageResult, string | null>>(listKey, {
-          pages,
-          pageParams,
-        });
-        if (onPersistQueryKey) {
-          const persisted = await diskFullGuard.run(() => onPersistQueryKey(listKey));
-          if (!persisted.ok) {
-            contactsCached = observedIds.size;
-            return makeResult(true);
-          }
-        }
-      }
-    }
-  }
-
-  contactsCached = observedIds.size;
-
-  // Reconcile deleted contacts only after every scope paginated cleanly to the end
-  // (never when hitting maxPagesPerScope with has_more: true), and preserve any
-  // contact created/cached concurrently after this run started.
-  if (allScopesCompleted && !signal?.aborted && !diskFullGuard.isDiskFull()) {
-    const reconcileRes = await reconcileCachedContacts(cacheStore, [...observedIds], {
-      onlyAtOrBeforeCachedAt: runStartedAtIso,
-      priority: 'background',
-      diskFullGuard,
-    });
-    if (reconcileRes.stoppedOnDiskFull) {
-      return makeResult(true);
-    }
-  }
-
-  // On full budget, hydrate group memberships for groups with members so group views open offline.
-  if (budget === 'full' && !signal?.aborted && !diskFullGuard.isDiskFull()) {
-    for (const [bookId, groups] of Object.entries(groupsByBook)) {
-      for (const group of groups) {
-        if (signal?.aborted || diskFullGuard.isDiskFull()) {
-          break;
-        }
-        if (group.member_count === 0) {
-          await setCachedContactGroupMembers(cacheStore, group.id, [], {
-            addressBookId: bookId,
-            priority: 'background',
-            diskFullGuard,
-          });
-          continue;
-        }
-        try {
-          const memberIds: string[] = [];
-          let cursor: string | null = null;
-          let groupComplete = false;
-          for (let pageIdx = 0; pageIdx < maxPagesPerScope; pageIdx += 1) {
-            if (signal?.aborted || diskFullGuard.isDiskFull()) {
-              break;
-            }
-            const page = await fetchContactsPage(apiClient, {
-              scope: { kind: 'group', bookId, groupId: group.id },
-              sort: 'first',
-              cursor,
-              direction: 'after',
-              limit: CONTACTS_PAGE_SIZE,
-              signal,
-            });
-            for (const item of page.items) {
-              memberIds.push(item.id);
-            }
-            if (!page.has_more || !page.next_cursor || page.next_cursor === cursor) {
-              groupComplete = true;
-              break;
-            }
-            cursor = page.next_cursor;
-          }
-          if (groupComplete && !signal?.aborted) {
-            const setRes = await setCachedContactGroupMembers(cacheStore, group.id, memberIds, {
-              addressBookId: bookId,
-              priority: 'background',
-              diskFullGuard,
-            });
-            if (setRes.stoppedOnDiskFull) {
-              return makeResult(true);
-            }
-          }
-        } catch (error) {
-          if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-            return makeResult(true);
-          }
-          // Best-effort group membership hydration.
-        }
-      }
-    }
-  }
-
-  // Refresh specific changed contacts from foreground delta catch-up.
-  const uniqueTargetContactIds = Array.from(
-    new Set((options.targetContactIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0)),
-  ).slice(0, MAX_DELTA_CONTACT_DETAIL_FETCHES);
-
-  for (const contactId of uniqueTargetContactIds) {
-    if (signal?.aborted || diskFullGuard.isDiskFull()) {
-      break;
-    }
-    try {
-      const cached = await getCachedContact<ContactSummary, ContactDetailResult>(
-        cacheStore,
-        contactId,
-      ).catch(() => null);
-      if (cached?.detail && cached.etag && cached.detail.etag === cached.etag) {
-        continue;
-      }
-      const detail = await fetchContactDetail(apiClient, contactId, cacheStore, { signal });
-      if (!signal?.aborted) {
-        queryClient?.setQueryData(contactsQueryKeys.detail(contactId), detail);
-        detailsHydrated += 1;
-      }
-    } catch (error) {
-      if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-        return makeResult(true);
-      }
-      // Best-effort delta contact detail refresh.
-    }
-  }
-
-  return makeResult(diskFullGuard.isDiskFull());
 }
 
 /**
- * Reconciles `contacts` delete tombstones from `/api/v1/sync/changes` or SSE
- * `item.changed` against `contacts_cached_items` and cached address book / group
- * metadata. Stops cleanly on disk-full errors without throwing.
+ * Thin snapshot-bridge adapter delegating fast foreground sign-in Contacts
+ * warm-up to `stores.contacts.prefetchBackground` (full directory pagination +
+ * bounded-concurrency detail hydration skipping fresh ETags in `QueryClient`
+ * and SQLite, without unobserved sweeps or group-membership hydration).
  */
-export async function reconcileContactsBulkCacheForSyncChanges(
-  cacheStore: CacheStore,
-  changes: readonly SyncChangeItem[],
-  options?: {
-    readonly diskFullGuard?: DiskFullGuard;
-    readonly signal?: AbortSignal;
-  },
-): Promise<void> {
-  if (typeof cacheStore.withTransaction !== 'function') {
-    return;
-  }
-  const guard = options?.diskFullGuard;
-  const signal = options?.signal;
-  const shouldStop = (): boolean => Boolean(guard?.isDiskFull() || signal?.aborted);
-  const runGuarded = <T>(op: () => Promise<T>) =>
-    guard ? guard.run(op) : runWithDiskFullGuard(op);
-
-  if (shouldStop()) {
-    return;
-  }
-
-  const contactIdsToDelete: string[] = [];
-  const deletedBookIds = new Set<string>();
-  const deletedGroupIds = new Set<string>();
-
-  for (const change of changes) {
-    if (change.pillar.trim().toLowerCase() !== 'contacts') {
-      continue;
-    }
-    if (change.op.trim().toLowerCase() !== 'delete') {
-      continue;
-    }
-    const id = change.resource_id.trim();
-    if (!id) {
-      continue;
-    }
-    const resourceType = change.resource_type.trim().toLowerCase();
-    if (resourceType === 'contact') {
-      contactIdsToDelete.push(id);
-    } else if (resourceType === 'address_book') {
-      deletedBookIds.add(id);
-    } else if (resourceType === 'contact_group' || resourceType === 'group') {
-      deletedGroupIds.add(id);
-    }
-  }
-
-  if (contactIdsToDelete.length > 0 && !shouldStop()) {
-    await runGuarded(() => deleteCachedContacts(cacheStore, contactIdsToDelete)).catch(
-      () => undefined,
-    );
-  }
-  for (const bookId of deletedBookIds) {
-    if (shouldStop()) {
-      return;
-    }
-    await runGuarded(() => deleteCachedContactsByAddressBook(cacheStore, bookId)).catch(
-      () => undefined,
-    );
-  }
-  if (deletedBookIds.size > 0 && !shouldStop()) {
-    const cachedBooks = await readCachedAddressBooksFromDb(cacheStore).catch(() => []);
-    const remainingBooks = cachedBooks.filter((b) => !deletedBookIds.has(b.id));
-    if (remainingBooks.length !== cachedBooks.length) {
-      await writeCachedAddressBooksToDb(
-        cacheStore,
-        remainingBooks,
-        guard ? { diskFullGuard: guard } : undefined,
-      ).catch(() => undefined);
-    }
-    if (shouldStop()) {
-      return;
-    }
-    const cachedGroups: Record<string, GroupSummary[]> = await readCachedContactGroupsFromDb(
-      cacheStore,
-    ).catch((): Record<string, GroupSummary[]> => ({}));
-    let groupsMutated = false;
-    for (const bookId of deletedBookIds) {
-      if (Object.hasOwn(cachedGroups, bookId)) {
-        delete cachedGroups[bookId];
-        groupsMutated = true;
-      }
-    }
-    if (groupsMutated) {
-      await writeCachedContactGroupsToDb(
-        cacheStore,
-        cachedGroups,
-        guard ? { diskFullGuard: guard } : undefined,
-      ).catch(() => undefined);
-    }
-  }
-  if (deletedGroupIds.size > 0 && !shouldStop()) {
-    for (const groupId of deletedGroupIds) {
-      if (shouldStop()) {
-        return;
-      }
-      await runGuarded(() => removeGroupFromCachedContacts(cacheStore, groupId)).catch(
-        () => undefined,
-      );
-    }
-    if (shouldStop()) {
-      return;
-    }
-    const cachedGroups: Record<string, GroupSummary[]> = await readCachedContactGroupsFromDb(
-      cacheStore,
-    ).catch((): Record<string, GroupSummary[]> => ({}));
-    let groupsMutated = false;
-    for (const [bookId, list] of Object.entries(cachedGroups)) {
-      const next = list.filter((g) => !deletedGroupIds.has(g.id));
-      if (next.length !== list.length) {
-        cachedGroups[bookId] = next;
-        groupsMutated = true;
-      }
-    }
-    if (groupsMutated) {
-      await writeCachedContactGroupsToDb(
-        cacheStore,
-        cachedGroups,
-        guard ? { diskFullGuard: guard } : undefined,
-      ).catch(() => undefined);
-    }
-  }
+export function runContactsWarmupPrefetch(
+  options: RunContactsWarmupPrefetchOptions,
+): Promise<ContactsBackgroundPrefetchResult> {
+  return options.stores.contacts.prefetchBackground({
+    budget: 'full',
+    maxPagesPerScope: options.maxPagesPerScope,
+    hasUnifiedContacts: options.hasUnifiedContacts,
+    sweepUnobserved: false,
+    hydrateGroupMemberships: false,
+    hydrateAllDetails: true,
+    detailConcurrency: options.detailConcurrency ?? DEFAULT_CONTACT_DETAIL_CONCURRENCY,
+    isDetailFreshInMemory: createIsDetailFreshInMemory(options.queryClient),
+    diskFullGuard: options.diskFullGuard,
+    signal: options.signal,
+    now: options.now,
+    onAppTooOld: options.onAppTooOld,
+    onStep: createContactsPrefetchStepBridge(options.queryClient, options.onPersistQueryKey),
+  });
 }

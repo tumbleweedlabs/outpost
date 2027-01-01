@@ -20,6 +20,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
 import type { CalendarResource } from '@/calendar-primitives';
+import { createStaticWorkspaceRuntime, WorkspaceRuntimeProvider } from '@/core';
+import { createTestMobileAppStores } from '@/core/runtime/test-harness';
 import {
   AppShell,
   closeAllOverlayDetails,
@@ -34,13 +36,17 @@ import {
   type PendingChangesEngine,
   type QueueAuthSession,
 } from '@/queue';
+import { buildDefaultSaveAsNewCalendarEventInput } from '@/queue/SyncIssuesSheet';
 import {
   createDurableWave2StagingStore,
+  openCacheDatabase,
   openDurableDatabase,
+  upsertContactSearchItems,
   type DurableStore,
   type DurableWave2StagingStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createOfflineSearchStore, type OfflineSearchStore } from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import {
   ThemeProvider,
@@ -58,6 +64,7 @@ import {
   CalendarEventEditorSheet,
   buildCalendarEventPatchDelta,
   buildCalendarRecurrencePatchField,
+  clearRecentAttendeeEmails,
   type CalendarEventEditorDraft,
 } from './CalendarEventEditorSheet';
 import { CalendarQuickCreateSheet } from './CalendarQuickCreateSheet';
@@ -267,6 +274,7 @@ async function createRealQueueHarness(options?: { readonly capabilities?: readon
 
 afterEach(async () => {
   await cleanup();
+  clearRecentAttendeeEmails();
   resetToastStore();
   jest.restoreAllMocks();
 });
@@ -989,6 +997,25 @@ describe('Slice 4: CalendarQuickCreateSheet -> "More options" handoff & Calendar
         hasExternalAttendees: true,
         notifyAttendees: true,
         patch: { summary: 'Partner Review (Updated)' },
+        recoverySnapshot: {
+          calendar_id: syncedEvent.calendar_id,
+          summary: syncedEvent.summary,
+          start: syncedEvent.wall_start,
+          end: syncedEvent.wall_end,
+          timezone: syncedEvent.timezone,
+          description: syncedEvent.description,
+          location: syncedEvent.location,
+          attendees: ['partner@external.example'],
+        },
+      });
+      // Title-only offline editor edit recovers valid wall-time create payload (no Z/offset).
+      const titleOnlyRecovered = buildDefaultSaveAsNewCalendarEventInput(snap.items[0]!);
+      expect(titleOnlyRecovered?.event).toMatchObject({
+        calendar_id: syncedEvent.calendar_id,
+        summary: 'Partner Review (Updated)',
+        start: '2026-12-09T23:00:00',
+        end: '2026-12-10T00:00:00',
+        timezone: 'Asia/Tokyo',
       });
     } finally {
       await harness.dispose();
@@ -2841,5 +2868,414 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
     await fireEvent.press(screen.getByTestId('calendar-editor-calendar-trigger'));
     expect(screen.getByTestId('calendar-editor-calendar-modal-grab-handle')).toBeTruthy();
     expect(screen.getByTestId('calendar-editor-calendar-option-cal_work')).toBeTruthy();
+  });
+
+  it('populates durable recoverySnapshot on offline Event Detail Move to Calendar for post-eviction Save as new recovery (#1712)', async () => {
+    const harness = await createRealQueueHarness();
+    try {
+      const targetCalendar: CalendarResource = {
+        ...WORK_CAL,
+        id: 'cal_personal',
+        name: 'Personal',
+        color: '#16a34a',
+      };
+      const eventDoc = makeEventDocument({
+        id: 'evt_detail_move_offline',
+        calendar_id: WORK_CAL.id,
+        summary: 'Quarterly Offsite',
+        start: '2026-12-10T14:00:00Z',
+        end: '2026-12-10T15:30:00Z',
+        wall_start: '2026-12-10T06:00:00',
+        wall_end: '2026-12-10T07:30:00',
+        timezone: 'America/Los_Angeles',
+        description: 'Bring slides and Q4 review deck.',
+        location: 'Room 402',
+        attendees: ['maya@outpost.example'],
+        attendee_statuses: [{ email: 'maya@outpost.example', name: 'Maya', status: 'accepted' }],
+        recurring: false,
+      });
+
+      await renderWithProviders(
+        <CalendarEventDetailPane
+          eventDocument={eventDoc}
+          calendars={[WORK_CAL, targetCalendar]}
+          isOffline
+          queueEngine={harness.engine}
+          wave2StagingStore={harness.stagingStore}
+        />,
+      );
+
+      await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
+      await fireEvent.press(
+        await screen.findByTestId('calendar-detail-actions-sheet-action-move-calendar'),
+      );
+      expect(await screen.findByTestId('calendar-detail-move-calendar-sheet')).toBeTruthy();
+      await fireEvent.press(
+        screen.getByTestId(`calendar-detail-move-calendar-sheet-action-${targetCalendar.id}`),
+      );
+
+      await waitFor(async () => {
+        const pending = await harness.durableStore.listPendingChanges();
+        expect(pending).toHaveLength(1);
+      });
+
+      const [queued] = await harness.durableStore.listPendingChanges();
+      expect(queued?.action).toBe(CALENDAR_PENDING_ACTIONS.EVENT_PATCH);
+      expect(queued?.payload).toMatchObject({
+        serverEventId: eventDoc.id,
+        patch: { calendar_id: targetCalendar.id },
+        recoverySnapshot: {
+          calendar_id: WORK_CAL.id,
+          summary: 'Quarterly Offsite',
+          start: '2026-12-10T06:00:00',
+          end: '2026-12-10T07:30:00',
+          timezone: 'America/Los_Angeles',
+          description: 'Bring slides and Q4 review deck.',
+          location: 'Room 402',
+          attendees: ['maya@outpost.example'],
+        },
+      });
+
+      // Even with zero cached rows (no cachedEvent option), Sync Issues builds a valid wall-time
+      // Save as new create payload targeting the destination calendar with all original event details.
+      const recovered = buildDefaultSaveAsNewCalendarEventInput(queued!);
+      expect(recovered?.event).toMatchObject({
+        calendar_id: targetCalendar.id,
+        summary: 'Quarterly Offsite',
+        start: '2026-12-10T06:00:00',
+        end: '2026-12-10T07:30:00',
+        timezone: 'America/Los_Angeles',
+        description: 'Bring slides and Q4 review deck.',
+        location: 'Room 402',
+        attendees: ['maya@outpost.example'],
+      });
+    } finally {
+      await harness.dispose();
+    }
+  });
+});
+
+describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via stores.search.searchContacts', () => {
+  it('routes offline attendee lookup through activeWorkspace.stores.search.searchContacts with safe FTS5 escaping and diacritic folding (#1726)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-cal-1726-'));
+    const { store: seededCache } = await openCacheDatabase({
+      dbPath: path.join(dir, 'seeded-cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const { store: emptyCache } = await openCacheDatabase({
+      dbPath: path.join(dir, 'empty-cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    try {
+      await upsertContactSearchItems(seededCache, [
+        {
+          contactId: 'cnt_jose',
+          addressBookId: 'ab_work',
+          displayName: 'José Álvarez',
+          firstName: 'José',
+          lastName: 'Álvarez',
+          organization: 'Fjord Labs',
+          emails: ['jose.alvarez@fjord.example'],
+        },
+        {
+          contactId: 'cnt_renee',
+          addressBookId: 'ab_work',
+          displayName: 'Renée Müller',
+          firstName: 'Renée',
+          lastName: 'Müller',
+          organization: 'Café Nord',
+          emails: ['renee.muller@cafe.example'],
+        },
+        {
+          contactId: 'cnt_elodie',
+          addressBookId: 'ab_work',
+          displayName: '',
+          firstName: 'Élodie',
+          lastName: 'Gómez',
+          organization: 'Nordic Ops',
+          emails: ['elodie@nordic.example'],
+        },
+      ]);
+
+      const realSearchStore = createOfflineSearchStore({ cache: seededCache });
+      const searchContactsSpy = jest.fn<
+        ReturnType<OfflineSearchStore['searchContacts']>,
+        Parameters<OfflineSearchStore['searchContacts']>
+      >((q, opts) => realSearchStore.searchContacts(q, opts));
+      const runtime = createStaticWorkspaceRuntime({
+        activeWorkspace: {
+          stores: createTestMobileAppStores({
+            search: {
+              ...realSearchStore,
+              searchContacts: searchContactsSpy,
+            },
+          }),
+        },
+      });
+
+      await renderWithProviders(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <CalendarEventEditorSheet
+            visible
+            mode="create"
+            calendars={[WORK_CAL]}
+            cacheStore={emptyCache}
+            isOffline
+            onClose={jest.fn()}
+          />
+        </WorkspaceRuntimeProvider>,
+      );
+
+      const input = screen.getByTestId('calendar-editor-attendee-input');
+
+      // 1) Diacritic folding: ASCII query "jose alv" matches "José Álvarez" via real FTS5.
+      await fireEvent.changeText(input, 'jose alv');
+      const joseRow = await screen.findByTestId(
+        'calendar-editor-attendee-suggestion-jose.alvarez@fjord.example',
+      );
+      expect(within(joseRow).getByText('José Álvarez')).toBeTruthy();
+      expect(searchContactsSpy).toHaveBeenCalledWith('jose alv', { limit: 8 });
+
+      await fireEvent.press(joseRow);
+      expect(
+        screen.getByTestId('calendar-editor-attendee-chip-jose.alvarez@fjord.example'),
+      ).toBeTruthy();
+      expect(screen.getByTestId('calendar-editor-attendee-input').props.value).toBe('');
+
+      // 2) Safe FTS5 query escaping + diacritic folding with quotes, operators, and punctuation.
+      const ftsQuery = '"Renée":^ (Müller)* — !!!';
+      await fireEvent.changeText(screen.getByTestId('calendar-editor-attendee-input'), ftsQuery);
+      const reneeRow = await screen.findByTestId(
+        'calendar-editor-attendee-suggestion-renee.muller@cafe.example',
+      );
+      expect(within(reneeRow).getByText('Renée Müller')).toBeTruthy();
+      expect(searchContactsSpy).toHaveBeenCalledWith(ftsQuery, { limit: 8 });
+
+      // 3) Diacritic folding with firstName/lastName fallback when displayName is blank.
+      await fireEvent.changeText(
+        screen.getByTestId('calendar-editor-attendee-input'),
+        'elodie gom',
+      );
+      const elodieRow = await screen.findByTestId(
+        'calendar-editor-attendee-suggestion-elodie@nordic.example',
+      );
+      expect(within(elodieRow).getByText('Élodie Gómez')).toBeTruthy();
+      expect(searchContactsSpy).toHaveBeenCalledWith('elodie gom', { limit: 8 });
+
+      // 4) Punctuation / FTS5-operator-only input resolves cleanly to [] without throwing.
+      const punctuationQuery = 'NOT (OR) : ^ * ---';
+      await fireEvent.changeText(
+        screen.getByTestId('calendar-editor-attendee-input'),
+        punctuationQuery,
+      );
+      await waitFor(() => {
+        expect(searchContactsSpy).toHaveBeenCalledWith(punctuationQuery, { limit: 8 });
+      });
+      const punctuationCallIndex = searchContactsSpy.mock.calls.findLastIndex(
+        ([queryArg]) => queryArg === punctuationQuery,
+      );
+      const punctuationResult = searchContactsSpy.mock.results[punctuationCallIndex]?.value;
+      await act(async () => {
+        await expect(punctuationResult).resolves.toEqual([]);
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('calendar-editor-attendee-suggestions')).toBeNull();
+      });
+    } finally {
+      await seededCache.close();
+      await emptyCache.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports explicit searchStore prop override for isolated sheet tests without WorkspaceRuntimeProvider (#1726)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-cal-1726-prop-'));
+    const { store: cache } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    try {
+      await upsertContactSearchItems(cache, [
+        {
+          contactId: 'cnt_chloe',
+          addressBookId: 'ab_personal',
+          displayName: 'Chloé Beaumont',
+          firstName: 'Chloé',
+          lastName: 'Beaumont',
+          organization: 'Atelier',
+          emails: ['chloe@atelier.example'],
+        },
+      ]);
+
+      const realSearchStore = createOfflineSearchStore({ cache });
+      const overrideSpy = jest.fn<
+        ReturnType<OfflineSearchStore['searchContacts']>,
+        Parameters<OfflineSearchStore['searchContacts']>
+      >((q, opts) => realSearchStore.searchContacts(q, opts));
+      const overrideStore: OfflineSearchStore = {
+        ...realSearchStore,
+        searchContacts: overrideSpy,
+      };
+
+      await renderWithProviders(
+        <CalendarEventEditorSheet
+          visible
+          mode="create"
+          calendars={[WORK_CAL]}
+          searchStore={overrideStore}
+          isOffline
+          onClose={jest.fn()}
+        />,
+      );
+
+      await fireEvent.changeText(screen.getByTestId('calendar-editor-attendee-input'), 'chloe');
+      const chloeRow = await screen.findByTestId(
+        'calendar-editor-attendee-suggestion-chloe@atelier.example',
+      );
+      expect(within(chloeRow).getByText('Chloé Beaumont')).toBeTruthy();
+      expect(overrideSpy).toHaveBeenCalledWith('chloe', { limit: 8 });
+    } finally {
+      await cache.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to stores.search.searchContacts when online contacts search fails (#1726)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-cal-1726-fallback-'));
+    const { store: cache } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    try {
+      await upsertContactSearchItems(cache, [
+        {
+          contactId: 'cnt_chloe',
+          addressBookId: 'ab_personal',
+          displayName: 'Chloé Beaumont',
+          firstName: 'Chloé',
+          lastName: 'Beaumont',
+          organization: 'Atelier',
+          emails: ['chloe@atelier.example'],
+        },
+      ]);
+
+      const realSearchStore = createOfflineSearchStore({ cache });
+      const searchContactsSpy = jest.fn<
+        ReturnType<OfflineSearchStore['searchContacts']>,
+        Parameters<OfflineSearchStore['searchContacts']>
+      >((q, opts) => realSearchStore.searchContacts(q, opts));
+      const failingApiClient = {
+        GET: jest.fn(async () => ({
+          data: undefined,
+          error: { title: 'Unavailable' },
+          response: { ok: false, status: 503, headers: new Headers() },
+        })),
+      } as unknown as OutpostApiClient;
+
+      await renderWithProviders(
+        <CalendarEventEditorSheet
+          visible
+          mode="create"
+          calendars={[WORK_CAL]}
+          apiClient={failingApiClient}
+          searchStore={{
+            ...realSearchStore,
+            searchContacts: searchContactsSpy,
+          }}
+          isOffline={false}
+          onClose={jest.fn()}
+        />,
+      );
+
+      await fireEvent.changeText(screen.getByTestId('calendar-editor-attendee-input'), 'chloe');
+      const chloeRow = await screen.findByTestId(
+        'calendar-editor-attendee-suggestion-chloe@atelier.example',
+      );
+      expect(within(chloeRow).getByText('Chloé Beaumont')).toBeTruthy();
+      expect(searchContactsSpy).toHaveBeenCalledWith('chloe', { limit: 8 });
+    } finally {
+      await cache.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('suppresses offline contact lookup when searchStore={null} even if legacy cacheStore and workspace stores.search are present (#1726)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-cal-1726-null-'));
+    const { store: cache } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    try {
+      await upsertContactSearchItems(cache, [
+        {
+          contactId: 'cnt_chloe',
+          addressBookId: 'ab_personal',
+          displayName: 'Chloé Beaumont',
+          firstName: 'Chloé',
+          lastName: 'Beaumont',
+          organization: 'Atelier',
+          emails: ['chloe@atelier.example'],
+        },
+      ]);
+
+      const realSearchStore = createOfflineSearchStore({ cache });
+      const workspaceSpy = jest.fn<
+        ReturnType<OfflineSearchStore['searchContacts']>,
+        Parameters<OfflineSearchStore['searchContacts']>
+      >((q, opts) => realSearchStore.searchContacts(q, opts));
+      const runtime = createStaticWorkspaceRuntime({
+        activeWorkspace: {
+          stores: createTestMobileAppStores({
+            search: {
+              ...realSearchStore,
+              searchContacts: workspaceSpy,
+            },
+          }),
+        },
+      });
+
+      await renderWithProviders(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <CalendarEventEditorSheet
+            visible
+            mode="create"
+            calendars={[WORK_CAL]}
+            cacheStore={cache}
+            searchStore={null}
+            isOffline
+            onClose={jest.fn()}
+          />
+        </WorkspaceRuntimeProvider>,
+      );
+
+      // Seed a recent attendee via the public UI so we can wait on an observable suggestion
+      // settling without relying on internal query keys or wall-clock waits.
+      await fireEvent.changeText(
+        screen.getByTestId('calendar-editor-attendee-input'),
+        'chloe.recent@partner.example',
+      );
+      await fireEvent(screen.getByTestId('calendar-editor-attendee-input'), 'submitEditing');
+      await fireEvent.press(
+        screen.getByTestId('calendar-editor-attendee-remove-chloe.recent@partner.example'),
+      );
+
+      await fireEvent.changeText(screen.getByTestId('calendar-editor-attendee-input'), 'chloe');
+      expect(
+        await screen.findByTestId(
+          'calendar-editor-attendee-suggestion-chloe.recent@partner.example',
+        ),
+      ).toBeTruthy();
+      expect(workspaceSpy).not.toHaveBeenCalled();
+      expect(
+        screen.queryByTestId('calendar-editor-attendee-suggestion-chloe@atelier.example'),
+      ).toBeNull();
+    } finally {
+      await cache.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

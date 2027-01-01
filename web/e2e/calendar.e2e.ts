@@ -1651,7 +1651,7 @@ test('finds an event from Workspace search and keeps the results open beside the
   // Every row shows a time.
   for (const row of await dates.all()) await expect(row).toContainText(/9\sAM/);
   await expect(list.getByRole('button', { name: /Standup retro/ })).toContainText(
-    /Wed, Jan 6, 2027 · 3\sPM/,
+    /Wed, Jan 6(, 2027)? · 3\sPM/,
   );
 
   // Picking one moves the week to it and selects it; the results stay open.

@@ -146,7 +146,7 @@ export type LegacyPillarBulkReconciler = (
 ) => Promise<void>;
 
 /**
- * Optional injected legacy bulk reconcilers for not-yet-migrated Apps (Specs 12–16).
+ * Optional injected legacy bulk reconcilers for not-yet-migrated Apps (Specs 13–16).
  * Composed outside `mobile/src/stores/**` (e.g. `live-runtime.ts`) so `stores/**`
  * never imports `sync/`. Automatically skipped for any App that provides a
  * `storeDelegates[app]` delegate.

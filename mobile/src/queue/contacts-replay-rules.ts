@@ -1,5 +1,5 @@
 import type { PendingChangeRecord } from '../storage/durable-db';
-import { evictContactSearchItems } from '../storage/search-index';
+import type { ContactsReadThroughStore } from '../stores/contacts';
 import type { PendingChangesEngine } from './engine';
 import { classifyHttpReplayResponse } from './registry';
 import type {
@@ -78,7 +78,21 @@ export async function enqueueContactDelete(
   });
 }
 
-export function registerContactsReplayRules(registry: PendingChangesRegistry): () => void {
+export interface ContactsReplayRulesDeps {
+  /**
+   * Optional foreground Contacts read-through store (`stores.contacts`).
+   * Provided by foreground session lifecycle so `contacts.contact.delete`
+   * `onSuccessCache` atomically evicts bulk cache, FTS5 search index, recent
+   * activity, and stale A–Z index keys while fencing `contactId`.
+   * Omitted on cold headless `pending_flush` wakes where `cache.db` stays unopened.
+   */
+  readonly contactsStore?: Pick<ContactsReadThroughStore, 'evictContacts'>;
+}
+
+export function registerContactsReplayRules(
+  registry: PendingChangesRegistry,
+  deps?: ContactsReplayRulesDeps,
+): () => void {
   const deleteRule: PendingActionReplayRule<ContactDeletePayload> = {
     action: CONTACTS_PENDING_ACTIONS.CONTACT_DELETE,
     description:
@@ -133,10 +147,10 @@ export function registerContactsReplayRules(registry: PendingChangesRegistry): (
       }
       return outcome;
     },
-    onSuccessCache: async (cache, record) => {
-      const contactId = record.payload?.contactId?.trim() || record.entityId;
-      if (contactId) {
-        await evictContactSearchItems(cache, [contactId]).catch(() => undefined);
+    onSuccessCache: async (_cache, record) => {
+      const contactId = record.payload?.contactId?.trim() || record.entityId?.trim();
+      if (contactId && deps?.contactsStore) {
+        await deps.contactsStore.evictContacts([contactId]).catch(() => undefined);
       }
     },
   };

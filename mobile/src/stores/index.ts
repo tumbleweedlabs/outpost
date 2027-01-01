@@ -1,4 +1,6 @@
 import type { CreateAppStoresContext, MobileAppStores } from '../core/runtime/app-stores';
+import { createCalendarReadThroughStore } from './calendar';
+import { createContactsReadThroughStore } from './contacts';
 import {
   createStoreCoreBundle,
   createSyncReconcileCoordinator,
@@ -12,6 +14,8 @@ import { createDriveReadThroughStore, type DriveReadThroughStore } from './drive
 import { createOfflineSearchStore } from './search';
 import { createTasksReadThroughStore } from './tasks';
 
+export * from './calendar';
+export * from './contacts';
 export * from './core';
 export * from './drive';
 export * from './search';
@@ -19,12 +23,10 @@ export * from './tasks';
 
 /**
  * Pre-wired optional per-App read-through store slots populated progressively
- * across Specs 12, 13, 15, and 16 (Calendar, Contacts, Notes, Email).
+ * across Specs 15–16 (Notes, Email).
  */
 export interface OptionalMobileAppStoreSlots {
   readonly mail?: unknown;
-  readonly calendar?: unknown;
-  readonly contacts?: unknown;
   readonly notes?: unknown;
 }
 
@@ -33,10 +35,10 @@ export interface CreateMobileAppStoresOptions {
   readonly core?: CreateStoreCoreBundleOptions;
   /** Optional default chunk size for `reconcileSyncChanges` transactions. */
   readonly defaultChunkSize?: number;
-  /** Pre-wired optional per-App store reconciliation delegates (Specs 12–16). */
+  /** Pre-wired optional per-App store reconciliation delegates (Specs 15–16). */
   readonly storeDelegates?: SyncReconcileStoreDelegates;
   /**
-   * Optional injected legacy bulk reconcilers (Mail, Calendar, Contacts)
+   * Optional injected legacy bulk reconciler (Mail)
    * composed outside `mobile/src/stores/**` so `stores/**` never imports `sync/`.
    */
   readonly legacyBulkReconcilers?: LegacyBulkReconcilerDelegates;
@@ -46,15 +48,15 @@ export interface CreateMobileAppStoresOptions {
   readonly onDriveLiveUpserts?: DriveLiveUpsertHook;
   /** Optional observer for non-disk-full background cache write failures. */
   readonly onBackgroundError?: (error: unknown) => void;
-  /** Pre-wired optional per-App read-through store instances (Specs 12, 13, 15, 16). */
+  /** Pre-wired optional per-App read-through store instances (Specs 15–16). */
   readonly appStores?: OptionalMobileAppStoreSlots;
 }
 
 /**
  * Assembles an isolated, session-scoped `MobileAppStores` bundle for one
  * `(Instance, User)` workspace (`ADR-0036`), wiring `StoreCoreBundle`,
- * `stores.search`, `stores.tasks`, `stores.drive`, `stores.reconcileSyncChanges`,
- * and `stores.markSyncTombstones`.
+ * `stores.search`, `stores.calendar`, `stores.tasks`, `stores.contacts`,
+ * `stores.drive`, `stores.reconcileSyncChanges`, and `stores.markSyncTombstones`.
  */
 export function createMobileAppStores(
   ctx: CreateAppStoresContext,
@@ -71,11 +73,26 @@ export function createMobileAppStores(
 
   const core = createStoreCoreBundle(ctx, coreOptions);
   const search = createOfflineSearchStore({ cache: core.cache });
+  const calendar = createCalendarReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getCapabilities: ctx.getCapabilities,
+    getPreferences: ctx.getPreferences,
+    ...(onBackgroundError ? { onBackgroundError } : {}),
+  });
   const tasks = createTasksReadThroughStore({
     core,
     apiClient: ctx.apiClient,
     backgroundApiClient: ctx.backgroundApiClient,
     getPreferences: ctx.getPreferences,
+    ...(onBackgroundError ? { onBackgroundError } : {}),
+  });
+  const contacts = createContactsReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getCapabilities: ctx.getCapabilities,
     ...(onBackgroundError ? { onBackgroundError } : {}),
   });
 
@@ -89,7 +106,9 @@ export function createMobileAppStores(
     defaultChunkSize: options?.defaultChunkSize,
     storeDelegates: {
       ...options?.storeDelegates,
+      calendar: options?.storeDelegates?.calendar ?? calendar.reconcileSyncChanges,
       tasks: options?.storeDelegates?.tasks ?? tasks.reconcileSyncChanges,
+      contacts: options?.storeDelegates?.contacts ?? contacts.reconcileSyncChanges,
       drive:
         options?.storeDelegates?.drive ??
         ((change, context) => driveRef!.reconcileSyncChanges(change, context)),
@@ -115,14 +134,14 @@ export function createMobileAppStores(
   const appStores = options?.appStores;
   const stores: MobileAppStores = {
     search,
+    calendar,
     tasks,
+    contacts,
     drive,
     reconcileSyncChanges: (changes, reconcileOptions) =>
       coordinator.reconcileSyncChanges(changes, reconcileOptions),
     markSyncTombstones: (changes) => coordinator.markSyncTombstones(changes),
     ...(appStores?.mail !== undefined ? { mail: appStores.mail } : {}),
-    ...(appStores?.calendar !== undefined ? { calendar: appStores.calendar } : {}),
-    ...(appStores?.contacts !== undefined ? { contacts: appStores.contacts } : {}),
     ...(appStores?.notes !== undefined ? { notes: appStores.notes } : {}),
   };
 

@@ -22,45 +22,24 @@ function loadMailInvalidation() {
   return require('../../sync/invalidation') as typeof import('../../sync/invalidation');
 }
 
-function loadCalendarBackgroundPrefetch() {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../sync/calendar-background-prefetch') as typeof import('../../sync/calendar-background-prefetch');
-}
-
-function loadContactsBackgroundPrefetch() {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../sync/contacts-background-prefetch') as typeof import('../../sync/contacts-background-prefetch');
-}
-
 /**
- * Builds the remaining legacy bulk-cache reconciler delegates (Mail, Calendar,
- * Contacts) outside `mobile/src/stores/**` so `stores/**` stays strictly free
- * of `sync/` imports while foreground and headless sync reconciliation evict
- * legacy offline tables cleanly and propagate disk-full errors & aborts.
- * Tasks and Drive reconcile in Phase 1 via `stores.tasks` and `stores.drive`.
+ * Builds the remaining legacy bulk-cache reconciler delegate (Mail) outside
+ * `mobile/src/stores/**` so `stores/**` stays strictly free of `sync/` imports
+ * while foreground and headless sync reconciliation evict legacy offline tables
+ * cleanly and propagate disk-full errors & aborts.
+ * Calendar, Tasks, Contacts, and Drive reconcile atomically via their
+ * read-through store delegates.
  */
 export function createLiveLegacyBulkReconcilers(): LegacyBulkReconcilerDelegates {
   return {
     mail: (cache, changes, options) =>
       loadMailInvalidation().reconcileMailBulkCacheForSyncChanges(cache, changes, options),
-    calendar: (cache, changes, options) =>
-      loadCalendarBackgroundPrefetch().reconcileCalendarBulkCacheForSyncChanges(
-        cache,
-        changes,
-        options,
-      ),
-    contacts: (cache, changes, options) =>
-      loadContactsBackgroundPrefetch().reconcileContactsBulkCacheForSyncChanges(
-        cache,
-        changes,
-        options,
-      ),
   };
 }
 
 /**
  * Production `createAppStores` factory composing `createMobileAppStores` with
- * the remaining injected legacy bulk reconcilers (Mail, Calendar, Contacts)
+ * the remaining injected legacy bulk reconciler (Mail)
  * identically for foreground sessions and cold headless background wakes.
  */
 export function createLiveMobileAppStores(

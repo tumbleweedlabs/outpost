@@ -6,7 +6,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import { DEFAULT_APP_PREFERENCES, type MobileAppStores } from '../core/runtime/app-stores';
-import { CALENDAR_QUERY_KEYS } from '../screens/calendar/calendar-queries';
+import { CALENDAR_QUERY_KEYS } from '../calendar-primitives/query-keys';
 import {
   MAIL_QUERY_KEYS,
   readCachedMailFollowUpCounts,
@@ -29,7 +29,6 @@ import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import { createMobileAppStores } from '../stores';
 import { TASKS_QUERY_KEYS } from '../tasks';
 
-import { reconcileCalendarBulkCacheForSyncChanges } from './calendar-background-prefetch';
 import { reconcileMailBulkCacheForSyncChanges } from './invalidation';
 import { runVisiblePushWarmPrefetch } from './visible-push-warm';
 
@@ -57,8 +56,6 @@ function createVisiblePushTestStores(
     {
       legacyBulkReconcilers: {
         mail: (cache, changes, opts) => reconcileMailBulkCacheForSyncChanges(cache, changes, opts),
-        calendar: (cache, changes, opts) =>
-          reconcileCalendarBulkCacheForSyncChanges(cache, changes, opts),
       },
     },
   );
@@ -353,7 +350,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
                   {
                     id: 'evt_standup',
                     calendar_id: 'cal_work',
-                    title: 'Weekly Standup',
+                    summary: 'Weekly Standup',
                     start: '2026-12-24T17:00:00Z',
                     end: '2026-12-24T17:30:00Z',
                     all_day: false,
@@ -374,7 +371,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
               data: {
                 id: 'evt_standup',
                 calendar_id: 'cal_work',
-                title: recId ? 'Weekly Standup (Dec 24)' : 'Weekly Standup',
+                summary: recId ? 'Weekly Standup (Dec 24)' : 'Weekly Standup',
                 start: '2026-12-24T17:00:00Z',
                 end: '2026-12-24T17:30:00Z',
                 all_day: false,
@@ -389,6 +386,10 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       } as unknown as OutpostApiClient;
 
       const stores = createVisiblePushTestStores(store, apiClient);
+      const cachedOccKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-01', '2027-01-01', 'UTC');
+      queryClient.setQueryData(cachedOccKey, { items: [], incomplete: false });
+      const persistedCalendarKeys: (readonly unknown[])[] = [];
+
       const result = await runVisiblePushWarmPrefetch({
         eventType: 'calendar_reminder',
         reference: 'prf_cal_001',
@@ -398,6 +399,9 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         queryClient,
         timezone: 'UTC',
         now: () => Date.parse('2026-12-24T16:50:00Z'),
+        onPersistQueryKey: async (key) => {
+          persistedCalendarKeys.push(key);
+        },
         runDeltaCatchUp: async () => {
           order.push('delta_catch_up');
           return {
@@ -432,11 +436,24 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       expect(result.calendar?.calendarsCount).toBe(1);
       expect(result.calendar?.occurrencesCached).toBeGreaterThanOrEqual(1);
 
-      const cachedOccurrence = await getCachedCalendarEvent(store, 'evt_standup', occurrenceId);
-      expect(cachedOccurrence).not.toBeNull();
+      const cachedOccurrence = await stores.calendar.readEventDetail('evt_standup', {
+        recurrenceId: occurrenceId,
+      });
+      expect(cachedOccurrence).toMatchObject({
+        id: 'evt_standup',
+        summary: 'Weekly Standup (Dec 24)',
+      });
+      expect(await stores.calendar.readCalendars()).toHaveLength(1);
       expect(
         queryClient.getQueryData(CALENDAR_QUERY_KEYS.eventDetail('evt_standup', occurrenceId)),
-      ).toMatchObject({ id: 'evt_standup', title: 'Weekly Standup (Dec 24)' });
+      ).toMatchObject({ id: 'evt_standup', summary: 'Weekly Standup (Dec 24)' });
+      expect(queryClient.getQueryData(CALENDAR_QUERY_KEYS.calendars)).toHaveLength(1);
+      expect(queryClient.getQueryData(cachedOccKey)).toMatchObject({
+        incomplete: false,
+        items: [expect.objectContaining({ id: 'evt_standup', recurrence_id: occurrenceId })],
+      });
+      // Compact launch snapshots persisted incrementally per step (event detail excluded).
+      expect(persistedCalendarKeys).toEqual([CALENDAR_QUERY_KEYS.calendars, cachedOccKey]);
     } finally {
       queryClient.clear();
       await store.close();
@@ -765,7 +782,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
               data: {
                 id: 'evt_fg_mid',
                 calendar_id: 'cal_1',
-                title: 'Dentist',
+                summary: 'Dentist',
                 start: '2026-12-24T18:00:00Z',
                 end: '2026-12-24T19:00:00Z',
                 all_day: false,
@@ -811,6 +828,145 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       await store.close();
     }
   });
+
+  it.each([
+    {
+      label: '401 unauthorized',
+      httpStatus: 401,
+      expectedStatus: 'unauthorized',
+      expectAppTooOld: false,
+    },
+    {
+      label: '404 not_found',
+      httpStatus: 404,
+      expectedStatus: 'not_found',
+      expectAppTooOld: false,
+    },
+    {
+      label: '410 not_found',
+      httpStatus: 410,
+      expectedStatus: 'not_found',
+      expectAppTooOld: false,
+    },
+    {
+      label: '426 app_too_old',
+      httpStatus: 426,
+      expectedStatus: 'app_too_old',
+      expectAppTooOld: true,
+    },
+  ] as const)(
+    'maps calendar_reminder HTTP $label to $expectedStatus',
+    async ({ httpStatus, expectedStatus, expectAppTooOld }) => {
+      const { store } = await openCacheDatabase({
+        dbPath: path.join(tempDir, `calendar-status-${httpStatus}.db`),
+        driver: createNodeSqliteDriver(),
+      });
+      try {
+        const onAppTooOld = jest.fn();
+        const apiClient = {
+          GET: jest.fn(async (route: string) => {
+            if (route === '/api/v1/push/notifications/{id}') {
+              return {
+                response: new Response(
+                  httpStatus === 426
+                    ? JSON.stringify({ min_mobile_protocol_revision: 5, server_version: '2.0.0' })
+                    : null,
+                  {
+                    status: httpStatus,
+                    ...(httpStatus === 426
+                      ? { headers: { 'Content-Type': 'application/json' } }
+                      : {}),
+                  },
+                ),
+                error:
+                  httpStatus === 426
+                    ? { min_mobile_protocol_revision: 5, server_version: '2.0.0' }
+                    : undefined,
+              };
+            }
+            if (route === '/api/v1/calendars') {
+              return { response: new Response(null, { status: 200 }), data: { items: [] } };
+            }
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], incomplete: false, next_cursor: null },
+            };
+          }),
+        } as unknown as OutpostApiClient;
+
+        const stores = createVisiblePushTestStores(store, apiClient);
+        const res = await runVisiblePushWarmPrefetch({
+          eventType: 'calendar_reminder',
+          reference: `prf_cal_${httpStatus}`,
+          apiClient,
+          cacheStore: store,
+          stores,
+          timezone: 'UTC',
+          onAppTooOld,
+        });
+
+        expect(res.status).toBe(expectedStatus);
+        expect(onAppTooOld).toHaveBeenCalledTimes(expectAppTooOld ? 1 : 0);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
+  it.each([
+    { storeStatus: 'stale_generation' as const, expectedStatus: 'aborted' as const },
+    { storeStatus: 'disk_full' as const, expectedStatus: 'disk_full' as const },
+  ])(
+    'maps calendar_reminder store status $storeStatus to $expectedStatus',
+    async ({ storeStatus, expectedStatus }) => {
+      const { store } = await openCacheDatabase({
+        dbPath: path.join(tempDir, `calendar-store-${storeStatus}.db`),
+        driver: createNodeSqliteDriver(),
+      });
+      try {
+        const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+        const baseStores = createVisiblePushTestStores(store, apiClient);
+        const stores: MobileAppStores = {
+          ...baseStores,
+          calendar: {
+            ...baseStores.calendar,
+            warmReminderPush: jest.fn(async (opts) => ({
+              status: storeStatus,
+              timezone: 'UTC',
+              reference: opts.reference,
+              resolvedEventId: null,
+              resolvedOccurrence: null,
+              notificationResolved: false,
+              eventCached: false,
+              calendarsCount: 0,
+              occurrencesCached: 0,
+              eventsHydrated: 0,
+              birthdaysCount: 0,
+              rangeStart: '2026-11-09',
+              rangeEnd: '2027-02-08',
+              stoppedOnDiskFull: storeStatus === 'disk_full',
+              aborted: false,
+              failedSteps: [],
+            })),
+          },
+        };
+
+        const res = await runVisiblePushWarmPrefetch({
+          eventType: 'calendar_reminder',
+          reference: 'prf_cal_store_status',
+          apiClient,
+          cacheStore: store,
+          stores,
+          timezone: 'UTC',
+        });
+
+        expect(res.status).toBe(expectedStatus);
+        expect(stores.calendar.warmReminderPush).toHaveBeenCalledTimes(1);
+      } finally {
+        await store.close();
+      }
+    },
+  );
 
   it.each([
     {

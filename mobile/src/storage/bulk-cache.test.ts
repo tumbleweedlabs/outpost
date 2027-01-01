@@ -3,37 +3,22 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
-  countCachedContacts,
   createDiskFullGuard,
-  deleteCachedCalendarEvent,
-  deleteCachedCalendarEventsByCalendar,
-  deleteCachedCalendarOccurrencesByCalendar,
-  deleteCachedCalendarOccurrencesByEvent,
-  deleteCachedContacts,
-  deleteCachedContactsByAddressBook,
   deleteCachedMailConversations,
   deleteCachedMailConversationsByFolder,
   deleteCachedMailMessages,
-  getCachedCalendarEvent,
-  getCachedContact,
   getCachedMailConversation,
   getCachedMailMessage,
   getCachedMailSafeHtml,
   isSafeBlockedMailHtmlDocument,
   listCachedCalendarOccurrences,
-  listCachedContacts,
   listCachedMailConversations,
   listCachedMailMessages,
   pruneCachedMailBefore,
-  reconcileCachedContacts,
   reconcileCachedMailConversationViewLinks,
   reconcileCachedMailMessageViewLinks,
-  removeGroupFromCachedContacts,
   replaceCachedCalendarOccurrencesInRange,
   saveCachedMailSafeHtml,
-  setCachedContactGroupMembers,
-  upsertCachedCalendarEvents,
-  upsertCachedCalendarOccurrences,
   upsertCachedContacts,
   upsertCachedMailConversations,
   upsertCachedMailMessages,
@@ -224,243 +209,6 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
 
       expect(await deleteCachedMailMessages(store, ['msg_1'])).toBe(1);
       expect(await deleteCachedMailConversations(store, ['thr_recent'])).toBe(1);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it('stores Calendar ±1y occurrences with range overlap queries and never evicts past events outside replaced window', async () => {
-    const driver = createNodeSqliteDriver();
-    const { store } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'calendar-bulk.db'),
-      driver,
-    });
-
-    try {
-      await upsertCachedCalendarOccurrences(store, [
-        {
-          eventId: 'evt_past',
-          calendarId: 'cal_work',
-          startIso: '2025-03-10T09:00:00.000Z',
-          endIso: '2025-03-10T10:00:00.000Z',
-          payload: { id: 'evt_past', summary: '2025 kickoff' },
-          etag: '"e1"',
-        },
-        {
-          eventId: 'evt_dec_stale',
-          calendarId: 'cal_work',
-          startIso: '2026-12-20T14:00:00.000Z',
-          endIso: '2026-12-20T15:00:00.000Z',
-          payload: { id: 'evt_dec_stale', summary: 'Stale meeting' },
-        },
-        {
-          eventId: 'evt_multiday_deleted',
-          calendarId: 'cal_work',
-          startIso: '2026-11-28T00:00:00.000Z',
-          endIso: '2026-12-03T00:00:00.000Z',
-          allDay: true,
-          payload: { id: 'evt_multiday_deleted', summary: 'Deleted multi-day spanning into Dec' },
-        },
-        {
-          eventId: 'evt_future',
-          calendarId: 'cal_personal',
-          startIso: '2027-08-15T12:00:00.000Z',
-          endIso: '2027-08-15T13:00:00.000Z',
-          payload: { id: 'evt_future', summary: 'Summer trip' },
-        },
-      ]);
-
-      // Refreshing December 2026 replaces stale Dec event without evicting 2025 past event or 2027 future event!
-      const replaced = await replaceCachedCalendarOccurrencesInRange(
-        store,
-        [
-          {
-            eventId: 'evt_dec_fresh',
-            calendarId: 'cal_work',
-            startIso: '2026-12-22T16:00:00.000Z',
-            endIso: '2026-12-22T17:00:00.000Z',
-            payload: { id: 'evt_dec_fresh', summary: 'Fresh meeting' },
-          },
-        ],
-        {
-          rangeStartMs: Date.parse('2026-12-01T00:00:00.000Z'),
-          rangeEndMs: Date.parse('2027-01-01T00:00:00.000Z'),
-        },
-      );
-      expect(replaced).toEqual({ writtenCount: 1, stoppedOnDiskFull: false });
-
-      const decItems = await listCachedCalendarOccurrences(store, {
-        startMs: Date.parse('2026-12-01T00:00:00.000Z'),
-        endMs: Date.parse('2027-01-01T00:00:00.000Z'),
-      });
-      expect(decItems.map((e) => e.eventId)).toEqual(['evt_dec_fresh']);
-
-      const allItems = await listCachedCalendarOccurrences(store, {
-        startMs: Date.parse('2025-01-01T00:00:00.000Z'),
-        endMs: Date.parse('2028-01-01T00:00:00.000Z'),
-      });
-      expect(allItems.map((e) => e.eventId)).toEqual(['evt_past', 'evt_dec_fresh', 'evt_future']);
-
-      const workOnly = await listCachedCalendarOccurrences(store, {
-        startMs: Date.parse('2025-01-01T00:00:00.000Z'),
-        endMs: Date.parse('2028-01-01T00:00:00.000Z'),
-        calendarIds: ['cal_work'],
-      });
-      expect(workOnly.map((e) => e.eventId)).toEqual(['evt_past', 'evt_dec_fresh']);
-
-      // Explicit empty calendarIds (all calendars hidden) returns [] instead of unfiltered results (L3).
-      expect(
-        await listCachedCalendarOccurrences(store, {
-          startMs: Date.parse('2025-01-01T00:00:00.000Z'),
-          endMs: Date.parse('2028-01-01T00:00:00.000Z'),
-          calendarIds: [],
-        }),
-      ).toEqual([]);
-
-      // Full event documents
-      await upsertCachedCalendarEvents(store, [
-        {
-          eventId: 'evt_dec_fresh',
-          calendarId: 'cal_work',
-          payload: { id: 'evt_dec_fresh', description: 'Bring slides' },
-          etag: '"ev2"',
-        },
-      ]);
-      expect(await getCachedCalendarEvent(store, 'evt_dec_fresh')).toMatchObject({
-        eventId: 'evt_dec_fresh',
-        calendarId: 'cal_work',
-        payload: { id: 'evt_dec_fresh', description: 'Bring slides' },
-        etag: '"ev2"',
-      });
-
-      expect(await deleteCachedCalendarOccurrencesByEvent(store, 'evt_past')).toBe(1);
-      expect(await deleteCachedCalendarOccurrencesByCalendar(store, 'cal_work')).toBe(1);
-      expect(await deleteCachedCalendarEvent(store, 'evt_dec_fresh')).toBe(1);
-      expect(await deleteCachedCalendarEventsByCalendar(store, 'cal_work')).toBe(0);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it('stores Contacts bulk metadata, preserves fresh details on same etag, invalidates details on etag change, and supports sort/group filters', async () => {
-    const driver = createNodeSqliteDriver();
-    const { store } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'contacts-bulk.db'),
-      driver,
-    });
-
-    try {
-      await upsertCachedContacts(store, [
-        {
-          contactId: 'cnt_maya',
-          addressBookId: 'ab_1',
-          displayName: 'Maya Lin',
-          firstName: 'Maya',
-          lastName: 'Lin',
-          groupIds: ['grp_team'],
-          summary: { id: 'cnt_maya', display_name: 'Maya Lin' },
-          detail: { id: 'cnt_maya', notes: 'Architect' },
-          etag: '"c1"',
-        },
-        {
-          contactId: 'cnt_ada',
-          addressBookId: 'ab_1',
-          displayName: 'Ada Lovelace',
-          firstName: 'Ada',
-          lastName: 'Lovelace',
-          groupIds: ['grp_team', 'grp_vip'],
-          summary: { id: 'cnt_ada', display_name: 'Ada Lovelace' },
-          etag: '"c2"',
-        },
-        {
-          contactId: 'cnt_zoe',
-          addressBookId: 'ab_2',
-          displayName: 'Zoe Adams',
-          firstName: 'Zoe',
-          lastName: 'Adams',
-          summary: { id: 'cnt_zoe', display_name: 'Zoe Adams' },
-          etag: '"c3"',
-        },
-      ]);
-
-      // Re-upserting summary with SAME etag keeps detail_json intact.
-      await upsertCachedContacts(store, [
-        {
-          contactId: 'cnt_maya',
-          addressBookId: 'ab_1',
-          displayName: 'Maya Lin',
-          firstName: 'Maya',
-          lastName: 'Lin',
-          summary: { id: 'cnt_maya', display_name: 'Maya Lin' },
-          etag: '"c1"',
-        },
-      ]);
-      expect((await getCachedContact(store, 'cnt_maya'))?.detail).toEqual({
-        id: 'cnt_maya',
-        notes: 'Architect',
-      });
-
-      // Re-upserting summary with CHANGED etag clears stale detail_json until refetched.
-      await upsertCachedContacts(store, [
-        {
-          contactId: 'cnt_maya',
-          addressBookId: 'ab_1',
-          displayName: 'Maya Lin',
-          firstName: 'Maya',
-          lastName: 'Lin',
-          summary: { id: 'cnt_maya', display_name: 'Maya Lin' },
-          etag: '"c1-v2"',
-        },
-      ]);
-      expect((await getCachedContact(store, 'cnt_maya'))?.detail).toBeNull();
-
-      // Re-upserting summary WITHOUT an etag clears stale detail_json (L8).
-      await upsertCachedContacts(store, [
-        {
-          contactId: 'cnt_maya',
-          addressBookId: 'ab_1',
-          displayName: 'Maya Lin',
-          firstName: 'Maya',
-          lastName: 'Lin',
-          summary: { id: 'cnt_maya', display_name: 'Maya Lin' },
-          detail: { id: 'cnt_maya', notes: 'Fresh detail' },
-          etag: '"c1-v2"',
-        },
-      ]);
-      await upsertCachedContacts(store, [
-        {
-          contactId: 'cnt_maya',
-          addressBookId: 'ab_1',
-          displayName: 'Maya Lin',
-          firstName: 'Maya',
-          lastName: 'Lin',
-          summary: { id: 'cnt_maya', display_name: 'Maya Lin' },
-        },
-      ]);
-      expect((await getCachedContact(store, 'cnt_maya'))?.detail).toBeNull();
-
-      expect(await countCachedContacts(store)).toBe(3);
-      expect(await countCachedContacts(store, 'ab_1')).toBe(2);
-
-      expect((await listCachedContacts(store, { sort: 'first' })).map((c) => c.contactId)).toEqual([
-        'cnt_ada',
-        'cnt_maya',
-        'cnt_zoe',
-      ]);
-      expect((await listCachedContacts(store, { sort: 'last' })).map((c) => c.contactId)).toEqual([
-        'cnt_zoe',
-        'cnt_maya',
-        'cnt_ada',
-      ]);
-      expect(
-        (await listCachedContacts(store, { addressBookId: 'ab_1', groupId: 'grp_vip' })).map(
-          (c) => c.contactId,
-        ),
-      ).toEqual(['cnt_ada']);
-
-      expect(await deleteCachedContacts(store, ['cnt_ada'])).toBe(1);
-      expect(await deleteCachedContactsByAddressBook(store, 'ab_1')).toBe(1);
-      expect(await countCachedContacts(store)).toBe(1);
     } finally {
       await store.close();
     }
@@ -781,73 +529,6 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
       expect((await getCachedMailConversation(store, 'thr_multi'))?.folderIds).toEqual([
         'fld_inbox',
       ]);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it('reconciles deleted contacts, updates group memberships, and strips deleted groups cleanly (#1326)', async () => {
-    const driver = createNodeSqliteDriver();
-    const { store } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'contacts-reconcile.db'),
-      driver,
-    });
-
-    try {
-      await upsertCachedContacts(store, [
-        {
-          contactId: 'cnt_keep',
-          addressBookId: 'ab_1',
-          displayName: 'Ada Lovelace',
-          firstName: 'Ada',
-          lastName: 'Lovelace',
-          groupIds: ['grp_1'],
-          summary: { id: 'cnt_keep', display_name: 'Ada Lovelace' },
-          etag: 'e1',
-        },
-        {
-          contactId: 'cnt_drop',
-          addressBookId: 'ab_1',
-          displayName: 'Deleted Person',
-          firstName: 'Deleted',
-          lastName: 'Person',
-          groupIds: ['grp_1'],
-          summary: { id: 'cnt_drop', display_name: 'Deleted Person' },
-          etag: 'e2',
-        },
-        {
-          contactId: 'cnt_other_book',
-          addressBookId: 'ab_2',
-          displayName: 'Grace Hopper',
-          firstName: 'Grace',
-          lastName: 'Hopper',
-          groupIds: ['grp_2'],
-          summary: { id: 'cnt_other_book', display_name: 'Grace Hopper' },
-          etag: 'e3',
-        },
-      ]);
-
-      // Scoped reconciliation removes only stale contacts in ab_1.
-      const scoped = await reconcileCachedContacts(store, ['cnt_keep'], { addressBookId: 'ab_1' });
-      expect(scoped).toEqual({ deletedCount: 1, stoppedOnDiskFull: false });
-      expect(await getCachedContact(store, 'cnt_drop')).toBeNull();
-      expect(await getCachedContact(store, 'cnt_keep')).not.toBeNull();
-      expect(await getCachedContact(store, 'cnt_other_book')).not.toBeNull();
-
-      // Set group membership adds grp_vip to cnt_keep and preserves grp_1.
-      const groupSet = await setCachedContactGroupMembers(store, 'grp_vip', ['cnt_keep'], {
-        addressBookId: 'ab_1',
-      });
-      expect(groupSet).toEqual({ updatedCount: 1, stoppedOnDiskFull: false });
-      expect((await getCachedContact(store, 'cnt_keep'))?.groupIds).toEqual(
-        expect.arrayContaining(['grp_1', 'grp_vip']),
-      );
-
-      // Stripping deleted group removes only that group ID across all books.
-      const stripped = await removeGroupFromCachedContacts(store, 'grp_1');
-      expect(stripped).toEqual({ updatedCount: 1, stoppedOnDiskFull: false });
-      expect((await getCachedContact(store, 'cnt_keep'))?.groupIds).toEqual(['grp_vip']);
-      expect((await getCachedContact(store, 'cnt_other_book'))?.groupIds).toEqual(['grp_2']);
     } finally {
       await store.close();
     }

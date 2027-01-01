@@ -3,8 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import type { OutpostApiClient } from '@outpost/api-client';
+import { createOutpostClient } from '@outpost/api-client';
 
+import type { SessionTeardownCallback } from '../../core/runtime/app-stores';
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
 import { createDiskFullGuard } from '../../storage/disk-full';
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
@@ -16,11 +17,12 @@ import {
 } from '../../storage/recent-activity';
 import {
   upsertCalendarSearchItems,
-  upsertContactSearchItems,
   upsertMailSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
 } from '../../storage/search-index';
+import { createCalendarReadThroughStore } from '../calendar';
+import { createContactsReadThroughStore, type ContactsReadThroughStore } from '../contacts';
 import { createStoreCoreBundle } from '../core';
 import { createDriveReadThroughStore, type DriveReadThroughStore } from '../drive';
 import { buildFts5MatchQuery, createOfflineSearchStore, type OfflineSearchStore } from './index';
@@ -39,29 +41,53 @@ describe('OfflineSearchStore (stores.search)', () => {
   async function openTestCache(filename = 'cache.db'): Promise<{
     readonly cache: CacheStore;
     readonly searchStore: OfflineSearchStore;
+    readonly contactsStore: ContactsReadThroughStore;
     readonly driveStore: DriveReadThroughStore;
+    readonly dispose: () => Promise<void>;
   }> {
     const driver = createNodeSqliteDriver();
     const { store: cache } = await openCacheDatabase({
       dbPath: path.join(tempDir, filename),
       driver,
     });
-    const searchStore = createOfflineSearchStore({ cache });
-    const core = createStoreCoreBundle({
-      storage: { cache },
-      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
-      registerSessionTeardown: () => () => undefined,
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
     });
-    const noopApiClient = {
-      GET: jest.fn(),
-      POST: jest.fn(),
-    } as unknown as OutpostApiClient;
+    const teardowns = new Set<SessionTeardownCallback>();
+    const core = createStoreCoreBundle({
+      storage: { cache, durable: null },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+    });
+    const searchStore = createOfflineSearchStore({ cache });
+    const contactsStore = createContactsReadThroughStore({
+      core,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
     const driveStore = createDriveReadThroughStore({
       core,
-      apiClient: noopApiClient,
-      backgroundApiClient: noopApiClient,
+      apiClient,
+      backgroundApiClient: apiClient,
     });
-    return { cache, searchStore, driveStore };
+    return {
+      cache,
+      searchStore,
+      contactsStore,
+      driveStore,
+      dispose: async () => {
+        for (const fn of teardowns) {
+          await Promise.resolve(fn()).catch(() => undefined);
+        }
+        await cache.close();
+      },
+    };
   }
 
   describe('read-only surface invariants', () => {
@@ -97,7 +123,7 @@ describe('OfflineSearchStore (stores.search)', () => {
     });
 
     it('performs zero SQLite mutations across all six FTS tables and recents when invoking every store method', async () => {
-      const { cache, searchStore, driveStore } = await openTestCache();
+      const { cache, searchStore, contactsStore, driveStore, dispose } = await openTestCache();
 
       try {
         await upsertMailSearchItems(cache, [
@@ -115,14 +141,20 @@ describe('OfflineSearchStore (stores.search)', () => {
             hasAttachments: false,
           },
         ]);
-        await upsertContactSearchItems(cache, [
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_1',
-            addressBookId: 'ab_1',
-            displayName: 'Solstice Coordinator',
-            emails: ['coord@solstice.example'],
+            id: 'cnt_1',
+            address_book_id: 'ab_1',
+            display_name: 'Solstice Coordinator',
+            first_name: 'Solstice',
+            last_name: 'Coordinator',
+            organization: '',
+            email: 'coord@solstice.example',
+            etag: '"cnt_1-1"',
+            details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'coord@solstice.example' }],
           },
-        ]);
+          '"cnt_1-1"',
+        );
         await upsertCalendarSearchItems(cache, [
           {
             eventId: 'evt_1',
@@ -226,7 +258,7 @@ describe('OfflineSearchStore (stores.search)', () => {
         expect(await listRecentSearches(cache)).toEqual(recentSearchesBefore);
         expect(await listRecentOpenedItems(cache)).toEqual(recentOpenedBefore);
       } finally {
-        await cache.close();
+        await dispose();
       }
     });
 
@@ -417,33 +449,55 @@ describe('OfflineSearchStore (stores.search)', () => {
 
   describe('searchContacts', () => {
     it('supports diacritic-folded names, organization, email/local phone matching, and book/group filters', async () => {
-      const { cache, searchStore } = await openTestCache();
+      const { searchStore, contactsStore, dispose } = await openTestCache();
 
       try {
-        await upsertContactSearchItems(cache, [
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_jose',
-            addressBookId: 'ab_work',
-            groupIds: ['grp_design', 'grp_eu'],
-            displayName: 'José Álvarez',
-            firstName: 'José',
-            lastName: 'Álvarez',
+            id: 'cnt_jose',
+            address_book_id: 'ab_work',
+            display_name: 'José Álvarez',
+            first_name: 'José',
+            last_name: 'Álvarez',
             organization: 'Fjord & Co.',
-            emails: ['jose@fjord.example', 'jalvarez@alt-mail.example'],
-            phones: ['+1 (415) 555-0192'],
+            email: 'jose@fjord.example',
+            phone: '+1 (415) 555-0192',
+            etag: '"cnt_jose-1"',
+            details: [
+              { kind: 'EMAIL', line: 1, label: 'Work', value: 'jose@fjord.example' },
+              { kind: 'EMAIL', line: 2, label: 'Home', value: 'jalvarez@alt-mail.example' },
+              { kind: 'TEL', line: 3, label: 'Mobile', value: '+1 (415) 555-0192' },
+            ],
           },
+          '"cnt_jose-1"',
+        );
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_lin',
-            addressBookId: 'ab_personal',
-            groupIds: ['grp_family'],
-            displayName: 'Lin Chen',
-            firstName: 'Lin',
-            lastName: 'Chen',
+            id: 'cnt_lin',
+            address_book_id: 'ab_personal',
+            display_name: 'Lin Chen',
+            first_name: 'Lin',
+            last_name: 'Chen',
             organization: 'Fjord Research',
-            emails: ['lin@example.test'],
-            phones: ['+1 (206) 555-0144'],
+            email: 'lin@example.test',
+            phone: '+1 (206) 555-0144',
+            etag: '"cnt_lin-1"',
+            details: [
+              { kind: 'EMAIL', line: 1, label: 'Work', value: 'lin@example.test' },
+              { kind: 'TEL', line: 2, label: 'Mobile', value: '+1 (206) 555-0144' },
+            ],
           },
-        ]);
+          '"cnt_lin-1"',
+        );
+        await contactsStore.setGroupMembers('grp_design', ['cnt_jose'], {
+          addressBookId: 'ab_work',
+        });
+        await contactsStore.setGroupMembers('grp_eu', ['cnt_jose'], {
+          addressBookId: 'ab_work',
+        });
+        await contactsStore.setGroupMembers('grp_family', ['cnt_lin'], {
+          addressBookId: 'ab_personal',
+        });
 
         expect((await searchStore.searchContacts('jose alv')).map((h) => h.contactId)).toEqual([
           'cnt_jose',
@@ -463,7 +517,7 @@ describe('OfflineSearchStore (stores.search)', () => {
         ).toEqual(['cnt_jose']);
         expect(await searchStore.searchContacts('   ---   ')).toEqual([]);
       } finally {
-        await cache.close();
+        await dispose();
       }
     });
   });
@@ -544,6 +598,181 @@ describe('OfflineSearchStore (stores.search)', () => {
         ).toEqual([]);
         expect(await searchStore.searchCalendar('')).toEqual([]);
       } finally {
+        await cache.close();
+      }
+    });
+
+    it('deduplicates repeated cached occurrences for unfiltered searchCalendar while returning the matching occurrence in a date range', async () => {
+      const { cache, searchStore } = await openTestCache('cache-calendar-series-dedupe.db');
+      const teardownController = new AbortController();
+      const teardowns: (() => Promise<void> | void)[] = [];
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+      const core = createStoreCoreBundle({
+        storage: { cache },
+        createDiskFullGuard,
+        teardownSignal: teardownController.signal,
+        registerSessionTeardown: (fn) => {
+          teardowns.push(fn);
+          return () => undefined;
+        },
+      });
+      const calendarStore = createCalendarReadThroughStore({
+        core,
+        apiClient,
+        backgroundApiClient: apiClient,
+      });
+
+      try {
+        const writeRes = await calendarStore.upsertCachedOccurrences(
+          [
+            {
+              id: 'evt_occ_only',
+              calendar_id: 'cal_work',
+              summary: 'Solstice Sync',
+              start: '2026-12-21T16:00:00Z',
+              end: '2026-12-21T16:30:00Z',
+              editable_start: true,
+              recurring: true,
+              recurrence_id: '2026-12-21T16:00:00Z',
+              etag: '"evt_occ_only-1"',
+              occurrence_details: {
+                location: 'Boardroom 4',
+                description: 'Weekly solstice sync',
+                attendees: ['claire@solstice.example'],
+                alarm_offsets: null,
+                availability: 'busy',
+                other_alarms: 0,
+                wall_start: '2026-12-21T16:00:00',
+              },
+            },
+            {
+              id: 'evt_occ_only',
+              calendar_id: 'cal_work',
+              summary: 'Solstice Sync',
+              start: '2026-12-28T16:00:00Z',
+              end: '2026-12-28T16:30:00Z',
+              editable_start: true,
+              recurring: true,
+              recurrence_id: '2026-12-28T16:00:00Z',
+              etag: '"evt_occ_only-1"',
+              occurrence_details: {
+                location: 'Boardroom 4',
+                description: 'Weekly solstice sync',
+                attendees: ['claire@solstice.example'],
+                alarm_offsets: null,
+                availability: 'busy',
+                other_alarms: 0,
+                wall_start: '2026-12-28T16:00:00',
+              },
+            },
+          ],
+          { calendarNameById: new Map([['cal_work', 'Work']]) },
+        );
+        expect(writeRes.ok).toBe(true);
+        expect(writeRes.writtenCount).toBe(2);
+
+        // Multiple cached occurrences with identical text collapse to 1 hit per series.
+        const solsticeNoRange = await searchStore.searchCalendar('solstice');
+        expect(solsticeNoRange.map((h) => h.eventId)).toEqual(['evt_occ_only']);
+
+        // Date-range query selects the Dec 28 occurrence with its exact recurrenceId.
+        const solsticeLateDec = await searchStore.searchCalendar('solstice', {
+          start: '2026-12-27',
+          end: '2026-12-30',
+          timezone: 'UTC',
+        });
+        expect(solsticeLateDec).toHaveLength(1);
+        expect(solsticeLateDec[0]?.eventId).toBe('evt_occ_only');
+        expect(solsticeLateDec[0]?.start).toBe('2026-12-28T16:00:00Z');
+        expect(solsticeLateDec[0]?.recurrenceId).toBe('2026-12-28T16:00:00Z');
+      } finally {
+        teardownController.abort();
+        for (const fn of teardowns) {
+          await Promise.resolve(fn());
+        }
+        await cache.close();
+      }
+    });
+
+    it('matches multi-day all-day events on overlapping middle days and excludes the exclusive end date', async () => {
+      const { cache, searchStore } = await openTestCache('cache-calendar-allday-range.db');
+      const teardownController = new AbortController();
+      const teardowns: (() => Promise<void> | void)[] = [];
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+      const core = createStoreCoreBundle({
+        storage: { cache },
+        createDiskFullGuard,
+        teardownSignal: teardownController.signal,
+        registerSessionTeardown: (fn) => {
+          teardowns.push(fn);
+          return () => undefined;
+        },
+      });
+      const calendarStore = createCalendarReadThroughStore({
+        core,
+        apiClient,
+        backgroundApiClient: apiClient,
+      });
+
+      try {
+        const writeRes = await calendarStore.upsertCachedEventDocuments(
+          [
+            {
+              id: 'evt_retreat',
+              calendar_id: 'cal_personal',
+              summary: 'Alpine Retreat',
+              location: 'Chamonix',
+              description: 'Annual winter cabin stay.',
+              attendees: null,
+              start: '2026-12-24',
+              end: '2026-12-27',
+              wall_start: '2026-12-24',
+              wall_end: '2026-12-27',
+              availability: 'busy',
+              editable_start: true,
+              recurring: false,
+              etag: '"evt_retreat-1"',
+              icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+              alarm_offsets: null,
+              other_alarms: 0,
+              can_counter: false,
+            },
+          ],
+          { calendarNameById: { cal_personal: 'Personal' } },
+        );
+        expect(writeRes.ok).toBe(true);
+        expect(writeRes.writtenCount).toBe(1);
+
+        // Overlaps middle day (Dec 25–26).
+        expect(
+          (
+            await searchStore.searchCalendar('retreat', {
+              start: '2026-12-25',
+              end: '2026-12-26',
+              timezone: 'UTC',
+            })
+          ).map((h) => h.eventId),
+        ).toEqual(['evt_retreat']);
+
+        // Stops before exclusive end date (Dec 27–28).
+        expect(
+          await searchStore.searchCalendar('retreat', {
+            start: '2026-12-27',
+            end: '2026-12-28',
+            timezone: 'UTC',
+          }),
+        ).toEqual([]);
+      } finally {
+        teardownController.abort();
+        for (const fn of teardowns) {
+          await Promise.resolve(fn());
+        }
         await cache.close();
       }
     });
@@ -1095,7 +1324,7 @@ describe('OfflineSearchStore (stores.search)', () => {
 
   describe('searchUnified', () => {
     it('queries all six FTS5 tables in scope=all, honors single-App scopes, limits, and filter-only queries', async () => {
-      const { cache, searchStore, driveStore } = await openTestCache();
+      const { cache, searchStore, contactsStore, driveStore, dispose } = await openTestCache();
 
       try {
         await Promise.all([
@@ -1127,14 +1356,20 @@ describe('OfflineSearchStore (stores.search)', () => {
               hasAttachments: false,
             },
           ]),
-          upsertContactSearchItems(cache, [
+          contactsStore.upsertFromDetail(
             {
-              contactId: 'c_1',
-              addressBookId: 'ab_1',
-              displayName: 'Solstice Host',
-              emails: ['host@solstice.example'],
+              id: 'c_1',
+              address_book_id: 'ab_1',
+              display_name: 'Solstice Host',
+              first_name: 'Solstice',
+              last_name: 'Host',
+              organization: '',
+              email: 'host@solstice.example',
+              etag: '"c_1-1"',
+              details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'host@solstice.example' }],
             },
-          ]),
+            '"c_1-1"',
+          ),
           upsertCalendarSearchItems(cache, [
             {
               eventId: 'e_1',
@@ -1216,7 +1451,7 @@ describe('OfflineSearchStore (stores.search)', () => {
           drive: [],
         });
       } finally {
-        await cache.close();
+        await dispose();
       }
     });
   });

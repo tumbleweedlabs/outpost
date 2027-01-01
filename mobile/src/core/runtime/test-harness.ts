@@ -50,6 +50,8 @@ import {
   createNodeTextFileStore,
 } from '../../storage/node-sqlite-adapter';
 import type { StorageRootPaths } from '../../storage/paths';
+import type { CalendarReadThroughStore } from '../../stores/calendar';
+import type { ContactsReadThroughStore } from '../../stores/contacts';
 import type { DriveReadThroughStore } from '../../stores/drive';
 import { buildFts5MatchQuery, type OfflineSearchStore } from '../../stores/search';
 import type { TasksReadThroughStore } from '../../stores/tasks';
@@ -89,20 +91,20 @@ import type {
  */
 export interface TestMobileAppStoresOverrides {
   readonly search?: Partial<OfflineSearchStore>;
+  readonly calendar?: Partial<CalendarReadThroughStore>;
   readonly tasks?: Partial<TasksReadThroughStore>;
+  readonly contacts?: Partial<ContactsReadThroughStore>;
   readonly drive?: Partial<DriveReadThroughStore>;
   readonly reconcileSyncChanges?: MobileAppStores['reconcileSyncChanges'];
   readonly markSyncTombstones?: MobileAppStores['markSyncTombstones'];
   readonly mail?: unknown;
-  readonly calendar?: unknown;
-  readonly contacts?: unknown;
   readonly notes?: unknown;
 }
 
 /**
  * Builds a complete, deterministic, React-free `MobileAppStores` test double
- * with safe no-op/empty defaults for `search`, `tasks`, `drive`,
- * `reconcileSyncChanges`, and `markSyncTombstones`.
+ * with safe no-op/empty defaults for `search`, `calendar`, `tasks`, `contacts`,
+ * `drive`, `reconcileSyncChanges`, and `markSyncTombstones`.
  *
  * Returned store objects are frozen (`Object.freeze`); pass `jest.fn()` via
  * `overrides` instead of calling `jest.spyOn(...)` on them.
@@ -136,6 +138,126 @@ export function createTestMobileAppStores(
   const search: OfflineSearchStore = Object.freeze({
     ...defaultSearch,
     ...overrides.search,
+  });
+
+  const defaultCalendar: CalendarReadThroughStore = {
+    readCalendars: async () => [],
+    readOccurrencesRange: async () => ({
+      items: [],
+      incomplete: false,
+    }),
+    readBirthdaysRange: async () => [],
+    readEventDetail: async () => null,
+    fetchCalendars: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchOccurrencesRange: async () => ({
+      data: {
+        items: [],
+        incomplete: false,
+      },
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchBirthdaysRange: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchEventDetail: async (eventId) => {
+      throw new Error(
+        `Unexpected calendar.fetchEventDetail(${eventId}) call on createTestMobileAppStores (provide calendar.fetchEventDetail override)`,
+      );
+    },
+    captureFenceToken: () => {
+      const token = nextFenceToken;
+      nextFenceToken += 1;
+      return token;
+    },
+    captureGeneration: () => 0,
+    upsertCachedEventDocuments: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      writtenCount: 0,
+    }),
+    upsertCachedOccurrences: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      writtenCount: 0,
+    }),
+    evictEvents: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      deletedEventIds: [],
+      recentItemsRemoved: 0,
+      occurrencesDeleted: 0,
+      eventsDeleted: 0,
+      searchItemsDeleted: 0,
+    }),
+    evictCalendars: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      deletedCalendarIds: [],
+      recentItemsRemoved: 0,
+      occurrencesDeleted: 0,
+      eventsDeleted: 0,
+      searchItemsDeleted: 0,
+      cachedCalendarsPruned: 0,
+    }),
+    ingestSearchHits: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      ingestedCount: 0,
+      ignoredExistingCount: 0,
+      droppedFencedCount: 0,
+      droppedTrashedCount: 0,
+    }),
+    reconcileSyncChanges: async () => undefined,
+    prefetchBackground: async (options) => ({
+      status: 'completed',
+      timezone: options?.timezone ?? 'UTC',
+      calendarsCount: 0,
+      occurrencesCached: 0,
+      eventsHydrated: 0,
+      birthdaysCount: 0,
+      rangeStart: '',
+      rangeEnd: '',
+      stoppedOnDiskFull: false,
+      aborted: false,
+      failedSteps: [],
+    }),
+    warmReminderPush: async (options) => ({
+      status: 'completed',
+      timezone: options.timezone ?? 'UTC',
+      reference: options.reference,
+      resolvedEventId: null,
+      resolvedOccurrence: null,
+      notificationResolved: false,
+      eventCached: false,
+      calendarsCount: 0,
+      occurrencesCached: 0,
+      eventsHydrated: 0,
+      birthdaysCount: 0,
+      rangeStart: '',
+      rangeEnd: '',
+      stoppedOnDiskFull: false,
+      aborted: false,
+      failedSteps: [],
+    }),
+  };
+  const calendar: CalendarReadThroughStore = Object.freeze({
+    ...defaultCalendar,
+    ...overrides.calendar,
   });
 
   const defaultTasks: TasksReadThroughStore = {
@@ -277,6 +399,163 @@ export function createTestMobileAppStores(
   const tasks: TasksReadThroughStore = Object.freeze({
     ...defaultTasks,
     ...overrides.tasks,
+  });
+
+  const defaultContacts: ContactsReadThroughStore = {
+    captureFenceToken: () => {
+      const token = nextFenceToken;
+      nextFenceToken += 1;
+      return token;
+    },
+    captureGeneration: () => 0,
+    readAddressBooks: async () => [],
+    readGroups: async () => ({}),
+    readGroupsIfPresent: async () => null,
+    readIndex: async () => ({
+      total_count: 0,
+      sections: [],
+    }),
+    readPage: async () => ({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    }),
+    readContact: async () => null,
+    fetchAddressBooks: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchGroups: async () => ({
+      data: {
+        groupsByBook: {},
+        failedBookIds: [],
+      },
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchIndex: async () => ({
+      data: {
+        total_count: 0,
+        sections: [],
+      },
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchPage: async () => ({
+      data: {
+        items: [],
+        has_more: false,
+        next_cursor: null,
+      },
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchContactDetail: async ({ contactId }) => {
+      throw new Error(
+        `Unexpected contacts.fetchContactDetail(${contactId}) call on createTestMobileAppStores (provide contacts.fetchContactDetail override)`,
+      );
+    },
+    upsertFromDetail: async (card) => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      contactId: card.id,
+      written: false,
+      droppedByFence: false,
+      droppedAsStale: false,
+      indexKeysDeleted: 0,
+    }),
+    evictContacts: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      deletedIds: [],
+      bulkDeleted: 0,
+      ftsDeleted: 0,
+      recentItemsRemoved: 0,
+      indexKeysDeleted: 0,
+    }),
+    evictAddressBook: async (bookId) => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      bookId,
+      bulkDeleted: 0,
+      ftsDeleted: 0,
+      recentItemsRemoved: 0,
+      indexKeysDeleted: 0,
+    }),
+    removeGroup: async (groupId) => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      groupId,
+      bulkUpdated: 0,
+      ftsUpdated: 0,
+      indexKeysDeleted: 0,
+    }),
+    projectContactMove: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      movedIds: [],
+      droppedFencedIds: [],
+      bulkUpdated: 0,
+      ftsUpdated: 0,
+      indexKeysDeleted: 0,
+    }),
+    projectGroupMembership: async (groupId) => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      groupId,
+      droppedByFence: false,
+      droppedFencedIds: [],
+      bulkUpdated: 0,
+      ftsUpdated: 0,
+      indexKeysDeleted: 0,
+    }),
+    setGroupMembers: async (groupId) => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      groupId,
+      droppedByFence: false,
+      bulkUpdated: 0,
+      ftsUpdated: 0,
+      indexKeysDeleted: 0,
+    }),
+    reconcileObservedContacts: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      deletedIds: [],
+      bulkDeleted: 0,
+      ftsDeleted: 0,
+      recentItemsRemoved: 0,
+      indexKeysDeleted: 0,
+    }),
+    reconcileSyncChanges: async () => undefined,
+    prefetchBackground: async () => ({
+      status: 'completed',
+      booksCount: 0,
+      groupsCount: 0,
+      contactsCached: 0,
+      detailsHydrated: 0,
+      detailsSkippedFresh: 0,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      failedSteps: [],
+    }),
+  };
+  const contacts: ContactsReadThroughStore = Object.freeze({
+    ...defaultContacts,
+    ...overrides.contacts,
   });
 
   const emptyDriveCacheWrite = {
@@ -470,13 +749,13 @@ export function createTestMobileAppStores(
 
   return Object.freeze({
     search,
+    calendar,
     tasks,
+    contacts,
     drive,
     reconcileSyncChanges,
     markSyncTombstones,
     ...(overrides.mail !== undefined ? { mail: overrides.mail } : {}),
-    ...(overrides.calendar !== undefined ? { calendar: overrides.calendar } : {}),
-    ...(overrides.contacts !== undefined ? { contacts: overrides.contacts } : {}),
     ...(overrides.notes !== undefined ? { notes: overrides.notes } : {}),
   });
 }

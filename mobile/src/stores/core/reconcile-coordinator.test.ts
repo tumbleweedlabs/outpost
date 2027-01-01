@@ -7,19 +7,19 @@ import {
   evictDriveSearchItems,
   getOfflineNoteText,
   searchCalendarOffline,
-  searchContactsOffline,
   searchDriveOffline,
   searchMailOffline,
   searchNotesOffline,
   searchTasksOffline,
   upsertCalendarSearchItems,
-  upsertContactSearchItems,
   upsertDriveSearchItems,
   upsertMailSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
 } from '../../storage/search-index';
 import type { SqliteDatabase, SqliteDatabaseDriver } from '../../storage/types';
+import { createContactsReadThroughStore } from '../contacts';
+import { createOfflineSearchStore } from '../search';
 import {
   coalesceSyncChanges,
   createDiskFullGuard,
@@ -183,19 +183,49 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             hasAttachments: false,
           },
         ]);
-        await upsertContactSearchItems(cache, [
+        const recCore = createStoreCoreBundle({
+          ...h.ctx,
+          storage: { cache, durable: null },
+        });
+        const contactsStore = createContactsReadThroughStore({
+          core: recCore,
+          apiClient: h.ctx.apiClient,
+          backgroundApiClient: h.ctx.backgroundApiClient,
+        });
+        const searchStore = createOfflineSearchStore({ cache });
+
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_del',
-            addressBookId: 'ab_1',
-            displayName: 'ContactDeleteToken',
+            id: 'cnt_del',
+            address_book_id: 'ab_1',
+            display_name: 'ContactDeleteToken',
+            first_name: 'ContactDeleteToken',
+            last_name: '',
+            organization: '',
+            etag: '"c-del-1"',
+            details: [],
           },
+          '"c-del-1"',
+        );
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_group',
-            addressBookId: 'ab_1',
-            groupIds: ['grp_doomed', 'grp_keep'],
-            displayName: 'ContactGroupToken',
+            id: 'cnt_group',
+            address_book_id: 'ab_1',
+            display_name: 'ContactGroupToken',
+            first_name: 'ContactGroupToken',
+            last_name: '',
+            organization: '',
+            etag: '"c-grp-1"',
+            details: [],
           },
-        ]);
+          '"c-grp-1"',
+        );
+        await contactsStore.setGroupMembers('grp_doomed', ['cnt_group'], {
+          addressBookId: 'ab_1',
+        });
+        await contactsStore.setGroupMembers('grp_keep', ['cnt_group'], {
+          addressBookId: 'ab_1',
+        });
         await upsertCalendarSearchItems(cache, [
           {
             eventId: 'evt_del',
@@ -277,10 +307,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           await recordRecentOpenedItem(cache, rec);
         }
 
-        const recCore = createStoreCoreBundle({
-          ...h.ctx,
-          storage: { cache, durable: null },
-        });
         const coordinator = createSyncReconcileCoordinator({
           cache: recCore.cache,
           queue: recCore.queue,
@@ -412,8 +438,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(await searchMailOffline(cache, 'MailMoveToken')).toEqual([]);
         expect(await searchMailOffline(cache, 'MailUnifiedViewToken')).toHaveLength(1);
 
-        expect(await searchContactsOffline(cache, 'ContactDeleteToken')).toEqual([]);
-        const groupContact = await searchContactsOffline(cache, 'ContactGroupToken');
+        expect(await searchStore.searchContacts('ContactDeleteToken')).toEqual([]);
+        const groupContact = await searchStore.searchContacts('ContactGroupToken');
         expect(groupContact).toHaveLength(1);
         expect(groupContact[0]?.groupIds).toEqual(['grp_keep']);
 
@@ -1902,6 +1928,188 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(h2.diskFullErrors).toEqual([diskFullErr]);
       } finally {
         await h2.cleanup();
+      }
+    });
+
+    it('runs storeDelegates.calendar atomically inside tx and skips any injected legacyBulkReconcilers.calendar fallback (#1717)', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        await upsertCalendarSearchItems(h.cache, [
+          {
+            eventId: 'evt_delegate_atomic',
+            calendarId: 'cal_1',
+            summary: 'CalendarDelegateAtomicTarget',
+            start: '2026-12-21T10:00:00Z',
+            etag: '"e-atomic-1"',
+          },
+        ]);
+        await recordRecentOpenedItem(h.cache, {
+          pillar: 'calendar',
+          itemId: 'evt_delegate_atomic',
+          title: 'CalendarDelegateAtomicTarget',
+        });
+
+        const calendarDelegateCalls: string[] = [];
+        const legacyCalls: string[] = [];
+
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDiskFull: h.core.onDiskFull,
+          storeDelegates: {
+            calendar: async (change, ctx) => {
+              calendarDelegateCalls.push(`${change.resource_id}:${change.op}`);
+              const rec = await ctx.tx.run(
+                `DELETE FROM recent_opened_items WHERE pillar = 'calendar' AND item_id = ?`,
+                [change.resource_id],
+              );
+              const del = await ctx.tx.run('DELETE FROM calendar_search_items WHERE event_id = ?', [
+                change.resource_id,
+              ]);
+              await ctx.tx.run(
+                'INSERT OR REPLACE INTO cache_values (key, value_json, updated_at) VALUES (?, ?, ?)',
+                [
+                  'calendar:delegate:ran',
+                  JSON.stringify(change.resource_id),
+                  '2026-12-31T00:00:00Z',
+                ],
+              );
+              return { evicted: del.changes, recentItemsRemoved: rec.changes };
+            },
+          },
+          legacyBulkReconcilers: {
+            // Must be skipped automatically because `storeDelegates.calendar` owns Calendar reconciliation.
+            calendar: async (_cache, changes) => {
+              legacyCalls.push(...changes.map((c) => `calendar:${c.resource_id}`));
+            },
+            contacts: async (_cache, changes) => {
+              legacyCalls.push(...changes.map((c) => `contacts:${c.resource_id}`));
+            },
+          },
+        });
+
+        const res = await coordinator.reconcileSyncChanges([
+          {
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_delegate_atomic',
+            op: 'delete',
+          },
+          {
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_legacy_still_runs',
+            op: 'delete',
+          },
+        ]);
+
+        expect(res).toEqual({
+          ok: true,
+          skipped: false,
+          stoppedReason: null,
+          processedCount: 2,
+          chunksCommitted: 1,
+          mailEvicted: 0,
+          contactsEvicted: 0,
+          calendarEvicted: 1,
+          tasksEvicted: 0,
+          notesEvicted: 0,
+          driveEvicted: 0,
+          recentItemsRemoved: 1,
+          mailAffectedThreadIds: [],
+        });
+
+        expect(calendarDelegateCalls).toEqual(['evt_delegate_atomic:delete']);
+        expect(legacyCalls).toEqual(['contacts:cnt_legacy_still_runs']);
+        expect(await searchCalendarOffline(h.cache, 'CalendarDelegateAtomicTarget')).toEqual([]);
+        expect(await listRecentOpenedItems(h.cache)).toEqual([]);
+        expect(await h.cache.getValue<string>('calendar:delegate:ran')).toBe('evt_delegate_atomic');
+
+        // Rollback proof: if `storeDelegates.calendar` deletes recents/bulk/search rows via
+        // `ctx.tx` and then throws, the chunk transaction rolls back so every row remains intact.
+        await upsertCalendarSearchItems(h.cache, [
+          {
+            eventId: 'evt_delegate_rollback',
+            calendarId: 'cal_1',
+            summary: 'CalendarDelegateRollbackTarget',
+            start: '2026-12-22T10:00:00Z',
+            etag: '"e-rb-1"',
+          },
+        ]);
+        await h.cache.withTransaction(async (tx) => {
+          await tx.run(
+            `INSERT INTO calendar_cached_events (event_id, calendar_id, payload_json, etag, cached_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [
+              'evt_delegate_rollback',
+              'cal_1',
+              JSON.stringify({
+                id: 'evt_delegate_rollback',
+                summary: 'CalendarDelegateRollbackTarget',
+              }),
+              '"e-rb-1"',
+              '2026-12-22T10:00:00Z',
+            ],
+          );
+        });
+        await recordRecentOpenedItem(h.cache, {
+          pillar: 'calendar',
+          itemId: 'evt_delegate_rollback',
+          title: 'CalendarDelegateRollbackTarget',
+        });
+
+        const rollingBackCoordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDiskFull: h.core.onDiskFull,
+          storeDelegates: {
+            calendar: async (change, ctx) => {
+              await ctx.tx.run(
+                `DELETE FROM recent_opened_items WHERE pillar = 'calendar' AND item_id = ?`,
+                [change.resource_id],
+              );
+              await ctx.tx.run('DELETE FROM calendar_cached_events WHERE event_id = ?', [
+                change.resource_id,
+              ]);
+              await ctx.tx.run('DELETE FROM calendar_search_items WHERE event_id = ?', [
+                change.resource_id,
+              ]);
+              throw new Error('simulated calendar delegate failure');
+            },
+          },
+        });
+
+        await expect(
+          rollingBackCoordinator.reconcileSyncChanges([
+            {
+              pillar: 'calendar',
+              resource_type: 'event',
+              resource_id: 'evt_delegate_rollback',
+              op: 'delete',
+            },
+          ]),
+        ).rejects.toThrow('simulated calendar delegate failure');
+
+        // Every Calendar search, bulk event, and recent row survived the rolled-back transaction.
+        expect(
+          (await searchCalendarOffline(h.cache, 'CalendarDelegateRollbackTarget')).map(
+            (r) => r.eventId,
+          ),
+        ).toEqual(['evt_delegate_rollback']);
+        const survivingBulk = await h.cache.withDatabase((db) =>
+          db.getFirst<{ readonly event_id: string }>(
+            'SELECT event_id FROM calendar_cached_events WHERE event_id = ?',
+            ['evt_delegate_rollback'],
+          ),
+        );
+        expect(survivingBulk?.event_id).toBe('evt_delegate_rollback');
+        expect(
+          (await listRecentOpenedItems(h.cache)).map((r) => `${r.pillar}:${r.itemId}`),
+        ).toEqual(['calendar:evt_delegate_rollback']);
+      } finally {
+        await h.cleanup();
       }
     });
   });

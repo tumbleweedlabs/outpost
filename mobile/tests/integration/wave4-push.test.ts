@@ -23,7 +23,6 @@ import {
 import { readCachedMailFollowUps } from '../../src/screens/email/mail-queries';
 import {
   createDiskFullGuard,
-  getCachedCalendarEvent,
   getCachedMailMessage,
   getCachedMailSafeHtml,
   openMobileStorage,
@@ -34,7 +33,6 @@ import {
 } from '../../src/storage/node-sqlite-adapter';
 import { createMobileAppStores } from '../../src/stores';
 import { runDeltaCatchUp } from '../../src/sync';
-import { reconcileCalendarBulkCacheForSyncChanges } from '../../src/sync/calendar-background-prefetch';
 import { reconcileMailBulkCacheForSyncChanges } from '../../src/sync/invalidation';
 import { runVisiblePushWarmPrefetch } from '../../src/sync/visible-push-warm';
 import {
@@ -1361,8 +1359,6 @@ describe('Wave 4 live TLS mobile push integration', () => {
         legacyBulkReconcilers: {
           mail: (cache, changes, reconcileOpts) =>
             reconcileMailBulkCacheForSyncChanges(cache, changes, reconcileOpts),
-          calendar: (cache, changes, reconcileOpts) =>
-            reconcileCalendarBulkCacheForSyncChanges(cache, changes, reconcileOpts),
         },
       },
     );
@@ -1459,9 +1455,22 @@ describe('Wave 4 live TLS mobile push integration', () => {
       assert.equal(calendarWarm.status, 'completed');
       assert.equal(calendarWarm.deltaCatchUpRan, true);
       const calendarOccKey = calendarWarm.calendar?.resolvedOccurrence ?? '';
+      const warmedEvent = await warmStores.calendar.readEventDetail(calendarEvent.id, {
+        ...(calendarOccKey ? { recurrenceId: calendarOccKey } : {}),
+      });
       assert.ok(
-        await getCachedCalendarEvent(warmStorage.cache, calendarEvent.id, calendarOccKey),
-        'Calendar reminder piggyback warm must cache the exact referenced event/occurrence detail',
+        warmedEvent,
+        'Calendar reminder piggyback warm must cache the exact referenced event/occurrence detail via stores.calendar',
+      );
+      assert.equal(warmedEvent.summary, 'SECRET-CALENDAR-EVENT-W4');
+      assert.ok(
+        (await warmStores.calendar.readCalendars()).length >= 1,
+        'Calendar reminder piggyback warm must cache Calendars via stores.calendar',
+      );
+      const warmedCalendarHits = await warmStores.search.searchCalendar('SECRET-CALENDAR-EVENT-W4');
+      assert.ok(
+        warmedCalendarHits.some((hit) => hit.eventId === calendarEvent.id),
+        'Calendar reminder piggyback warm must index the warmed event for offline search via stores.search',
       );
 
       // Verify headless mode (`reconcileHeadlessPillarDelta: true`) warms the exact

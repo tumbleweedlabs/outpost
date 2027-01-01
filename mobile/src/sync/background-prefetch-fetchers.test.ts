@@ -5,24 +5,25 @@ import path from 'node:path';
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
-import { MOBILE_CAPABILITIES } from '../auth/capabilities';
-import { DEFAULT_APP_PREFERENCES, type MobileAppStores } from '../core/runtime/app-stores';
+import { MOBILE_CAPABILITIES, type CapabilitySource } from '../auth/capabilities';
+import { CALENDAR_QUERY_KEYS } from '../calendar-primitives/query-keys';
+import { contactsQueryKeys } from '../contacts';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type AppPreferencesSnapshot,
+  type MobileAppStores,
+} from '../core/runtime/app-stores';
+import { createTestMobileAppStores } from '../core/runtime/test-harness';
 import {
   createDiskFullGuard,
-  getCachedCalendarEvent,
-  getCachedContact,
   getCachedDriveBreadcrumbs,
   getCachedDriveItem,
   getCachedMailConversation,
   getCachedMailMessage,
   getCachedMailSafeHtml,
-  listCachedCalendarOccurrences,
-  listCachedContacts,
   listCachedDriveChildren,
   listCachedMailConversations,
   openCacheDatabase,
-  upsertCachedCalendarOccurrences,
-  upsertCachedContacts,
   upsertCachedDriveItems,
   upsertCachedMailConversations,
   upsertCachedMailMessages,
@@ -31,16 +32,6 @@ import {
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import { createMobileAppStores, DEFAULT_PAGED_TASKS_LIMIT } from '../stores';
 import { TASKS_QUERY_KEYS } from '../tasks';
-import {
-  fetchCalendarOccurrencesRange,
-  readCachedCalendarsFromDb,
-  readCachedOccurrencesFromDb,
-} from '../screens/calendar/calendar-queries';
-import {
-  readCachedAddressBooksFromDb,
-  readCachedContactGroupsFromDb,
-  readCachedContactsIndexFromDb,
-} from '../screens/contacts/contacts-queries';
 import {
   DRIVE_PREFERENCES_QUERY_KEY,
   driveQueryKeys,
@@ -67,13 +58,12 @@ import { runNotesBackgroundPrefetch } from './notes-background-prefetch';
 import {
   CALENDAR_PREFETCH_FUTURE_DAYS,
   CALENDAR_PREFETCH_PAST_DAYS,
-  reconcileCalendarBulkCacheForSyncChanges,
   resolveCalendarPrefetchRange,
   runCalendarBackgroundPrefetch,
 } from './calendar-background-prefetch';
 import {
-  reconcileContactsBulkCacheForSyncChanges,
   runContactsBackgroundPrefetch,
+  runContactsWarmupPrefetch,
 } from './contacts-background-prefetch';
 import { runDriveBackgroundPrefetch } from './drive-background-prefetch';
 import {
@@ -92,13 +82,20 @@ import {
 } from './mail-background-prefetch';
 import { runTasksBackgroundPrefetch } from './tasks-background-prefetch';
 
-function createTestStores(cacheStore: CacheStore, apiClient: OutpostApiClient): MobileAppStores {
+function createTestStores(
+  cacheStore: CacheStore,
+  apiClient: OutpostApiClient,
+  options?: {
+    readonly getCapabilities?: () => CapabilitySource;
+    readonly getPreferences?: () => Promise<AppPreferencesSnapshot>;
+  },
+): MobileAppStores {
   return createMobileAppStores({
     scope: { instanceUrl: 'https://outpost.test', familyId: 'fam_1', userId: 'usr_1' },
     storage: { cache: cacheStore },
     apiClient,
     backgroundApiClient: apiClient,
-    getCapabilities: () => [],
+    getCapabilities: options?.getCapabilities ?? (() => []),
     httpTransport: {
       instanceUrl: 'https://outpost.test',
       getAccessToken: () => 'tok_1',
@@ -106,7 +103,7 @@ function createTestStores(cacheStore: CacheStore, apiClient: OutpostApiClient): 
       protocolRevision: 1,
     },
     createDiskFullGuard: (opts) => createDiskFullGuard(opts),
-    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    getPreferences: options?.getPreferences ?? (async () => DEFAULT_APP_PREFERENCES),
     registerSessionTeardown: () => () => undefined,
   });
 }
@@ -171,15 +168,20 @@ describe('createBackgroundPrefetchFetchers', () => {
       const stores = createTestStores(store, apiClient);
       const fetcherFor = createBackgroundPrefetchFetchers({ apiClient, cacheStore: store, stores });
 
-      await fetcherFor(['calendar', 'occurrences', '2026-12-14', '2026-12-21', 'Asia/Tokyo'])!(
-        undefined,
-      );
+      const calendarRange = await fetcherFor([
+        'calendar',
+        'occurrences',
+        '2026-12-14',
+        '2026-12-21',
+        'Asia/Tokyo',
+      ])!(undefined);
       const tasks = await fetcherFor(['tasks', 'list', 'all', 'Europe/Oslo', 'travel'])!(undefined);
 
       expect(calls[0]).toEqual({
         url: '/api/v1/calendar/occurrences',
         query: expect.objectContaining({ timezone: 'Asia/Tokyo' }),
       });
+      expect(calendarRange).toEqual({ items: [], incomplete: false });
       expect(calls[1]).toEqual({
         url: '/api/v1/tasks',
         query: expect.objectContaining({ view: 'board', timezone: 'Europe/Oslo', tag: ['travel'] }),
@@ -191,7 +193,7 @@ describe('createBackgroundPrefetchFetchers', () => {
     }
   });
 
-  it('has no fetch code for anything else, including other mailboxes, tasks without stores, and malformed keys', () => {
+  it('has no fetch code for anything else, including other mailboxes, tasks/calendar without stores, and malformed keys', () => {
     const { apiClient } = createFakeApiClient();
     const fetcherFor = createBackgroundPrefetchFetchers({ apiClient });
     expect(fetcherFor(['mail', 'list', 'folder:mfl_archive', 'grouped', 'default'])).toBeNull();
@@ -200,6 +202,7 @@ describe('createBackgroundPrefetchFetchers', () => {
     ).toBeNull();
     expect(fetcherFor(['tasks', 'list', 'all', 'UTC'])).toBeNull();
     expect(fetcherFor(['tasks', 'paged', 'archive', 'UTC', 50])).toBeNull();
+    expect(fetcherFor(['calendar', 'occurrences', '2026-12-14', '2026-12-21', 'UTC'])).toBeNull();
     expect(fetcherFor(['calendar', 'occurrences', 20261214])).toBeNull();
     expect(fetcherFor(['drive', 'list', 'root'])).toBeNull();
   });
@@ -1403,27 +1406,6 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
     });
 
     try {
-      // Seed an older past event (2 years ago) that must NEVER be evicted by ±1y refresh.
-      await upsertCachedCalendarOccurrences(store, [
-        {
-          eventId: 'evt_old_past',
-          calendarId: 'cal_work',
-          startIso: '2024-06-10T10:00:00Z',
-          endIso: '2024-06-10T11:00:00Z',
-          payload: {
-            id: 'evt_old_past',
-            calendar_id: 'cal_work',
-            summary: 'Historical Milestone 2024',
-            start: '2024-06-10T10:00:00Z',
-            end: '2024-06-10T11:00:00Z',
-            editable_start: true,
-            recurring: false,
-            etag: '"past-1"',
-          },
-          etag: '"past-1"',
-        },
-      ]);
-
       const requestedChunks: { start: string; end: string }[] = [];
       const apiClient = {
         GET: jest.fn(
@@ -1516,11 +1498,37 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         ),
       } as unknown as OutpostApiClient;
 
+      const stores = createTestStores(store, apiClient);
+
+      // Seed an older past event (2 years ago) that must NEVER be evicted by ±1y refresh.
+      await stores.calendar.upsertCachedOccurrences(
+        [
+          {
+            id: 'evt_old_past',
+            calendar_id: 'cal_work',
+            summary: 'Historical Milestone 2024',
+            start: '2024-06-10T10:00:00Z',
+            end: '2024-06-10T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"past-1"',
+          },
+        ],
+        { timezone: 'UTC' },
+      );
+
+      // Pre-seed an overlapping cached QueryClient occurrence window so we verify incremental persistence.
+      const q1Key = CALENDAR_QUERY_KEYS.occurrences('2026-01-01', '2026-02-01', 'UTC');
+      queryClient.setQueryData(q1Key, { items: [], incomplete: false });
+      const persistedKeys: unknown[] = [];
+
       const runner = createCalendarBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
         timezone: 'UTC',
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
       });
       const res = await runner({
         budget: 'full',
@@ -1533,19 +1541,24 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       expect(res.calendarsCount).toBe(1);
       expect(requestedChunks[0]?.start).toBe('2025-12-20');
       expect(requestedChunks[requestedChunks.length - 1]?.end).toBe('2027-12-21');
+      expect(persistedKeys).toEqual([CALENDAR_QUERY_KEYS.calendars, q1Key]);
+      expect(queryClient.getQueryData(q1Key)).toEqual({
+        items: [expect.objectContaining({ id: 'evt_past_in_window', summary: 'Q1 Kickoff' })],
+        incomplete: false,
+      });
 
       // Full-fidelity calendars list + both ±1y events are cached in cache.db.
-      const cachedCalendars = await readCachedCalendarsFromDb(store);
+      const cachedCalendars = await stores.calendar.readCalendars();
       expect(cachedCalendars.map((c) => c.name)).toEqual(['Work']);
 
-      const q1 = await readCachedOccurrencesFromDb(store, {
+      const q1 = await stores.calendar.readOccurrencesRange({
         start: '2026-01-01',
         end: '2026-02-01',
         timezone: 'UTC',
       });
       expect(q1.items.map((e) => e.summary)).toEqual(['Q1 Kickoff']);
 
-      const nextYear = await readCachedOccurrencesFromDb(store, {
+      const nextYear = await stores.calendar.readOccurrencesRange({
         start: '2027-11-01',
         end: '2027-12-01',
         timezone: 'UTC',
@@ -1553,7 +1566,7 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       expect(nextYear.items.map((e) => e.summary)).toEqual(['Annual Summit 2027']);
 
       // Past event from 2024 was NEVER evicted!
-      const historical = await readCachedOccurrencesFromDb(store, {
+      const historical = await stores.calendar.readOccurrencesRange({
         start: '2024-06-01',
         end: '2024-07-01',
         timezone: 'UTC',
@@ -1561,13 +1574,12 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       expect(historical.items.map((e) => e.summary)).toEqual(['Historical Milestone 2024']);
 
       // Beyond-window range fetches on demand and persists into calendar_cached_occurrences.
-      await fetchCalendarOccurrencesRange(apiClient, {
+      await stores.calendar.fetchOccurrencesRange({
         start: '2029-03-01',
         end: '2029-03-31',
         timezone: 'UTC',
-        cacheStore: store,
       });
-      const beyond = await readCachedOccurrencesFromDb(store, {
+      const beyond = await stores.calendar.readOccurrencesRange({
         start: '2029-03-01',
         end: '2029-03-31',
         timezone: 'UTC',
@@ -1576,8 +1588,7 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
 
       // Short quiet delta refresh caches targeted event detail into calendar_cached_events.
       const deltaRes = await runCalendarBackgroundPrefetch({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
         timezone: 'UTC',
         budget: 'short',
@@ -1585,12 +1596,15 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         targetEventIds: ['evt_future_in_window'],
       });
       expect(deltaRes.eventsHydrated).toBe(1);
-      expect((await getCachedCalendarEvent(store, 'evt_future_in_window'))?.etag).toBe(
+      expect((await stores.calendar.readEventDetail('evt_future_in_window'))?.etag).toBe(
         '"e-2027-v2"',
       );
+      expect(
+        queryClient.getQueryData(CALENDAR_QUERY_KEYS.eventDetail('evt_future_in_window', '')),
+      ).toMatchObject({ id: 'evt_future_in_window', etag: '"e-2027-v2"' });
 
       // Delete tombstone reconciler evicts deleted events and calendars immediately.
-      await reconcileCalendarBulkCacheForSyncChanges(store, [
+      await stores.reconcileSyncChanges([
         {
           seq: 1,
           pillar: 'calendar',
@@ -1599,15 +1613,671 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
           op: 'delete',
         },
       ]);
-      expect(await getCachedCalendarEvent(store, 'evt_future_in_window')).toBeNull();
-      const afterDel = await listCachedCalendarOccurrences(store, {
-        startMs: Date.parse('2027-11-01T00:00:00Z'),
-        endMs: Date.parse('2027-12-01T00:00:00Z'),
+      expect(await stores.calendar.readEventDetail('evt_future_in_window')).toBeNull();
+      const afterDel = await stores.calendar.readOccurrencesRange({
+        start: '2027-11-01',
+        end: '2027-12-01',
+        timezone: 'UTC',
       });
-      expect(afterDel).toHaveLength(0);
+      expect(afterDel.items).toHaveLength(0);
+
+      // Adapter surfaces unauthorized (401), app_too_old (426), and stale_generation in failedSteps
+      // while leaving aborted empty.
+      const makeErrorApiClient = (status: number) =>
+        ({
+          GET: jest.fn(async () => ({
+            response: new Response(
+              JSON.stringify(
+                status === 426
+                  ? { code: 'app_too_old', min_mobile_protocol_revision: 9 }
+                  : { code: 'unauthorized' },
+              ),
+              { status, headers: { 'Content-Type': 'application/json' } },
+            ),
+            error:
+              status === 426
+                ? { code: 'app_too_old', min_mobile_protocol_revision: 9 }
+                : { code: 'unauthorized' },
+          })),
+        }) as unknown as OutpostApiClient;
+
+      const unauthRes = await runCalendarBackgroundPrefetch({
+        stores: createTestStores(store, makeErrorApiClient(401)),
+        timezone: 'UTC',
+        budget: 'short',
+        now: () => NOW,
+      });
+      expect(unauthRes.status).toBe('unauthorized');
+      expect(unauthRes.failedSteps).toEqual(['calendar:unauthorized']);
+
+      const tooOldRes = await runCalendarBackgroundPrefetch({
+        stores: createTestStores(store, makeErrorApiClient(426)),
+        timezone: 'UTC',
+        budget: 'short',
+        now: () => NOW,
+      });
+      expect(tooOldRes.status).toBe('app_too_old');
+      expect(tooOldRes.failedSteps).toEqual(['calendar:app_too_old']);
+
+      const staleStores = createTestMobileAppStores({
+        calendar: {
+          prefetchBackground: async () => ({
+            status: 'stale_generation',
+            timezone: 'UTC',
+            calendarsCount: 0,
+            occurrencesCached: 0,
+            eventsHydrated: 0,
+            birthdaysCount: 0,
+            rangeStart: '2026-11-05',
+            rangeEnd: '2027-02-04',
+            stoppedOnDiskFull: false,
+            aborted: false,
+            failedSteps: [],
+          }),
+        },
+      });
+      const staleRes = await runCalendarBackgroundPrefetch({
+        stores: staleStores,
+        timezone: 'UTC',
+        budget: 'short',
+        now: () => NOW,
+      });
+      expect(staleRes.status).toBe('stale_generation');
+      expect(staleRes.failedSteps).toEqual(['calendar:stale_generation']);
+
+      const abortedController = new AbortController();
+      abortedController.abort();
+      const abortedRes = await runner({
+        budget: 'short',
+        nowMs: NOW,
+        signal: abortedController.signal,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(abortedRes.status).toBe('aborted');
+      expect(abortedRes.failedSteps).toEqual([]);
     } finally {
       queryClient.clear();
       await store.close();
+    }
+  });
+
+  it('Calendar snapshot bridge patches all overlapping QueryClient windows with true incomplete status, preserves outside-overlap events, patches birthdays, and delegates timezone resolution to stores.calendar when omitted (#1718)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
+      const coveredKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-10', '2026-12-20', 'UTC');
+      const partialKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-01', '2026-12-20', 'UTC');
+      const disjointKey = CALENDAR_QUERY_KEYS.occurrences('2026-09-01', '2026-09-30', 'UTC');
+      const bdayCoveredKey = CALENDAR_QUERY_KEYS.birthdays('2026-12-01', '2026-12-31');
+
+      queryClient.setQueryData(coveredKey, { items: [], incomplete: false });
+      queryClient.setQueryData(partialKey, {
+        items: [
+          {
+            id: 'evt_early_dec',
+            calendar_id: 'cal_work',
+            summary: 'Early Dec Outside Step',
+            start: '2026-12-03T10:00:00Z',
+            end: '2026-12-03T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"early"',
+          },
+        ],
+        incomplete: false,
+      });
+      queryClient.setQueryData(disjointKey, {
+        items: [
+          {
+            id: 'evt_sep',
+            calendar_id: 'cal_work',
+            summary: 'September Event',
+            start: '2026-09-10T10:00:00Z',
+            end: '2026-09-10T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"sep"',
+          },
+        ],
+        incomplete: false,
+      });
+      queryClient.setQueryData(bdayCoveredKey, []);
+
+      const persistedKeys: unknown[] = [];
+      let receivedTimezone: string | null | undefined = 'sentinel';
+      const stores = createTestMobileAppStores({
+        calendar: {
+          prefetchBackground: async (opts) => {
+            receivedTimezone = opts?.timezone;
+            await opts?.onStep?.({
+              kind: 'occurrences',
+              items: [
+                {
+                  id: 'evt_mid_dec',
+                  calendar_id: 'cal_work',
+                  summary: 'Mid Dec Incomplete',
+                  start: '2026-12-15T10:00:00Z',
+                  end: '2026-12-15T11:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"mid"',
+                },
+              ],
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              timezone: 'America/Denver',
+              incomplete: true,
+              latestSeq: '42',
+            });
+            await opts?.onStep?.({
+              kind: 'birthdays',
+              items: [
+                { contact_id: 'cnt_1', summary: 'Maya', date: '2026-12-18' },
+                { contact_id: 'cnt_2', summary: 'Outside', date: '2027-01-05' },
+              ],
+              from: '2026-12-01',
+              to: '2027-01-31',
+              latestSeq: '43',
+            });
+            return {
+              status: 'completed',
+              timezone: 'America/Denver',
+              calendarsCount: 0,
+              occurrencesCached: 1,
+              eventsHydrated: 0,
+              birthdaysCount: 2,
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              stoppedOnDiskFull: false,
+              aborted: false,
+              failedSteps: [],
+            };
+          },
+        },
+      });
+
+      const res = await runCalendarBackgroundPrefetch({
+        stores,
+        queryClient,
+        budget: 'short',
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+
+      expect(res.status).toBe('completed');
+      // Omitting timezone and having no cached ['me','preferences'] leaves timezone undefined
+      // so stores.calendar.prefetchBackground resolves calendar_timezone via its own getPreferences().
+      expect(receivedTimezone).toBeUndefined();
+      // Fully-covered window receives true `incomplete: true` (never hardcoded false).
+      expect(queryClient.getQueryData(coveredKey)).toEqual({
+        items: [expect.objectContaining({ id: 'evt_mid_dec' })],
+        incomplete: true,
+      });
+      // Partially-overlapping window retains outside events, merges step events, and propagates `incomplete: true`.
+      expect(queryClient.getQueryData(partialKey)).toEqual({
+        items: expect.arrayContaining([
+          expect.objectContaining({ id: 'evt_early_dec' }),
+          expect.objectContaining({ id: 'evt_mid_dec' }),
+        ]),
+        incomplete: true,
+      });
+      // Disjoint window is untouched.
+      expect(queryClient.getQueryData(disjointKey)).toEqual({
+        items: [expect.objectContaining({ id: 'evt_sep' })],
+        incomplete: false,
+      });
+      // Overlapping birthdays window is patched with in-range birthdays and persisted.
+      expect(queryClient.getQueryData(bdayCoveredKey)).toEqual([
+        { contact_id: 'cnt_1', summary: 'Maya', date: '2026-12-18' },
+      ]);
+      expect(persistedKeys).toEqual([coveredKey, partialKey, bdayCoveredKey]);
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  it('Calendar snapshot bridge preserves isInvalidated & dataUpdatedAt on partial occurrence/birthday patches, deduplicates rescheduled events on incomplete steps, and merges complete partial windows cleanly (#1718 critic)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
+      // 1. Incomplete partial occurrence step + partial birthday step on invalidated partial windows:
+      //    - Preserves `isInvalidated === true` and `dataUpdatedAt` BEFORE `onPersistQueryKey`.
+      //    - Drops old-start duplicate of rescheduled event on `incomplete: true` while keeping truncated sibling.
+      //    - Replaces in-step birthdays while keeping outside-step birthdays.
+      const partialOccKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-01', '2026-12-20', 'UTC');
+      const partialBdayKey = CALENDAR_QUERY_KEYS.birthdays('2026-11-15', '2026-12-31');
+      const priorOccUpdatedAt = 1_700_000_000_000;
+      const priorBdayUpdatedAt = 1_700_000_000_500;
+
+      queryClient.setQueryData(
+        partialOccKey,
+        {
+          items: [
+            {
+              id: 'evt_outside_early',
+              calendar_id: 'cal_work',
+              summary: 'Early Dec Outside',
+              start: '2026-12-03T10:00:00Z',
+              end: '2026-12-03T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"early"',
+            },
+            {
+              id: 'evt_rescheduled',
+              calendar_id: 'cal_work',
+              summary: 'Standup (old slot)',
+              start: '2026-12-12T10:00:00Z',
+              end: '2026-12-12T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"v1"',
+            },
+            {
+              id: 'evt_truncated_keep',
+              calendar_id: 'cal_work',
+              summary: 'Truncated Sibling',
+              start: '2026-12-18T10:00:00Z',
+              end: '2026-12-18T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"trunc"',
+            },
+          ],
+          incomplete: false,
+        },
+        { updatedAt: priorOccUpdatedAt },
+      );
+      await queryClient.invalidateQueries({
+        queryKey: partialOccKey,
+        exact: true,
+        refetchType: 'none',
+      });
+
+      queryClient.setQueryData(
+        partialBdayKey,
+        [
+          { contact_id: 'cnt_nov', summary: 'Nov Outside Step', date: '2026-11-20' },
+          { contact_id: 'cnt_stale_dec', summary: 'Removed Dec Birthday', date: '2026-12-10' },
+        ],
+        { updatedAt: priorBdayUpdatedAt },
+      );
+      await queryClient.invalidateQueries({
+        queryKey: partialBdayKey,
+        exact: true,
+        refetchType: 'none',
+      });
+
+      const persistObservedStates: {
+        readonly key: unknown;
+        readonly isInvalidated: boolean | undefined;
+        readonly dataUpdatedAt: number | undefined;
+      }[] = [];
+
+      const incompleteStores = createTestMobileAppStores({
+        calendar: {
+          prefetchBackground: async (opts) => {
+            await opts?.onStep?.({
+              kind: 'occurrences',
+              items: [
+                {
+                  id: 'evt_rescheduled',
+                  calendar_id: 'cal_work',
+                  summary: 'Standup (new slot)',
+                  start: '2026-12-16T10:00:00Z',
+                  end: '2026-12-16T11:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"v2"',
+                },
+              ],
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              timezone: 'UTC',
+              incomplete: true,
+              latestSeq: '50',
+            });
+            await opts?.onStep?.({
+              kind: 'birthdays',
+              items: [
+                { contact_id: 'cnt_fresh_dec', summary: 'Fresh Dec Birthday', date: '2026-12-18' },
+                { contact_id: 'cnt_jan_out', summary: 'Outside Query End', date: '2027-01-05' },
+              ],
+              from: '2026-12-01',
+              to: '2027-01-31',
+              latestSeq: '51',
+            });
+            return {
+              status: 'completed',
+              timezone: 'UTC',
+              calendarsCount: 0,
+              occurrencesCached: 1,
+              eventsHydrated: 0,
+              birthdaysCount: 2,
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              stoppedOnDiskFull: false,
+              aborted: false,
+              failedSteps: [],
+            };
+          },
+        },
+      });
+
+      await runCalendarBackgroundPrefetch({
+        stores: incompleteStores,
+        queryClient,
+        budget: 'short',
+        onPersistQueryKey: async (key) => {
+          const state = queryClient.getQueryState(key);
+          persistObservedStates.push({
+            key,
+            isInvalidated: state?.isInvalidated,
+            dataUpdatedAt: state?.dataUpdatedAt,
+          });
+        },
+      });
+
+      // Partial windows preserved invalidation & dataUpdatedAt BEFORE onPersistQueryKey ran.
+      expect(persistObservedStates).toEqual([
+        { key: partialOccKey, isInvalidated: true, dataUpdatedAt: priorOccUpdatedAt },
+        { key: partialBdayKey, isInvalidated: true, dataUpdatedAt: priorBdayUpdatedAt },
+      ]);
+      expect(queryClient.getQueryState(partialOccKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(partialOccKey)?.dataUpdatedAt).toBe(priorOccUpdatedAt);
+      expect(queryClient.getQueryState(partialBdayKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(partialBdayKey)?.dataUpdatedAt).toBe(priorBdayUpdatedAt);
+
+      // Rescheduled event appears ONLY once (at the new slot); outside & truncated events stay.
+      const mergedIncomplete = queryClient.getQueryData<{
+        readonly items: readonly { readonly id: string; readonly start: string }[];
+        readonly incomplete: boolean;
+      }>(partialOccKey);
+      expect(mergedIncomplete?.incomplete).toBe(true);
+      expect(mergedIncomplete?.items.map((item) => `${item.id}@${item.start}`)).toEqual([
+        'evt_rescheduled@2026-12-16T10:00:00Z',
+        'evt_outside_early@2026-12-03T10:00:00Z',
+        'evt_truncated_keep@2026-12-18T10:00:00Z',
+      ]);
+
+      // Partial birthdays merge kept Nov outside-step birthday, dropped stale Dec birthday, added fresh Dec birthday.
+      expect(queryClient.getQueryData(partialBdayKey)).toEqual([
+        { contact_id: 'cnt_nov', summary: 'Nov Outside Step', date: '2026-11-20' },
+        { contact_id: 'cnt_fresh_dec', summary: 'Fresh Dec Birthday', date: '2026-12-18' },
+      ]);
+
+      // 2. Complete (`incomplete: false`) step on a partial occurrence window removes stale in-range
+      //    events while keeping outside-range events and preserving invalidation + dataUpdatedAt.
+      const completePartialKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-01', '2026-12-20', 'UTC');
+      const priorCompleteUpdatedAt = 1_700_000_001_000;
+      queryClient.setQueryData(
+        completePartialKey,
+        {
+          items: [
+            {
+              id: 'evt_keep_outside',
+              calendar_id: 'cal_work',
+              summary: 'Kept Outside Step',
+              start: '2026-12-04T09:00:00Z',
+              end: '2026-12-04T10:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"out"',
+            },
+            {
+              id: 'evt_cancelled_in_range',
+              calendar_id: 'cal_work',
+              summary: 'Cancelled In Step',
+              start: '2026-12-14T09:00:00Z',
+              end: '2026-12-14T10:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"gone"',
+            },
+          ],
+          incomplete: false,
+        },
+        { updatedAt: priorCompleteUpdatedAt },
+      );
+
+      const completeStores = createTestMobileAppStores({
+        calendar: {
+          prefetchBackground: async (opts) => {
+            await opts?.onStep?.({
+              kind: 'occurrences',
+              items: [
+                {
+                  id: 'evt_fresh_in_range',
+                  calendar_id: 'cal_work',
+                  summary: 'Fresh In Step',
+                  start: '2026-12-15T11:00:00Z',
+                  end: '2026-12-15T12:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"fresh"',
+                },
+              ],
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              timezone: 'UTC',
+              incomplete: false,
+              latestSeq: '60',
+            });
+            return {
+              status: 'completed',
+              timezone: 'UTC',
+              calendarsCount: 0,
+              occurrencesCached: 1,
+              eventsHydrated: 0,
+              birthdaysCount: 0,
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              stoppedOnDiskFull: false,
+              aborted: false,
+              failedSteps: [],
+            };
+          },
+        },
+      });
+
+      await runCalendarBackgroundPrefetch({
+        stores: completeStores,
+        queryClient,
+        budget: 'short',
+      });
+
+      const mergedComplete = queryClient.getQueryData<{
+        readonly items: readonly { readonly id: string }[];
+        readonly incomplete: boolean;
+      }>(completePartialKey);
+      expect(mergedComplete?.incomplete).toBe(false);
+      expect(mergedComplete?.items.map((item) => item.id)).toEqual([
+        'evt_fresh_in_range',
+        'evt_keep_outside',
+      ]);
+      expect(queryClient.getQueryState(completePartialKey)?.dataUpdatedAt).toBe(
+        priorCompleteUpdatedAt,
+      );
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  it('Calendar snapshot bridge preserves cached occurrences, deduplicates by (id, recurrence_id), and preserves dataUpdatedAt & isInvalidated when a fully covered window receives an incomplete step (#1708 review)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
+      const coveredKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-10', '2026-12-20', 'UTC');
+      const emptyCoveredKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-12', '2026-12-18', 'UTC');
+      const priorUpdatedAt = 1_700_000_002_000;
+
+      queryClient.setQueryData(
+        coveredKey,
+        {
+          items: [
+            {
+              id: 'evt_omitted_truncated',
+              calendar_id: 'cal_work',
+              summary: 'Omitted By Truncation',
+              start: '2026-12-11T10:00:00Z',
+              end: '2026-12-11T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"omit-1"',
+            },
+            {
+              id: 'evt_series',
+              recurrence_id: '2026-12-14T09:00:00Z',
+              calendar_id: 'cal_work',
+              summary: 'Weekly Sync (old time)',
+              start: '2026-12-14T09:00:00Z',
+              end: '2026-12-14T10:00:00Z',
+              editable_start: true,
+              recurring: true,
+              etag: '"rec-v1"',
+            },
+            {
+              id: 'evt_series',
+              recurrence_id: '2026-12-17T09:00:00Z',
+              calendar_id: 'cal_work',
+              summary: 'Weekly Sync (second instance)',
+              start: '2026-12-17T09:00:00Z',
+              end: '2026-12-17T10:00:00Z',
+              editable_start: true,
+              recurring: true,
+              etag: '"rec-2"',
+            },
+          ],
+          incomplete: false,
+        },
+        { updatedAt: priorUpdatedAt },
+      );
+      await queryClient.invalidateQueries({
+        queryKey: coveredKey,
+        exact: true,
+        refetchType: 'none',
+      });
+      // Seed an existing cache entry with undefined data (e.g. pending query) that is also fully covered.
+      queryClient.getQueryCache().build(queryClient, { queryKey: emptyCoveredKey });
+
+      const persistObserved: {
+        readonly key: unknown;
+        readonly isInvalidated: boolean | undefined;
+        readonly dataUpdatedAt: number | undefined;
+      }[] = [];
+
+      const stores = createTestMobileAppStores({
+        calendar: {
+          prefetchBackground: async (opts) => {
+            await opts?.onStep?.({
+              kind: 'occurrences',
+              items: [
+                {
+                  id: 'evt_series',
+                  recurrence_id: '2026-12-14T09:00:00Z',
+                  calendar_id: 'cal_work',
+                  summary: 'Weekly Sync (rescheduled)',
+                  start: '2026-12-15T11:00:00Z',
+                  end: '2026-12-15T12:00:00Z',
+                  editable_start: true,
+                  recurring: true,
+                  etag: '"rec-v2"',
+                },
+                {
+                  id: 'evt_new_in_step',
+                  calendar_id: 'cal_work',
+                  summary: 'Fresh Event',
+                  start: '2026-12-16T14:00:00Z',
+                  end: '2026-12-16T15:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"new-1"',
+                },
+              ],
+              rangeStart: '2026-12-01',
+              rangeEnd: '2026-12-31',
+              timezone: 'UTC',
+              incomplete: true,
+              latestSeq: '70',
+            });
+            return {
+              status: 'completed',
+              timezone: 'UTC',
+              calendarsCount: 0,
+              occurrencesCached: 2,
+              eventsHydrated: 0,
+              birthdaysCount: 0,
+              rangeStart: '2026-12-01',
+              rangeEnd: '2026-12-31',
+              stoppedOnDiskFull: false,
+              aborted: false,
+              failedSteps: [],
+            };
+          },
+        },
+      });
+
+      await runCalendarBackgroundPrefetch({
+        stores,
+        queryClient,
+        budget: 'short',
+        onPersistQueryKey: async (key) => {
+          const state = queryClient.getQueryState(key);
+          persistObserved.push({
+            key,
+            isInvalidated: state?.isInvalidated,
+            dataUpdatedAt: state?.dataUpdatedAt,
+          });
+        },
+      });
+
+      // Invalidated state and dataUpdatedAt were preserved BEFORE onPersistQueryKey ran.
+      expect(persistObserved[0]).toEqual({
+        key: coveredKey,
+        isInvalidated: true,
+        dataUpdatedAt: priorUpdatedAt,
+      });
+      expect(queryClient.getQueryState(coveredKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(coveredKey)?.dataUpdatedAt).toBe(priorUpdatedAt);
+
+      // Previously cached omitted occurrences & other recurrence instances stay;
+      // rescheduled occurrence is deduplicated by (id, recurrence_id) and updated; incomplete is true.
+      const patched = queryClient.getQueryData<{
+        readonly items: readonly {
+          readonly id: string;
+          readonly recurrence_id?: string;
+          readonly start: string;
+          readonly summary: string;
+        }[];
+        readonly incomplete: boolean;
+      }>(coveredKey);
+      expect(patched?.incomplete).toBe(true);
+      expect(
+        patched?.items.map((item) => `${item.id}#${item.recurrence_id ?? ''}@${item.start}`),
+      ).toEqual([
+        'evt_series#2026-12-14T09:00:00Z@2026-12-15T11:00:00Z',
+        'evt_new_in_step#@2026-12-16T14:00:00Z',
+        'evt_omitted_truncated#@2026-12-11T10:00:00Z',
+        'evt_series#2026-12-17T09:00:00Z@2026-12-17T09:00:00Z',
+      ]);
+
+      // Fully covered query with undefined prior data receives the filtered incomplete payload cleanly.
+      const seededEmpty = queryClient.getQueryData<{
+        readonly items: readonly { readonly id: string }[];
+        readonly incomplete: boolean;
+      }>(emptyCoveredKey);
+      expect(seededEmpty?.incomplete).toBe(true);
+      expect(seededEmpty?.items.map((item) => item.id)).toEqual(['evt_series', 'evt_new_in_step']);
+      expect(persistObserved.map((entry) => entry.key)).toEqual([coveredKey, emptyCoveredKey]);
+    } finally {
+      queryClient.clear();
     }
   });
 
@@ -1706,16 +2376,61 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
                 },
               };
             }
+            if (url === '/api/v1/contacts/{id}') {
+              const contactId =
+                (opts as { params?: { path?: { id?: string } } } | undefined)?.params?.path?.id ??
+                '';
+              if (contactId === 'cnt_ada') {
+                return {
+                  response: new Response(null, { status: 200, headers: { ETag: '"c-ada"' } }),
+                  data: {
+                    id: 'cnt_ada',
+                    address_book_id: 'ab_personal',
+                    display_name: 'Ada Lovelace',
+                    first_name: 'Ada',
+                    last_name: 'Lovelace',
+                    organization: 'Analytical Engine',
+                    email: 'ada@example.test',
+                    etag: '"c-ada"',
+                    has_photo: false,
+                    details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'ada@example.test' }],
+                  },
+                };
+              }
+              if (contactId === 'cnt_grace') {
+                return {
+                  response: new Response(null, { status: 200, headers: { ETag: '"c-grace"' } }),
+                  data: {
+                    id: 'cnt_grace',
+                    address_book_id: 'ab_personal',
+                    display_name: 'Grace Hopper',
+                    first_name: 'Grace',
+                    last_name: 'Hopper',
+                    organization: 'Navy',
+                    email: 'grace@example.test',
+                    etag: '"c-grace"',
+                    has_photo: false,
+                    details: [
+                      { kind: 'EMAIL', line: 1, label: 'Work', value: 'grace@example.test' },
+                    ],
+                  },
+                };
+              }
+            }
             throw new Error(`Unexpected GET ${url}`);
           },
         ),
       } as unknown as OutpostApiClient;
 
+      const stores = createTestStores(store, apiClient);
+      const persistedKeys: unknown[] = [];
       const runner = createContactsBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
         hasUnifiedContacts: true,
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
       });
       const res = await runner({
         budget: 'full',
@@ -1723,30 +2438,44 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         diskFullGuard: createDiskFullGuard(),
       });
 
+      expect(res.status).toBe('completed');
       expect(res.stoppedOnDiskFull).toBe(false);
       expect(res.failedSteps).toEqual([]);
       expect(res.booksCount).toBe(1);
       expect(res.groupsCount).toBe(1);
       expect(res.contactsCached).toBe(2);
 
-      expect((await readCachedAddressBooksFromDb(store)).map((b) => b.name)).toEqual(['Personal']);
-      expect((await readCachedContactGroupsFromDb(store)).ab_personal?.map((g) => g.name)).toEqual([
+      // Each completed step persisted its compact launch snapshot incrementally via onStep.
+      expect(persistedKeys).toEqual([
+        contactsQueryKeys.addressBooks(),
+        contactsQueryKeys.groups('ab_personal'),
+        contactsQueryKeys.index('ab_personal', 'first', null),
+        contactsQueryKeys.list('ab_personal', 'first', null, null),
+      ]);
+
+      expect((await stores.contacts.readAddressBooks()).map((b) => b.name)).toEqual(['Personal']);
+      expect((await stores.contacts.readGroups()).ab_personal?.map((g) => g.name)).toEqual([
         'Family',
       ]);
       expect(
         (
-          await readCachedContactsIndexFromDb(store, {
+          await stores.contacts.readIndex({
             scope: { kind: 'book', bookId: 'ab_personal' },
             sort: 'first',
           })
         ).total_count,
       ).toBe(2);
       expect(
-        (await listCachedContacts(store, { groupId: 'grp_family' })).map((c) => c.contactId),
+        (
+          await stores.contacts.readPage({
+            scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+            sort: 'first',
+          })
+        ).items.map((c) => c.id),
       ).toEqual(['cnt_ada']);
 
-      // Reconcile delete tombstone removes contact immediately.
-      await reconcileContactsBulkCacheForSyncChanges(store, [
+      // Reconcile delete tombstone via stores.reconcileSyncChanges removes contact immediately.
+      await stores.reconcileSyncChanges([
         {
           seq: 10,
           pillar: 'contacts',
@@ -1755,8 +2484,43 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
           op: 'delete',
         },
       ]);
-      expect(await getCachedContact(store, 'cnt_grace')).toBeNull();
-      expect(await getCachedContact(store, 'cnt_ada')).not.toBeNull();
+      expect(await stores.contacts.readContact('cnt_grace')).toBeNull();
+      expect(await stores.contacts.readContact('cnt_ada')).not.toBeNull();
+
+      // Warm-up bridge hydrates full details into QueryClient (never persisting detail keys)
+      // and skips fresh ETags in memory on repeat runs.
+      const warmupPersistedKeys: unknown[] = [];
+      const warmup1 = await runContactsWarmupPrefetch({
+        stores,
+        queryClient,
+        hasUnifiedContacts: true,
+        detailConcurrency: 2,
+        onPersistQueryKey: async (key) => {
+          warmupPersistedKeys.push(key);
+        },
+      });
+      expect(warmup1.status).toBe('completed');
+      expect(warmup1.detailsHydrated).toBe(2);
+      expect(warmup1.detailsSkippedFresh).toBe(0);
+      expect(queryClient.getQueryData(contactsQueryKeys.detail('cnt_ada'))).toEqual(
+        expect.objectContaining({ etag: '"c-ada"' }),
+      );
+      expect(warmupPersistedKeys).toEqual([
+        contactsQueryKeys.addressBooks(),
+        contactsQueryKeys.groups('ab_personal'),
+        contactsQueryKeys.index('ab_personal', 'first', null),
+        contactsQueryKeys.list('ab_personal', 'first', null, null),
+      ]);
+
+      const warmup2 = await runContactsWarmupPrefetch({
+        stores,
+        queryClient,
+        hasUnifiedContacts: true,
+        detailConcurrency: 2,
+      });
+      expect(warmup2.status).toBe('completed');
+      expect(warmup2.detailsHydrated).toBe(0);
+      expect(warmup2.detailsSkippedFresh).toBe(2);
 
       // Disk-full guard trips cleanly without throwing.
       const tripped = createDiskFullGuard();
@@ -1764,11 +2528,64 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         throw Object.assign(new Error('SQLITE_FULL'), { code: 'SQLITE_FULL' });
       });
       const halted = await runContactsBackgroundPrefetch({
-        apiClient,
-        cacheStore: store,
+        stores,
         diskFullGuard: tripped,
       });
       expect(halted.stoppedOnDiskFull).toBe(true);
+
+      // Runner records failed steps on 401 (unauthorized) and 426 (app_too_old) while leaving aborted empty.
+      const makeErrorApiClient = (status: number) =>
+        ({
+          GET: jest.fn(async () => ({
+            response: new Response(
+              JSON.stringify(
+                status === 426
+                  ? { code: 'app_too_old', min_mobile_protocol_revision: 9 }
+                  : { code: 'unauthorized' },
+              ),
+              { status, headers: { 'Content-Type': 'application/json' } },
+            ),
+            error:
+              status === 426
+                ? { code: 'app_too_old', min_mobile_protocol_revision: 9 }
+                : { code: 'unauthorized' },
+          })),
+        }) as unknown as OutpostApiClient;
+
+      const unauthRunner = createContactsBackgroundPrefetchRunner({
+        stores: createTestStores(store, makeErrorApiClient(401)),
+        hasUnifiedContacts: true,
+      });
+      const unauthRes = await unauthRunner({
+        budget: 'short',
+        nowMs: NOW,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(unauthRes.status).toBe('unauthorized');
+      expect(unauthRes.failedSteps).toEqual(['contacts:unauthorized']);
+
+      const tooOldRunner = createContactsBackgroundPrefetchRunner({
+        stores: createTestStores(store, makeErrorApiClient(426)),
+        hasUnifiedContacts: true,
+      });
+      const tooOldRes = await tooOldRunner({
+        budget: 'short',
+        nowMs: NOW,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(tooOldRes.status).toBe('app_too_old');
+      expect(tooOldRes.failedSteps).toEqual(['contacts:app_too_old']);
+
+      const abortedController = new AbortController();
+      abortedController.abort();
+      const abortedRes = await runner({
+        budget: 'short',
+        nowMs: NOW,
+        signal: abortedController.signal,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(abortedRes.status).toBe('aborted');
+      expect(abortedRes.failedSteps).toEqual([]);
     } finally {
       queryClient.clear();
       await store.close();
@@ -2141,55 +2958,51 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         }),
       } as unknown as OutpostApiClient;
 
+      const contactsStores = createTestStores(store, contactsApi);
+
       // Seed existing beyond-cap contact + concurrently created contact.
-      await upsertCachedContacts(
-        store,
-        [
-          {
-            contactId: 'cnt_beyond_cap',
-            addressBookId: 'ab_1',
-            displayName: 'Beyond Cap',
-            firstName: 'Beyond',
-            lastName: 'Cap',
-            summary: {
-              id: 'cnt_beyond_cap',
-              address_book_id: 'ab_1',
-              display_name: 'Beyond Cap',
-              etag: '"e2"',
-            },
-            etag: '"e2"',
-          },
-        ],
+      await contactsStores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_beyond_cap',
+          address_book_id: 'ab_1',
+          display_name: 'Beyond Cap',
+          first_name: 'Beyond',
+          last_name: 'Cap',
+          organization: '',
+          email: '',
+          etag: '"e2"',
+          has_photo: false,
+          details: [],
+        },
+        '"e2"',
         { now: '2026-12-20T11:00:00.000Z' },
       );
 
       // Run with maxPagesPerScope = 1 while has_more: true -> must NOT delete cnt_beyond_cap!
       const capRes = await runContactsBackgroundPrefetch({
-        apiClient: contactsApi,
-        cacheStore: store,
+        stores: contactsStores,
         queryClient,
         hasUnifiedContacts: false,
         budget: 'full',
         maxPagesPerScope: 1,
         now: () => NOW,
       });
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+      expect((await contactsStores.contacts.readGroups()).ab_1?.map((g) => g.name)).toEqual([
         'VIPs',
       ]);
-      expect(await getCachedContact(store, 'cnt_beyond_cap')).not.toBeNull();
+      expect(await contactsStores.contacts.readContact('cnt_beyond_cap')).not.toBeNull();
       expect(capRes.contactsCached).toBe(1);
 
       // Failed groups fetch preserves cached 'VIPs' group and records 'groups' failure.
       failGroups = true;
       const failGroupRes = await runContactsBackgroundPrefetch({
-        apiClient: contactsApi,
-        cacheStore: store,
+        stores: contactsStores,
         hasUnifiedContacts: false,
         budget: 'short',
         now: () => NOW,
       });
       expect(failGroupRes.failedSteps).toContain('groups');
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+      expect((await contactsStores.contacts.readGroups()).ab_1?.map((g) => g.name)).toEqual([
         'VIPs',
       ]);
 
@@ -2197,77 +3010,17 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       failGroups = false;
       abortGroups = true;
       await runContactsBackgroundPrefetch({
-        apiClient: contactsApi,
-        cacheStore: store,
+        stores: contactsStores,
         hasUnifiedContacts: false,
         budget: 'short',
         signal: groupsController.signal,
         now: () => NOW,
       });
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+      expect((await contactsStores.contacts.readGroups()).ab_1?.map((g) => g.name)).toEqual([
         'VIPs',
       ]);
 
       // 2. Calendar: rescheduled event clears old-time occurrence via foreground fetch & delta upsert.
-      await upsertCachedCalendarOccurrences(store, [
-        {
-          eventId: 'evt_move',
-          calendarId: 'cal_work',
-          startIso: '2026-12-22T10:00:00Z',
-          endIso: '2026-12-22T11:00:00Z',
-          payload: {
-            id: 'evt_move',
-            calendar_id: 'cal_work',
-            summary: 'Moved Meeting',
-            start: '2026-12-22T10:00:00Z',
-            end: '2026-12-22T11:00:00Z',
-            editable_start: true,
-            recurring: false,
-            etag: '"v1"',
-          },
-          etag: '"v1"',
-        },
-      ]);
-
-      // Delta upsert with new etag immediately evicts stale v1 occurrence.
-      await reconcileCalendarBulkCacheForSyncChanges(store, [
-        {
-          seq: 5,
-          pillar: 'calendar',
-          resource_type: 'event',
-          resource_id: 'evt_move',
-          parent_id: 'cal_work',
-          etag: '"v2"',
-          op: 'upsert',
-        },
-      ]);
-      const afterMoveDelta = await readCachedOccurrencesFromDb(store, {
-        start: '2026-12-22',
-        end: '2026-12-23',
-        timezone: 'UTC',
-      });
-      expect(afterMoveDelta.items).toHaveLength(0);
-
-      // Foreground fetchCalendarOccurrencesRange replaces range so rescheduled events don't duplicate.
-      await upsertCachedCalendarOccurrences(store, [
-        {
-          eventId: 'evt_fg',
-          calendarId: 'cal_work',
-          startIso: '2029-05-05T10:00:00Z',
-          endIso: '2029-05-05T11:00:00Z',
-          payload: {
-            id: 'evt_fg',
-            calendar_id: 'cal_work',
-            summary: 'Old Slot',
-            start: '2029-05-05T10:00:00Z',
-            end: '2029-05-05T11:00:00Z',
-            editable_start: true,
-            recurring: false,
-            etag: '"fg-1"',
-          },
-          etag: '"fg-1"',
-        },
-      ]);
       const calApi = {
         GET: jest.fn(async (url: string) => {
           if (url === '/api/v1/calendars') {
@@ -2312,13 +3065,65 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         }),
       } as unknown as OutpostApiClient;
 
-      await fetchCalendarOccurrencesRange(calApi, {
+      const edgeCalendarStores = createTestStores(store, calApi);
+      await edgeCalendarStores.calendar.upsertCachedOccurrences(
+        [
+          {
+            id: 'evt_move',
+            calendar_id: 'cal_work',
+            summary: 'Moved Meeting',
+            start: '2026-12-22T10:00:00Z',
+            end: '2026-12-22T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"v1"',
+          },
+        ],
+        { timezone: 'UTC' },
+      );
+
+      // Delta upsert with new etag immediately evicts stale v1 occurrence.
+      await edgeCalendarStores.reconcileSyncChanges([
+        {
+          seq: 5,
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_move',
+          parent_id: 'cal_work',
+          etag: '"v2"',
+          op: 'upsert',
+        },
+      ]);
+      const afterMoveDelta = await edgeCalendarStores.calendar.readOccurrencesRange({
+        start: '2026-12-22',
+        end: '2026-12-23',
+        timezone: 'UTC',
+      });
+      expect(afterMoveDelta.items).toHaveLength(0);
+
+      // Foreground fetchOccurrencesRange replaces range so rescheduled events don't duplicate.
+      await edgeCalendarStores.calendar.upsertCachedOccurrences(
+        [
+          {
+            id: 'evt_fg',
+            calendar_id: 'cal_work',
+            summary: 'Old Slot',
+            start: '2029-05-05T10:00:00Z',
+            end: '2029-05-05T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"fg-1"',
+          },
+        ],
+        { timezone: 'UTC' },
+      );
+
+      await edgeCalendarStores.calendar.fetchOccurrencesRange({
         start: '2029-05-01',
         end: '2029-05-15',
         timezone: 'UTC',
-        cacheStore: store,
       });
-      const fgMay = await readCachedOccurrencesFromDb(store, {
+      const fgMay = await edgeCalendarStores.calendar.readOccurrencesRange({
         start: '2029-05-01',
         end: '2029-05-15',
         timezone: 'UTC',
@@ -2327,8 +3132,7 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
 
       // Recurring series changed during short delta widens to full ±1y window.
       const widened = await runCalendarBackgroundPrefetch({
-        apiClient: calApi,
-        cacheStore: store,
+        stores: edgeCalendarStores,
         timezone: 'UTC',
         budget: 'short',
         now: () => NOW,

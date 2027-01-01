@@ -7,6 +7,12 @@ import {
   supportsCalendarRsvpV2,
   type CapabilitySource,
 } from '../auth/capabilities';
+import {
+  convertWallClock,
+  instantToWallClock,
+  isValidTimeZone,
+  normalizeTimeZone,
+} from '../calendar-primitives/timezone';
 import type { ForegroundAppState } from '../core/contracts';
 import type { PendingChangeRecord } from '../storage/durable-db';
 import type {
@@ -226,11 +232,50 @@ export interface CalendarEventPatchFieldsPayload {
   readonly linked_email_id?: string | null;
 }
 
+export interface CalendarEventRecoverySnapshot {
+  readonly calendar_id?: string | null;
+  readonly summary?: string | null;
+  readonly start?: string | null;
+  readonly end?: string | null;
+  readonly timezone?: string | null;
+  readonly description?: string | null;
+  readonly location?: string | null;
+  readonly attendees?: readonly string[] | null;
+}
+
+export interface CalendarEventRecoverySource extends CalendarEventRecoverySnapshot {
+  readonly wall_start?: string | null;
+  readonly wall_end?: string | null;
+  readonly start_zone?: string | null;
+  readonly end_timezone?: string | null;
+  readonly occurrence_details?: {
+    readonly wall_start?: string | null;
+    readonly wall_end?: string | null;
+    readonly timezone?: string | null;
+    readonly end_timezone?: string | null;
+    readonly description?: string | null;
+    readonly location?: string | null;
+    readonly attendees?: readonly string[] | null;
+  } | null;
+}
+
+export interface NormalizedCalendarEventTiming {
+  readonly start?: string;
+  readonly end?: string;
+  readonly timezone?: string;
+}
+
 export interface CalendarEventPatchPayload extends CalendarAttendeeNotificationFields {
   readonly localEventId?: string;
   readonly serverEventId?: string;
   /** Strictly the field delta changed offline (never full-object overwrite). */
   readonly patch: CalendarEventPatchFieldsPayload;
+  /**
+   * Optional durable snapshot of the original event captured at enqueue time so
+   * Sync Issues "Save as new" can recreate the event after a 404 even if
+   * QueryClient and cache.db no longer hold the deleted row (ADR-0036).
+   */
+  readonly recoverySnapshot?: CalendarEventRecoverySnapshot;
   /** Must be false; recurring event edits stay online-only. */
   readonly isRecurring?: false;
 }
@@ -506,6 +551,363 @@ function extractEventMetadata(
     etag: etagHeader?.trim() || bodyEtag,
     recurring: obj.recurring === true,
   };
+}
+
+function asNonEmptyTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function asNonEmptyPreservedString(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) {
+    return undefined;
+  }
+  return value;
+}
+
+function sanitizeRecoveryAttendees(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const cleaned = value
+    .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    .map((entry) => entry.trim());
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+const ALL_DAY_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const WALL_CLOCK_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}))?$/;
+const ZONED_INSTANT_SUFFIX_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+function isAllDayDateString(value: string | undefined): value is string {
+  return typeof value === 'string' && ALL_DAY_DATE_RE.test(value);
+}
+
+function normalizeWallClockString(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const match = WALL_CLOCK_RE.exec(value);
+  if (!match) {
+    return undefined;
+  }
+  return `${match[1]}T${match[2]}:${match[3] ?? '00'}`;
+}
+
+function isZonedInstantString(value: string | undefined): value is string {
+  return typeof value === 'string' && ZONED_INSTANT_SUFFIX_RE.test(value);
+}
+
+function asValidIanaTimeZone(value: unknown): string | undefined {
+  const trimmed = asNonEmptyTrimmedString(value);
+  if (!trimmed || !isValidTimeZone(trimmed)) {
+    return undefined;
+  }
+  return normalizeTimeZone(trimmed);
+}
+
+function normalizeSingleTimingValue(
+  rawValue: string | undefined,
+  preferredWall: string | undefined,
+  targetZone: string | undefined,
+  allowPreferredWall: boolean,
+): string | undefined {
+  if (allowPreferredWall && isAllDayDateString(preferredWall)) {
+    return preferredWall;
+  }
+  if (isAllDayDateString(rawValue)) {
+    return rawValue;
+  }
+  if (allowPreferredWall) {
+    const normalizedWall = normalizeWallClockString(preferredWall);
+    if (normalizedWall) {
+      return normalizedWall;
+    }
+  }
+  const rawWall = normalizeWallClockString(rawValue);
+  if (rawWall) {
+    return rawWall;
+  }
+  if (isZonedInstantString(rawValue)) {
+    const ms = Date.parse(rawValue);
+    if (!Number.isNaN(ms)) {
+      return instantToWallClock(ms, targetZone ?? 'UTC') || undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Normalizes a Calendar event timing source into the exact wall-time or all-day
+ * wire format required by `POST /api/v1/calendar/events` (`YYYY-MM-DD` or
+ * `YYYY-MM-DDTHH:MM:SS` paired with IANA `timezone`, never `Z` or numeric offsets).
+ */
+export function normalizeCalendarEventTiming(
+  source: CalendarEventRecoverySource | null | undefined,
+): NormalizedCalendarEventTiming {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    return {};
+  }
+  const rawStart = asNonEmptyTrimmedString(source.start);
+  const rawEnd = asNonEmptyTrimmedString(source.end);
+  const wallStart =
+    asNonEmptyTrimmedString(source.wall_start) ??
+    asNonEmptyTrimmedString(source.occurrence_details?.wall_start);
+  const wallEnd =
+    asNonEmptyTrimmedString(source.wall_end) ??
+    asNonEmptyTrimmedString(source.occurrence_details?.wall_end);
+  const rawZone =
+    asValidIanaTimeZone(source.timezone) ??
+    asValidIanaTimeZone(source.occurrence_details?.timezone) ??
+    asValidIanaTimeZone(source.start_zone);
+  const rawEndZone =
+    asValidIanaTimeZone(source.end_timezone) ??
+    asValidIanaTimeZone(source.occurrence_details?.end_timezone);
+
+  if (isAllDayDateString(wallStart) || isAllDayDateString(rawStart)) {
+    const start = isAllDayDateString(wallStart) ? wallStart : rawStart;
+    const end = isAllDayDateString(wallEnd)
+      ? wallEnd
+      : isAllDayDateString(rawEnd)
+        ? rawEnd
+        : undefined;
+    return {
+      ...(start !== undefined ? { start } : {}),
+      ...(end !== undefined ? { end } : {}),
+    };
+  }
+
+  const hasInstant = isZonedInstantString(rawStart) || isZonedInstantString(rawEnd);
+  const effectiveZone = rawZone ?? (hasInstant ? 'UTC' : undefined);
+  // Only trust `wall_start` when its timezone is known (or the event is floating).
+  // If `rawStart` is a UTC instant with no known timezone, convert `rawStart` to UTC
+  // wall time so an unzoned viewer-projected `wall_start` can never shift the event.
+  const canUseWallStart = Boolean(rawZone || !isZonedInstantString(rawStart));
+  const start = normalizeSingleTimingValue(rawStart, wallStart, effectiveZone, canUseWallStart);
+
+  const endZoneMatches = !rawEndZone || !effectiveZone || rawEndZone === effectiveZone;
+  const canUseWallEnd = Boolean(endZoneMatches && (rawZone || !isZonedInstantString(rawEnd)));
+  let end = normalizeSingleTimingValue(rawEnd, wallEnd, effectiveZone, canUseWallEnd);
+  if (!end && wallEnd && rawEndZone && effectiveZone && rawEndZone !== effectiveZone) {
+    const normalizedWallEnd = normalizeWallClockString(wallEnd);
+    if (normalizedWallEnd) {
+      end = convertWallClock(normalizedWallEnd, rawEndZone, effectiveZone) || undefined;
+    }
+  }
+
+  return {
+    ...(start !== undefined ? { start } : {}),
+    ...(end !== undefined ? { end } : {}),
+    ...(effectiveZone !== undefined ? { timezone: effectiveZone } : {}),
+  };
+}
+
+/**
+ * Merges a `CalendarEventPatchFieldsPayload` delta onto normalized durable
+ * `recoverySnapshot` and/or cached event timing so `POST /api/v1/calendar/events`
+ * always receives compatible all-day dates or wall times in one consistent timezone.
+ */
+export function resolveCalendarEventCreateTiming(
+  patch: CalendarEventPatchFieldsPayload | null | undefined,
+  recovery: CalendarEventRecoverySource | null | undefined,
+  cached: CalendarEventRecoverySource | null | undefined,
+): NormalizedCalendarEventTiming {
+  const recoveryTiming = normalizeCalendarEventTiming(recovery);
+  const cachedTiming = normalizeCalendarEventTiming(cached);
+
+  let baseStart: string | undefined;
+  let baseEnd: string | undefined;
+  let baseZone: string | undefined;
+
+  if (recoveryTiming.start !== undefined) {
+    baseStart = recoveryTiming.start;
+    baseZone = recoveryTiming.timezone;
+    if (recoveryTiming.end !== undefined) {
+      baseEnd = recoveryTiming.end;
+    } else if (cachedTiming.end !== undefined) {
+      if (isAllDayDateString(baseStart)) {
+        baseEnd = isAllDayDateString(cachedTiming.end) ? cachedTiming.end : undefined;
+      } else if (!isAllDayDateString(cachedTiming.end)) {
+        baseEnd =
+          baseZone && cachedTiming.timezone && baseZone !== cachedTiming.timezone
+            ? convertWallClock(cachedTiming.end, cachedTiming.timezone, baseZone)
+            : cachedTiming.end;
+      }
+    }
+  } else {
+    baseStart = cachedTiming.start;
+    baseEnd = cachedTiming.end;
+    baseZone = cachedTiming.timezone;
+  }
+
+  const patchStartRaw = asNonEmptyTrimmedString(patch?.start);
+  const patchEndCleared = patch?.end === '';
+  const patchEndRaw = patchEndCleared ? undefined : asNonEmptyTrimmedString(patch?.end);
+  const patchHasStart = patchStartRaw !== undefined;
+  const patchHasEnd = patchEndCleared || patchEndRaw !== undefined;
+  const patchHasTimezone = patch?.timezone !== undefined;
+  const patchTimezoneCleared = patch?.timezone === '';
+  const patchZone = patchTimezoneCleared ? undefined : asValidIanaTimeZone(patch?.timezone);
+
+  const finalIsAllDay = patchHasStart
+    ? isAllDayDateString(patchStartRaw)
+    : isAllDayDateString(baseStart);
+
+  if (finalIsAllDay) {
+    const start = patchHasStart ? patchStartRaw : baseStart;
+    let end: string | undefined;
+    if (patchEndCleared) {
+      end = '';
+    } else if (patchEndRaw !== undefined) {
+      end = isAllDayDateString(patchEndRaw) ? patchEndRaw : undefined;
+    } else if (isAllDayDateString(baseEnd)) {
+      end = baseEnd;
+    }
+    return {
+      ...(start !== undefined ? { start } : {}),
+      ...(end !== undefined ? { end } : {}),
+    };
+  }
+
+  const patchHasInstant = isZonedInstantString(patchStartRaw) || isZonedInstantString(patchEndRaw);
+  let finalZone: string | undefined;
+  if (patchHasTimezone) {
+    if (patchTimezoneCleared) {
+      finalZone = patchHasInstant ? 'UTC' : undefined;
+    } else {
+      finalZone = patchZone ?? (patchHasInstant ? 'UTC' : baseZone);
+    }
+  } else {
+    finalZone = baseZone ?? (patchHasInstant ? 'UTC' : undefined);
+  }
+
+  let start: string | undefined;
+  if (patchHasStart) {
+    start = normalizeSingleTimingValue(patchStartRaw, undefined, finalZone, false);
+  } else if (baseStart !== undefined && !isAllDayDateString(baseStart)) {
+    start =
+      patchHasEnd && finalZone && baseZone && finalZone !== baseZone
+        ? convertWallClock(baseStart, baseZone, finalZone)
+        : baseStart;
+  }
+
+  let end: string | undefined;
+  if (patchEndCleared) {
+    end = '';
+  } else if (patchEndRaw !== undefined) {
+    end = normalizeSingleTimingValue(patchEndRaw, undefined, finalZone, false);
+  } else if (baseEnd !== undefined && !isAllDayDateString(baseEnd)) {
+    end =
+      patchHasStart && finalZone && baseZone && finalZone !== baseZone
+        ? convertWallClock(baseEnd, baseZone, finalZone)
+        : baseEnd;
+  }
+
+  return {
+    ...(start !== undefined ? { start } : {}),
+    ...(end !== undefined ? { end } : {}),
+    ...(finalZone !== undefined ? { timezone: finalZone } : {}),
+  };
+}
+
+function sanitizeCalendarEventRecoverySnapshot(
+  snapshot: CalendarEventRecoverySnapshot | null | undefined,
+): CalendarEventRecoverySnapshot | undefined {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return undefined;
+  }
+  const calendarId = asNonEmptyTrimmedString(snapshot.calendar_id);
+  const summary = asNonEmptyTrimmedString(snapshot.summary);
+  const timing = normalizeCalendarEventTiming(snapshot);
+  const description = asNonEmptyPreservedString(snapshot.description);
+  const location = asNonEmptyTrimmedString(snapshot.location);
+  const attendees = sanitizeRecoveryAttendees(snapshot.attendees);
+
+  const cleaned: {
+    calendar_id?: string;
+    summary?: string;
+    start?: string;
+    end?: string;
+    timezone?: string;
+    description?: string;
+    location?: string;
+    attendees?: readonly string[];
+  } = {};
+
+  if (calendarId !== undefined) cleaned.calendar_id = calendarId;
+  if (summary !== undefined) cleaned.summary = summary;
+  if (timing.start !== undefined) cleaned.start = timing.start;
+  if (timing.end !== undefined) cleaned.end = timing.end;
+  if (timing.timezone !== undefined) cleaned.timezone = timing.timezone;
+  if (description !== undefined) cleaned.description = description;
+  if (location !== undefined) cleaned.location = location;
+  if (attendees !== undefined) cleaned.attendees = attendees;
+
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+/**
+ * Builds a sanitized, additive `CalendarEventRecoverySnapshot` from a primary
+ * event document and optional occurrence/list fallback so offline event edits
+ * preserve server-valid wall times (or all-day dates) and detail fields for
+ * Sync Issues "Save as new" recovery.
+ */
+export function buildCalendarEventRecoverySnapshot(
+  primary: CalendarEventRecoverySource | null | undefined,
+  fallback?: CalendarEventRecoverySource | null | undefined,
+): CalendarEventRecoverySnapshot | undefined {
+  const primaryTiming = normalizeCalendarEventTiming(primary);
+  const fallbackTiming = normalizeCalendarEventTiming(fallback);
+  const timing =
+    primaryTiming.start !== undefined
+      ? {
+          start: primaryTiming.start,
+          end:
+            primaryTiming.end ??
+            (fallbackTiming.end !== undefined &&
+            !isAllDayDateString(primaryTiming.start) &&
+            !isAllDayDateString(fallbackTiming.end) &&
+            primaryTiming.timezone &&
+            fallbackTiming.timezone &&
+            primaryTiming.timezone !== fallbackTiming.timezone
+              ? convertWallClock(
+                  fallbackTiming.end,
+                  fallbackTiming.timezone,
+                  primaryTiming.timezone,
+                )
+              : fallbackTiming.end),
+          timezone: primaryTiming.timezone,
+        }
+      : fallbackTiming;
+
+  return sanitizeCalendarEventRecoverySnapshot({
+    calendar_id:
+      asNonEmptyTrimmedString(primary?.calendar_id) ??
+      asNonEmptyTrimmedString(fallback?.calendar_id),
+    summary:
+      asNonEmptyTrimmedString(primary?.summary) ?? asNonEmptyTrimmedString(fallback?.summary),
+    start: timing.start,
+    end: timing.end,
+    timezone: timing.timezone,
+    description:
+      asNonEmptyPreservedString(primary?.description) ??
+      asNonEmptyPreservedString(primary?.occurrence_details?.description) ??
+      asNonEmptyPreservedString(fallback?.description) ??
+      asNonEmptyPreservedString(fallback?.occurrence_details?.description),
+    location:
+      asNonEmptyTrimmedString(primary?.location) ??
+      asNonEmptyTrimmedString(primary?.occurrence_details?.location) ??
+      asNonEmptyTrimmedString(fallback?.location) ??
+      asNonEmptyTrimmedString(fallback?.occurrence_details?.location),
+    attendees:
+      sanitizeRecoveryAttendees(primary?.attendees) ??
+      sanitizeRecoveryAttendees(primary?.occurrence_details?.attendees) ??
+      sanitizeRecoveryAttendees(fallback?.attendees) ??
+      sanitizeRecoveryAttendees(fallback?.occurrence_details?.attendees),
+  });
 }
 
 function sanitizeFieldDeltaPatch(patch: unknown): Record<string, unknown> | null {
@@ -1347,6 +1749,12 @@ export interface EnqueueCalendarEventPatchInput extends CalendarAttendeeNotifica
   readonly serverEventId?: string;
   readonly ifMatch?: string | null;
   readonly patch: CalendarEventPatchFieldsPayload;
+  /**
+   * Optional durable snapshot of the original event captured at enqueue time so
+   * Sync Issues "Save as new" can recreate the event after a 404 even when local
+   * caches have been evicted or rebuilt.
+   */
+  readonly recoverySnapshot?: CalendarEventRecoverySnapshot | null;
   /** Caller MUST explicitly verify and pass `isRecurring: false` before queueing offline. */
   readonly isRecurring: boolean;
   readonly displayLabel?: string | null;
@@ -1369,6 +1777,7 @@ export async function enqueueCalendarEventPatch(
   if (!sanitizedPatch) {
     throw new Error('enqueueCalendarEventPatch requires at least one changed field.');
   }
+  const recoverySnapshot = sanitizeCalendarEventRecoverySnapshot(input.recoverySnapshot);
 
   const target = await resolveCanonicalEventQueueTarget(stagingStore, {
     localEventId: input.localEventId,
@@ -1385,6 +1794,7 @@ export async function enqueueCalendarEventPatch(
       ...(target.localEventId ? { localEventId: target.localEventId } : {}),
       ...(target.serverEventId ? { serverEventId: target.serverEventId } : {}),
       patch: sanitizedPatch as CalendarEventPatchFieldsPayload,
+      ...(recoverySnapshot ? { recoverySnapshot } : {}),
       isRecurring: false,
       ...buildAttendeeEnqueueFields(input),
     },
