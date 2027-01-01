@@ -99,9 +99,10 @@ export function createDriveWriteOrderTracker(
   const lastCommittedMetadataTokenByKey = new Map<string, FenceToken>();
   /**
    * Highest committed token evicted from `lastCommittedWriteTokenById` due to
-   * hitting `maxEntries`. Any pre-request `writeToken <= evictedFloorToken`
+   * hitting `maxEntries`. Any pre-request `writeToken < evictedFloorToken`
    * remains safely rejected as stale even after its specific ID was evicted,
-   * while newer writes (`writeToken > evictedFloorToken`) pass through.
+   * while same-token chunks (`writeToken === evictedFloorToken`) and newer
+   * writes (`writeToken > evictedFloorToken`) pass through.
    */
   let evictedFloorToken = 0;
   let evictedMetadataFloorToken = 0;
@@ -112,13 +113,10 @@ export function createDriveWriteOrderTracker(
       return false;
     }
     const committed = lastCommittedWriteTokenById.get(id);
-    if (committed !== undefined && writeToken < committed) {
-      return true;
+    if (committed !== undefined) {
+      return writeToken < committed;
     }
-    if (evictedFloorToken > 0 && writeToken <= evictedFloorToken) {
-      return true;
-    }
-    return false;
+    return evictedFloorToken > 0 && writeToken < evictedFloorToken;
   }
 
   function getCommittedToken(itemId: string): FenceToken | undefined {
@@ -179,13 +177,10 @@ export function createDriveWriteOrderTracker(
       return false;
     }
     const committed = lastCommittedMetadataTokenByKey.get(cleanKey);
-    if (committed !== undefined && writeToken < committed) {
-      return true;
+    if (committed !== undefined) {
+      return writeToken < committed;
     }
-    if (evictedMetadataFloorToken > 0 && writeToken <= evictedMetadataFloorToken) {
-      return true;
-    }
-    return false;
+    return evictedMetadataFloorToken > 0 && writeToken < evictedMetadataFloorToken;
   }
 
   function getMetadataCommittedToken(key: string): FenceToken | undefined {

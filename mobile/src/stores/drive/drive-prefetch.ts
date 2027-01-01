@@ -1008,13 +1008,31 @@ async function runDriveBackgroundPrefetchSerialized(
 
   if (!shouldStop()) {
     try {
-      const allStarred: DriveItem[] = [];
+      const allStarred: FetchedDriveItemWithToken[] = [];
       let starredCursor: string | null = null;
       let starredFirstPage: DriveListing | null = null;
       let starredFirstPageSeq: string | null = null;
       let starredHasMore = false;
       let starredPagesFetched = 0;
-      let lastStarredFenceToken: FenceToken = deps.core.fences.captureFetchToken();
+      let firstStarredFenceToken: FenceToken | null = null;
+
+      const isStarredItemDeleted = (item: DriveItem): boolean => {
+        if (deletedDuringRun.has(item.id)) {
+          return true;
+        }
+        const parentId = item.parent_id?.trim() ?? '';
+        return parentId.length > 0 && deletedDuringRun.has(parentId);
+      };
+
+      const isStarredEntryFenced = (entry: FetchedDriveItemWithToken): boolean => {
+        if (deps.core.fences.isIdFenced('drive', entry.item.id, entry.fenceToken)) {
+          return true;
+        }
+        const parentId = entry.item.parent_id?.trim() ?? '';
+        return (
+          parentId.length > 0 && deps.core.fences.isIdFenced('drive', parentId, entry.fenceToken)
+        );
+      };
 
       for (let pageIdx = 0; pageIdx < DRIVE_STARRED_MAX_PAGES; pageIdx += 1) {
         if (shouldStop()) {
@@ -1022,7 +1040,9 @@ async function runDriveBackgroundPrefetchSerialized(
           break;
         }
         const pageFenceToken = deps.core.fences.captureFetchToken();
-        lastStarredFenceToken = pageFenceToken;
+        if (firstStarredFenceToken === null) {
+          firstStarredFenceToken = pageFenceToken;
+        }
         const pageRes = await fetchDriveListingInStore(fetchDeps, {
           view: 'starred',
           sort: 'name',
@@ -1052,14 +1072,14 @@ async function runDriveBackgroundPrefetchSerialized(
           return makeResult(false);
         }
 
-        const pageItems = (pageRes.data.items ?? []).filter(
-          (item) => !deletedDuringRun.has(item.id),
-        );
+        const pageItems = (pageRes.data.items ?? []).filter((item) => !isStarredItemDeleted(item));
         if (pageIdx === 0) {
           starredFirstPage = { ...pageRes.data, items: pageItems };
           starredFirstPageSeq = pageRes.latestSeq;
         }
-        allStarred.push(...pageItems);
+        for (const item of pageItems) {
+          allStarred.push({ item, fenceToken: pageFenceToken });
+        }
 
         if (!pageRes.data.has_more) {
           starredHasMore = false;
@@ -1077,32 +1097,33 @@ async function runDriveBackgroundPrefetchSerialized(
         return makeResult(diskFullGuard.isDiskFull());
       }
 
-      const finalStarredItems = allStarred.filter((item) => !deletedDuringRun.has(item.id));
-      starredCount = finalStarredItems.length;
+      const finalStarredEntries = allStarred.filter((entry) => !isStarredItemDeleted(entry.item));
+      starredCount = finalStarredEntries.length;
 
       // Page 0 already persisted page 1's snapshot; when Starred spanned multiple
-      // pages, write the complete aggregated Starred snapshot atomically, substituting
+      // pages, write the complete aggregated Starred snapshot atomically, validating
+      // snapshot freshness against Page 1's token (`firstStarredFenceToken`) and
+      // fencing each item + `parent_id` against its own page's token, while substituting
       // any fresher `drive_cached_items` rows and dropping items that are no longer
       // starred or allowed by `showHidden` (matching `fetchListing`).
-      if (starredPagesFetched > 1) {
+      if (starredPagesFetched > 1 && firstStarredFenceToken !== null) {
         const snapshotKey = driveCachedViewKey('starred', showHidden);
+        const snapshotFenceToken = firstStarredFenceToken;
         const snapshotOutcome = await runDriveFtsTransaction(
           deps.core,
           async (tx) => {
-            if (deps.writeOrder.isMetadataStale(snapshotKey, lastStarredFenceToken)) {
+            if (deps.writeOrder.isMetadataStale(snapshotKey, snapshotFenceToken)) {
               return false;
             }
-            const safeItems = finalStarredItems.filter(
-              (item) =>
-                !deletedDuringRun.has(item.id) &&
-                !deps.core.fences.isIdFenced('drive', item.id, lastStarredFenceToken),
+            const safeEntries = finalStarredEntries.filter(
+              (entry) => !isStarredItemDeleted(entry.item) && !isStarredEntryFenced(entry),
             );
             // Never wipe an existing snapshot when every fetched item was dropped by fences.
-            if (finalStarredItems.length > 0 && safeItems.length === 0) {
+            if (finalStarredEntries.length > 0 && safeEntries.length === 0) {
               return false;
             }
 
-            const candidateIds = dedupeDriveIds(safeItems.map((item) => item.id));
+            const candidateIds = dedupeDriveIds(safeEntries.map((entry) => entry.item.id));
             const fresherById = new Map<string, DriveItem>();
             if (candidateIds.length > 0) {
               const cachedRows = await tx.getAll<{
@@ -1124,13 +1145,13 @@ async function runDriveBackgroundPrefetchSerialized(
 
             const dedupedSnapshotItems: DriveItem[] = [];
             const seenSnapshotIds = new Set<string>();
-            for (const item of safeItems) {
-              const id = item.id.trim();
+            for (const entry of safeEntries) {
+              const id = entry.item.id.trim();
               if (!id || seenSnapshotIds.has(id)) {
                 continue;
               }
               seenSnapshotIds.add(id);
-              const candidate = fresherById.get(id) ?? item;
+              const candidate = fresherById.get(id) ?? entry.item;
               if (!candidate.starred) {
                 continue;
               }
@@ -1163,7 +1184,7 @@ async function runDriveBackgroundPrefetchSerialized(
           return makeResult(false);
         }
         if (snapshotOutcome.value) {
-          deps.writeOrder.recordMetadataCommitted(snapshotKey, lastStarredFenceToken);
+          deps.writeOrder.recordMetadataCommitted(snapshotKey, snapshotFenceToken);
         }
       }
 

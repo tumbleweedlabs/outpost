@@ -100,7 +100,8 @@ describe('Drive write-order epoch tracker (ADR-0036)', () => {
     expect(trackerB.isStale('drv_1', oldListingToken)).toBe(false);
 
     // Bounded LRU cap evicts the oldest entry and raises `evictedFloorToken` so
-    // pre-eviction tokens stay rejected as stale even after the specific ID is evicted.
+    // strictly older tokens stay rejected as stale even after the specific ID is evicted,
+    // while same-token chunks (`writeToken === evictedFloorToken`) and tracked IDs remain eligible.
     trackerA.recordCommitted(['drv_2'], newerReplayToken);
     trackerA.recordCommitted(['drv_3'], newerReplayToken);
     // Refresh drv_1 so drv_2 becomes least recently used.
@@ -112,10 +113,32 @@ describe('Drive write-order epoch tracker (ADR-0036)', () => {
     expect(trackerA.getCommittedToken('drv_3')).toBe(newerReplayToken);
     expect(trackerA.getCommittedToken('drv_4')).toBe(newestFetchToken);
     expect(trackerA.isStale('drv_2', oldListingToken)).toBe(true);
-    expect(trackerA.isStale('drv_2', newerReplayToken)).toBe(true);
+    expect(trackerA.isStale('drv_2', newerReplayToken)).toBe(false);
+    expect(trackerA.isStale('drv_3', newerReplayToken)).toBe(false);
     expect(trackerA.isStale('drv_2', newestFetchToken)).toBe(false);
+    // Once a `newestFetchToken` entry is evicted, `evictedFloorToken` advances to `newestFetchToken`
+    // so `newerReplayToken` is strictly `< evictedFloorToken` (stale for evicted IDs), while a
+    // still-tracked ID at `newestFetchToken` remains eligible (never falls through to evictedFloorToken).
+    const postEvictToken = fencesA.captureFetchToken();
+    trackerA.recordCommitted(['drv_5'], postEvictToken); // evicts drv_3 (token 2)
+    trackerA.recordCommitted(['drv_6'], postEvictToken); // evicts drv_1 (token 3) => evictedFloorToken = 3
+    expect(trackerA.isStale('drv_2', newerReplayToken)).toBe(true);
+    expect(trackerA.isStale('drv_4', newestFetchToken)).toBe(false);
     // Separate trackerB is unaffected by trackerA's evictedFloorToken.
     expect(trackerB.isStale('drv_2', newerReplayToken)).toBe(false);
+
+    // Metadata LRU eviction follows the exact same strict `<` rule.
+    const metaTracker = createDriveWriteOrderTracker({ maxMetadataEntries: 2 });
+    metaTracker.recordMetadataCommitted('meta_a', newerReplayToken);
+    metaTracker.recordMetadataCommitted('meta_b', newerReplayToken);
+    metaTracker.recordMetadataCommitted('meta_c', newestFetchToken); // evicts meta_a (token 2)
+    expect(metaTracker.isMetadataStale('meta_a', oldListingToken)).toBe(true);
+    expect(metaTracker.isMetadataStale('meta_a', newerReplayToken)).toBe(false);
+    expect(metaTracker.isMetadataStale('meta_b', newerReplayToken)).toBe(false);
+    metaTracker.recordMetadataCommitted('meta_d', postEvictToken); // evicts meta_b (token 2)
+    metaTracker.recordMetadataCommitted('meta_e', postEvictToken); // evicts meta_c (token 3) => floor 3
+    expect(metaTracker.isMetadataStale('meta_a', newerReplayToken)).toBe(true);
+    expect(metaTracker.isMetadataStale('meta_d', postEvictToken)).toBe(false);
 
     // Combined fence + write-order eligibility filter drops both fenced and stale items.
     const batchToken = fencesA.captureFetchToken(); // 4

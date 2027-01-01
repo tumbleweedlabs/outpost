@@ -3507,7 +3507,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           ),
         );
         expect(sepRootRow?.parent_id).toBe('');
-        expect(JSON.parse(sepRootRow?.item_json ?? '{}')).toMatchObject({ parent_id: null });
+        const parsedSepRoot = JSON.parse(sepRootRow?.item_json ?? '{}') as Record<string, unknown>;
+        expect('parent_id' in parsedSepRoot).toBe(false);
+        expect(parsedSepRoot.parent_id).toBeUndefined();
 
         const batchDelete = await coordinator.reconcileSyncChanges([
           {
