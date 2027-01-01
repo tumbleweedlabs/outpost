@@ -4,11 +4,34 @@ import type { CapabilitySource } from '../../auth/capabilities';
 import type {
   BirthdayOccurrence,
   CalendarEventDocument,
+  CalendarEventResource,
   CalendarOccurrencesRangeResult,
   CalendarResource,
 } from '../../calendar-primitives/types';
 import type { AppPreferencesSnapshot } from '../../core/runtime/app-stores';
 import type { StoreCoreBundle } from '../core/index';
+import type { StoreSyncReconcileDelegate } from '../core/reconcile-coordinator';
+import type { FenceToken } from '../core/tombstone-fence';
+import {
+  createCalendarSyncReconcileDelegate,
+  evictCalendarCalendarsInStore,
+  evictCalendarEventsInStore,
+  ingestCalendarSearchHitsInStore,
+  upsertCachedEventDocumentsInStore,
+  upsertCachedOccurrencesInStore,
+  type CalendarOnlineSearchHitInput,
+  type CalendarProjectionsReconcileDeps,
+  type EvictCalendarCalendarsOptions,
+  type EvictCalendarCalendarsResult,
+  type EvictCalendarEventsOptions,
+  type EvictCalendarEventsResult,
+  type IngestCalendarSearchHitsOptions,
+  type IngestCalendarSearchHitsResult,
+  type UpsertCachedEventDocumentsOptions,
+  type UpsertCachedEventDocumentsResult,
+  type UpsertCachedOccurrencesOptions,
+  type UpsertCachedOccurrencesResult,
+} from './calendar-projections-reconcile';
 import {
   fetchBirthdaysRangeInStore,
   fetchCalendarsInStore,
@@ -79,6 +102,37 @@ export interface CalendarReadThroughStore {
     eventId: string,
     options?: FetchCalendarEventDetailOptions,
   ) => Promise<CalendarStoreFetchResult<CalendarEventDocument>>;
+
+  // Tombstone fence & rebuild-generation helpers (for pre-request capture, e.g. Unified Search online hydration)
+  readonly captureFenceToken: () => FenceToken;
+  readonly captureGeneration: () => number;
+
+  // Local write & eviction projections
+  readonly upsertCachedEventDocuments: (
+    docs: readonly CalendarEventDocument[],
+    options?: UpsertCachedEventDocumentsOptions,
+  ) => Promise<UpsertCachedEventDocumentsResult>;
+  readonly upsertCachedOccurrences: (
+    occurrences: readonly CalendarEventResource[],
+    options?: UpsertCachedOccurrencesOptions,
+  ) => Promise<UpsertCachedOccurrencesResult>;
+  readonly evictEvents: (
+    eventIds: readonly string[],
+    options?: EvictCalendarEventsOptions,
+  ) => Promise<EvictCalendarEventsResult>;
+  readonly evictCalendars: (
+    calendarIds: readonly string[],
+    options?: EvictCalendarCalendarsOptions,
+  ) => Promise<EvictCalendarCalendarsResult>;
+
+  // Online Unified Search hit ingestion (INSERT OR IGNORE + event/calendar fence check)
+  readonly ingestSearchHits: (
+    hits: readonly CalendarOnlineSearchHitInput[],
+    options: IngestCalendarSearchHitsOptions,
+  ) => Promise<IngestCalendarSearchHitsResult>;
+
+  // Calendar sync-reconciliation delegate (`SyncReconcileStoreDelegates['calendar']`)
+  readonly reconcileSyncChanges: StoreSyncReconcileDelegate;
 }
 
 /**
@@ -102,6 +156,13 @@ export function createCalendarReadThroughStore(
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };
 
+  const projectionDeps: CalendarProjectionsReconcileDeps = {
+    core: deps.core,
+    watermarkClock,
+    occurrenceSweepWatermarks,
+    ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
+  };
+
   return Object.freeze({
     readCalendars: () => readCalendarsFromStore(readFetchDeps),
     readOccurrencesRange: (options: ReadCalendarOccurrencesRangeOptions) =>
@@ -118,5 +179,24 @@ export function createCalendarReadThroughStore(
       fetchBirthdaysRangeInStore(readFetchDeps, options),
     fetchEventDetail: (eventId: string, options?: FetchCalendarEventDetailOptions) =>
       fetchEventDetailInStore(readFetchDeps, eventId, options),
+    captureFenceToken: () => deps.core.fences.captureFetchToken(),
+    captureGeneration: () => deps.core.queue.captureGeneration(),
+    upsertCachedEventDocuments: (
+      docs: readonly CalendarEventDocument[],
+      options?: UpsertCachedEventDocumentsOptions,
+    ) => upsertCachedEventDocumentsInStore(projectionDeps, docs, options),
+    upsertCachedOccurrences: (
+      occurrences: readonly CalendarEventResource[],
+      options?: UpsertCachedOccurrencesOptions,
+    ) => upsertCachedOccurrencesInStore(projectionDeps, occurrences, options),
+    evictEvents: (eventIds: readonly string[], options?: EvictCalendarEventsOptions) =>
+      evictCalendarEventsInStore(projectionDeps, eventIds, options),
+    evictCalendars: (calendarIds: readonly string[], options?: EvictCalendarCalendarsOptions) =>
+      evictCalendarCalendarsInStore(projectionDeps, calendarIds, options),
+    ingestSearchHits: (
+      hits: readonly CalendarOnlineSearchHitInput[],
+      options: IngestCalendarSearchHitsOptions,
+    ) => ingestCalendarSearchHitsInStore(projectionDeps, hits, options),
+    reconcileSyncChanges: createCalendarSyncReconcileDelegate(),
   });
 }
