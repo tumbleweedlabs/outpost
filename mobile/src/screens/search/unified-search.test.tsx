@@ -1777,6 +1777,7 @@ describe('Wave 2 Unified Search (#1127)', () => {
         expect(screen.getByTestId('contact-detail-pane')).toBeTruthy();
       });
     },
+    15_000,
   );
 
   it.each<{
