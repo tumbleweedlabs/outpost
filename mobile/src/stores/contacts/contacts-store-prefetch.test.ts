@@ -330,9 +330,9 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
     expect(h.bgRequests.some((r) => r.startsWith('/api/v1/contacts?'))).toBe(true);
     // Short budget did NOT sweep stale contacts or hydrate group memberships.
     expect(await h.store.readContact('cnt_stale_bulk')).not.toBeNull();
-    expect(
-      (await h.search.searchContacts('SearchOnly')).map((hit) => hit.contactId),
-    ).toEqual(['cnt_stale_search_only']);
+    expect((await h.search.searchContacts('SearchOnly')).map((hit) => hit.contactId)).toEqual([
+      'cnt_stale_search_only',
+    ]);
     expect((await h.store.readContact('cnt_ada'))?.groupIds).toEqual([]);
 
     // 2. Full budget: sweeps both stale bulk and stale search-only rows, preserves concurrent write,
@@ -704,7 +704,10 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
       if (url.pathname === '/api/v1/address-books') {
         // Fail the 3rd transaction (1: write books, 2: write empty groups, 3: reconcileObservedContacts).
         txCalls = h.env.sqlite.getTransactionCount();
-        h.env.sqlite.failOnTransactionNumber(txCalls + 3, new Error('SQLITE_BUSY: database is locked'));
+        h.env.sqlite.failOnTransactionNumber(
+          txCalls + 3,
+          new Error('SQLITE_BUSY: database is locked'),
+        );
         return jsonResponse({ items: [], has_more: false, next_cursor: null });
       }
       throw new Error(`Unexpected request: ${url.pathname}`);
@@ -793,7 +796,11 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
       { groupIds: ['grp_family', 'grp_capped'], now: '2026-12-20T11:00:00.000Z' },
     );
     await h.store.upsertFromDetail(
-      makeContactDetail({ id: 'cnt_linus', address_book_id: 'ab_2', display_name: 'Linus Torvalds' }),
+      makeContactDetail({
+        id: 'cnt_linus',
+        address_book_id: 'ab_2',
+        display_name: 'Linus Torvalds',
+      }),
       '"e-linus"',
       { groupIds: ['grp_work'], now: '2026-12-20T11:00:00.000Z' },
     );

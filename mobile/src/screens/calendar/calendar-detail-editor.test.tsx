@@ -2949,7 +2949,10 @@ describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via sto
       expect(searchContactsSpy).toHaveBeenCalledWith(ftsQuery, { limit: 8 });
 
       // 3) Diacritic folding with firstName/lastName fallback when displayName is blank.
-      await fireEvent.changeText(screen.getByTestId('calendar-editor-attendee-input'), 'elodie gom');
+      await fireEvent.changeText(
+        screen.getByTestId('calendar-editor-attendee-input'),
+        'elodie gom',
+      );
       const elodieRow = await screen.findByTestId(
         'calendar-editor-attendee-suggestion-elodie@nordic.example',
       );

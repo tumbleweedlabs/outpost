@@ -29,7 +29,6 @@ import {
   openCacheDatabase,
   openDurableDatabase,
   recordRecentOpenedItem,
-  searchContactsOffline,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { createMobileAppStores } from '@/stores';
@@ -1350,7 +1349,7 @@ describe('ContactsScreen end-to-end directory integration', () => {
 
       // Hydrated contacts are indexed into SQLite FTS5 cache.db.
       await waitFor(async () => {
-        const hits = await searchContactsOffline(cacheStore, 'Ada');
+        const hits = await stores.search.searchContacts('Ada');
         expect(
           hits.some((h) => h.contactId === 'cnt_ada' && h.addressBookId === 'ab_personal'),
         ).toBe(true);

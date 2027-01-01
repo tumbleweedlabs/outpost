@@ -6,19 +6,19 @@ import {
   evictDriveSearchItems,
   getOfflineNoteText,
   searchCalendarOffline,
-  searchContactsOffline,
   searchDriveOffline,
   searchMailOffline,
   searchNotesOffline,
   searchTasksOffline,
   upsertCalendarSearchItems,
-  upsertContactSearchItems,
   upsertDriveSearchItems,
   upsertMailSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
 } from '../../storage/search-index';
 import type { SqliteDatabase, SqliteDatabaseDriver } from '../../storage/types';
+import { createContactsReadThroughStore } from '../contacts';
+import { createOfflineSearchStore } from '../search';
 import {
   coalesceSyncChanges,
   createDiskFullGuard,
@@ -181,19 +181,49 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             hasAttachments: false,
           },
         ]);
-        await upsertContactSearchItems(cache, [
+        const recCore = createStoreCoreBundle({
+          ...h.ctx,
+          storage: { cache, durable: null },
+        });
+        const contactsStore = createContactsReadThroughStore({
+          core: recCore,
+          apiClient: h.ctx.apiClient,
+          backgroundApiClient: h.ctx.backgroundApiClient,
+        });
+        const searchStore = createOfflineSearchStore({ cache });
+
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_del',
-            addressBookId: 'ab_1',
-            displayName: 'ContactDeleteToken',
+            id: 'cnt_del',
+            address_book_id: 'ab_1',
+            display_name: 'ContactDeleteToken',
+            first_name: 'ContactDeleteToken',
+            last_name: '',
+            organization: '',
+            etag: '"c-del-1"',
+            details: [],
           },
+          '"c-del-1"',
+        );
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_group',
-            addressBookId: 'ab_1',
-            groupIds: ['grp_doomed', 'grp_keep'],
-            displayName: 'ContactGroupToken',
+            id: 'cnt_group',
+            address_book_id: 'ab_1',
+            display_name: 'ContactGroupToken',
+            first_name: 'ContactGroupToken',
+            last_name: '',
+            organization: '',
+            etag: '"c-grp-1"',
+            details: [],
           },
-        ]);
+          '"c-grp-1"',
+        );
+        await contactsStore.setGroupMembers('grp_doomed', ['cnt_group'], {
+          addressBookId: 'ab_1',
+        });
+        await contactsStore.setGroupMembers('grp_keep', ['cnt_group'], {
+          addressBookId: 'ab_1',
+        });
         await upsertCalendarSearchItems(cache, [
           {
             eventId: 'evt_del',
@@ -275,10 +305,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           await recordRecentOpenedItem(cache, rec);
         }
 
-        const recCore = createStoreCoreBundle({
-          ...h.ctx,
-          storage: { cache, durable: null },
-        });
         const coordinator = createSyncReconcileCoordinator({
           cache: recCore.cache,
           queue: recCore.queue,
@@ -410,8 +436,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(await searchMailOffline(cache, 'MailMoveToken')).toEqual([]);
         expect(await searchMailOffline(cache, 'MailUnifiedViewToken')).toHaveLength(1);
 
-        expect(await searchContactsOffline(cache, 'ContactDeleteToken')).toEqual([]);
-        const groupContact = await searchContactsOffline(cache, 'ContactGroupToken');
+        expect(await searchStore.searchContacts('ContactDeleteToken')).toEqual([]);
+        const groupContact = await searchStore.searchContacts('ContactGroupToken');
         expect(groupContact).toHaveLength(1);
         expect(groupContact[0]?.groupIds).toEqual(['grp_keep']);
 

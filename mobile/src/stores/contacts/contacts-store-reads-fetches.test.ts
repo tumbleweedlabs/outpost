@@ -587,7 +587,9 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
         organization: '99 Solutions',
       });
 
-      setHandler(() => jsonResponse({ items: [c1, c2, c3, c4], has_more: false, next_cursor: null }));
+      setHandler(() =>
+        jsonResponse({ items: [c1, c2, c3, c4], has_more: false, next_cursor: null }),
+      );
       await store.fetchPage({ scope: { kind: 'all' }, sort: 'first' });
 
       // Derived A-Z index (all scope, first sort) aligns offsets with readPage's actual SQLite ORDER BY
@@ -754,7 +756,10 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       const { stores, store, fgRequests, setHandler } = await setup();
       const c1 = makeContactSummary({ id: 'cnt_1', address_book_id: 'ab_1' });
       const cFenced = makeContactSummary({ id: 'cnt_fenced', address_book_id: 'ab_1' });
-      const cFencedBook = makeContactSummary({ id: 'cnt_in_dead_book', address_book_id: 'ab_dead' });
+      const cFencedBook = makeContactSummary({
+        id: 'cnt_in_dead_book',
+        address_book_id: 'ab_dead',
+      });
 
       const gate = createDeferred<void>();
       setHandler(async () => {
@@ -959,9 +964,11 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect(afterMove?.groupIds).toEqual([]);
       expect(await search.searchContacts('stale.before.move')).toEqual([]);
       expect(await search.searchContacts('Ada', { groupId: 'grp_a' })).toEqual([]);
-      expect((await search.searchContacts('ada.moved', { addressBookId: 'ab_2' })).map((h) => h.contactId)).toEqual([
-        'cnt_1',
-      ]);
+      expect(
+        (await search.searchContacts('ada.moved', { addressBookId: 'ab_2' })).map(
+          (h) => h.contactId,
+        ),
+      ).toEqual(['cnt_1']);
     });
   });
 
@@ -1017,10 +1024,9 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       const gate = createDeferred<void>();
       setHandler(async () => {
         await gate.promise;
-        return jsonResponse(
-          makeContactDetail({ id: 'cnt_fenced', address_book_id: 'ab_1' }),
-          { headers: { ETag: 'etag-f' } },
-        );
+        return jsonResponse(makeContactDetail({ id: 'cnt_fenced', address_book_id: 'ab_1' }), {
+          headers: { ETag: 'etag-f' },
+        });
       });
       const pending = store.fetchContactDetail({ contactId: 'cnt_fenced' });
       stores.markSyncTombstones([
@@ -1119,7 +1125,9 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect(await store.readContact('cnt_1')).toBeNull();
       expect(await search.searchContacts('Alice')).toEqual([]);
       const remainingRecents = await env.cache.withDatabase((db) =>
-        db.getAll<{ item_key: string }>('SELECT item_key FROM recent_opened_items ORDER BY item_key ASC'),
+        db.getAll<{ item_key: string }>(
+          'SELECT item_key FROM recent_opened_items ORDER BY item_key ASC',
+        ),
       );
       expect(remainingRecents.map((r) => r.item_key)).toEqual(['contacts:cnt_2', 'tasks:cnt_1']);
 
@@ -1127,8 +1135,12 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect(await env.cache.getValue(contactsCachedIndexKey('all', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'last', 'grp_1'))).toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('abX1', 'first', null))).not.toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('ab_10', 'first', null))).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('abX1', 'first', null)),
+      ).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('ab_10', 'first', null)),
+      ).not.toBeNull();
 
       // Release stale fetchPage -> tombstone fence prevents resurrecting cnt_1!
       stalePageGate.resolve();

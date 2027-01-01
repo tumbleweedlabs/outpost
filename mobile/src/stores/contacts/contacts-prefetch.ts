@@ -108,8 +108,7 @@ export type ContactsPrefetchStepEvent =
     };
 
 export interface ContactsPrefetchDeps
-  extends ContactsReadFetchDeps,
-    ContactsProjectionsReconcileDeps {
+  extends ContactsReadFetchDeps, ContactsProjectionsReconcileDeps {
   readonly getCapabilities?: () => CapabilitySource;
 }
 
