@@ -101,12 +101,8 @@ describe('calendar-primitives/projection', () => {
       'evt_series:2026-12-10T10:00:00Z',
     ]);
 
-    expect(
-      calendarEventOverlapsRange(events[3]!, '2026-12-10', '2026-12-11', 'UTC'),
-    ).toBe(false);
-    expect(
-      calendarEventOverlapsRange(events[3]!, '2026-12-09', '2026-12-10', 'UTC'),
-    ).toBe(true);
+    expect(calendarEventOverlapsRange(events[3]!, '2026-12-10', '2026-12-11', 'UTC')).toBe(false);
+    expect(calendarEventOverlapsRange(events[3]!, '2026-12-09', '2026-12-10', 'UTC')).toBe(true);
     expect(filterOccurrencesForRange(events, '2026-12-11', '2026-12-10', 'UTC')).toEqual([]);
     expect(filterOccurrencesForRange(events, 'invalid', '2026-12-11', 'UTC')).toEqual([]);
   });

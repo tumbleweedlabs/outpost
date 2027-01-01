@@ -3,11 +3,7 @@ import {
   CALENDARS_QUERY_KEY as CALENDARS_MODULE_CALENDARS_KEY,
   PREFERENCES_QUERY_KEY as CALENDARS_MODULE_PREFERENCES_KEY,
 } from './calendars';
-import {
-  CALENDAR_QUERY_KEYS,
-  CALENDARS_QUERY_KEY,
-  PREFERENCES_QUERY_KEY,
-} from './query-keys';
+import { CALENDAR_QUERY_KEYS, CALENDARS_QUERY_KEY, PREFERENCES_QUERY_KEY } from './query-keys';
 import { CALENDAR_QUERY_KEYS as SCREEN_CALENDAR_QUERY_KEYS } from '../screens/calendar/query-keys';
 import { TASKS_QUERY_KEYS } from '../tasks/query-keys';
 

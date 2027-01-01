@@ -1,8 +1,5 @@
 /** @jest-environment node */
-import {
-  parseIcalendarRecurrenceData,
-  resolveNormalizedRecurrence,
-} from './ical-recurrence';
+import { parseIcalendarRecurrenceData, resolveNormalizedRecurrence } from './ical-recurrence';
 
 describe('calendar-primitives/ical-recurrence', () => {
   it('returns empty recurrence data for null, undefined, or empty iCalendar input', () => {
@@ -293,5 +290,75 @@ describe('calendar-primitives/ical-recurrence', () => {
     });
 
     expect(resolveNormalizedRecurrence({ frequency: 'none' }, null, null)).toBeNull();
+  });
+
+  it('unwinds nested component stack on mismatched END tags and missing END:VALARM before END:VEVENT', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VTIMEZONE',
+      'TZID:America/New_York',
+      'BEGIN:STANDARD',
+      'BEGIN:X-UNCLOSED',
+      'END:STANDARD',
+      'END:VTIMEZONE',
+      'BEGIN:VEVENT',
+      'UID:unclosed-alarm@example.test',
+      'DTSTART:20261207T140000Z',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO',
+      'EXDATE:20261214T140000Z',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'SUMMARY:Ignored Alarm Summary',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:unclosed-alarm@example.test',
+      'RECURRENCE-ID:20261221T140000Z',
+      'DTSTART:20261222T150000Z',
+      'DTEND:20261222T160000Z',
+      'SUMMARY:Still Parsed After Unclosed VALARM',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'SUMMARY:Ignored Override Alarm',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const parsed = parseIcalendarRecurrenceData(ics);
+    expect(parsed.masterRRule).toBe('FREQ=WEEKLY;BYDAY=MO');
+    expect(parsed.excludedDates).toEqual(['2026-12-14T14:00:00Z', '2026-12-21T14:00:00Z']);
+    expect(parsed.overrides).toHaveLength(1);
+    expect(parsed.overrides[0]).toMatchObject({
+      recurrenceId: '2026-12-21T14:00:00Z',
+      start: '2026-12-22T15:00:00Z',
+      end: '2026-12-22T16:00:00Z',
+      summary: 'Still Parsed After Unclosed VALARM',
+    });
+  });
+
+  it('falls back to the first colon when a property header contains an unbalanced quote', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:unbalanced-quote@example.test',
+      'DTSTART;TZID=America/New_York:20261207T090000',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO',
+      'EXDATE;TZID="America/New_York:20261214T090000',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:unbalanced-quote@example.test',
+      'RECURRENCE-ID:20261221T140000Z',
+      'DTSTART:20261222T140000Z',
+      'ATTENDEE;CN="Jane:mailto:jane@example.test',
+      'SUMMARY:Fallback Attendee',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const parsed = parseIcalendarRecurrenceData(ics);
+    expect(parsed.excludedDates).toEqual(['2026-12-14T14:00:00Z', '2026-12-21T14:00:00Z']);
+    expect(parsed.overrides).toHaveLength(1);
+    expect(parsed.overrides[0]?.attendees).toEqual(['Jane', 'jane@example.test']);
   });
 });

@@ -24,11 +24,7 @@ export {
   type FetchCalendarsPagesResult,
 } from './calendars-api';
 
-export {
-  CALENDAR_QUERY_KEYS,
-  CALENDARS_QUERY_KEY,
-  PREFERENCES_QUERY_KEY,
-} from './query-keys';
+export { CALENDAR_QUERY_KEYS, CALENDARS_QUERY_KEY, PREFERENCES_QUERY_KEY } from './query-keys';
 
 export {
   calendarsQueryOptions,

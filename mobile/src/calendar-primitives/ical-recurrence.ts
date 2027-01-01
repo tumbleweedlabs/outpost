@@ -91,7 +91,7 @@ function findUnquotedColon(line: string): number {
       return i;
     }
   }
-  return -1;
+  return line.indexOf(':');
 }
 
 function splitUnquotedSemicolons(raw: string): string[] {
@@ -132,10 +132,7 @@ function extractIcalParam(header: string, paramName: string): string {
   return '';
 }
 
-function normalizeIcalDateTimeValue(
-  rawValue: string,
-  tzid: string,
-): NormalizedIcalDateTime | null {
+function normalizeIcalDateTimeValue(rawValue: string, tzid: string): NormalizedIcalDateTime | null {
   const trimmed = rawValue.trim();
   const dateMatch = COMPACT_ICAL_DATE_RE.exec(trimmed);
   if (dateMatch) {
@@ -305,13 +302,14 @@ export function parseIcalendarRecurrenceData(
     }
     if (upper.startsWith('END:')) {
       const comp = upper.slice(4).trim();
-      if (inVEvent && comp === 'VEVENT' && stack.length === 2) {
-        finalizeVEvent();
-        inVEvent = false;
-        veventProps = [];
-      }
-      if (stack.length > 0 && stack[stack.length - 1] === comp) {
-        stack.pop();
+      const idx = stack.lastIndexOf(comp);
+      if (idx >= 0) {
+        if (inVEvent && idx <= 1) {
+          finalizeVEvent();
+          inVEvent = false;
+          veventProps = [];
+        }
+        stack.length = idx;
       }
       continue;
     }
