@@ -975,9 +975,6 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       syncEngine.start();
       throwIfAborted(ctx.signal);
 
-      // Register the live signed-in session on `SqliteWriterArbiter` before releasing
-      // the foreground-open lease so there is zero gap where a backgrounded cold wake
-      // could open a second SQLite writer (`ADR-0036`).
       // Temporary store-backed bridge satisfying `CreateLiveSessionArbiterHandleOptions.notesHydrator`
       // until #1770 migrates `background-wake.ts` directly onto `stores.notes`.
       const liveNotesHydratorBridge: OfflineNotesHydrator = {
@@ -990,6 +987,10 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         waitForIdle: () => stores.notes.waitForIdle(),
         getUsage: () => stores.notes.readStorageUsage(),
       };
+
+      // Register the live signed-in session on `SqliteWriterArbiter` before releasing
+      // the foreground-open lease so there is zero gap where a backgrounded cold wake
+      // could open a second SQLite writer (`ADR-0036`).
       unregisterLiveArbiter = ctx.arbiter.registerLiveSession(
         createLiveSessionArbiterHandle({
           scope: ctx.scope,

@@ -2260,22 +2260,29 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       baseUrl: 'https://outpost.example',
       auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
       fetch: async (input) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.endsWith('/api/v1/notes/scratchpad')) {
           return new Response(JSON.stringify(scratchpadDoc), {
             status: 200,
             headers: { 'content-type': 'application/json' },
           });
         }
-        throw new Error(`live adapters must delegate Notes calls to ctx.stores.notes (unexpected ${url})`);
+        throw new Error(
+          `live adapters must delegate Notes calls to ctx.stores.notes (unexpected ${url})`,
+        );
       },
     });
     const dummyCache = {
       getValue: jest.fn(async () => {
-        throw new Error('live adapters must not wire raw cacheStore into createCacheScratchpadOfflineCache');
+        throw new Error(
+          'live adapters must not wire raw cacheStore into createCacheScratchpadOfflineCache',
+        );
       }),
       setValue: jest.fn(async () => {
-        throw new Error('live adapters must not wire raw cacheStore into createCacheScratchpadOfflineCache');
+        throw new Error(
+          'live adapters must not wire raw cacheStore into createCacheScratchpadOfflineCache',
+        );
       }),
     } as unknown as CacheStore;
     const dummyQueue = {
