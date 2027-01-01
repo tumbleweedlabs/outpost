@@ -1257,10 +1257,12 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           await allSixFinished.promise;
           await flushMicrotasks(20);
 
-          expect(capturedWarmup.ctx?.notesHydrator).not.toBeNull();
+          expect(capturedWarmup.ctx?.notesHydrator).toBeUndefined();
           expect(capturedWarmup.ctx?.stores).toBe(readySnap.activeWorkspace!.stores);
           expect(typeof capturedWarmup.ctx?.stores.search.searchUnified).toBe('function');
           expect(typeof capturedWarmup.ctx?.stores.tasks.readView).toBe('function');
+          expect(typeof capturedWarmup.ctx?.stores.notes.prefetchBackground).toBe('function');
+          expect(typeof capturedWarmup.ctx?.stores.notes.queueSyncChanges).toBe('function');
           expect(typeof capturedWarmup.ctx?.stores.reconcileSyncChanges).toBe('function');
           expect(typeof capturedWarmup.ctx?.stores.markSyncTombstones).toBe('function');
           // Active tab (`calendar`) runs FIRST before any inactive App starts.
@@ -1560,6 +1562,211 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           await normalDeltaDone;
           await flushMicrotasks(25);
           expect(inactiveRefreshes).toContain('tasks');
+        } finally {
+          detachShell();
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('routes live Notes sync hydration through stores.notes.queueSyncChanges (with Low Power Mode deferral) and omits notesHydrator from warmup & inactive-tab callbacks (#1769)', async () => {
+      let nextSyncChanges: SyncChangeItem[] = [];
+      let syncWaiter: (() => void) | null = null;
+      const waitForNextSync = () =>
+        new Promise<void>((resolve) => {
+          syncWaiter = resolve;
+        });
+
+      const queuedNoteSyncChanges: SyncChangeItem[][] = [];
+      const capturedWarmupCtxs: CreateRuntimeWarmupRunnersContext[] = [];
+      const capturedInactiveRefreshCtxs: RuntimeInactiveTabRefreshContext[] = [];
+      let inactiveRefreshWaiter: (() => void) | null = null;
+      const waitForInactivePillars = (expectedPillars: readonly string[]) => {
+        if (expectedPillars.every((p) => capturedInactiveRefreshCtxs.some((c) => c.pillar === p))) {
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+          inactiveRefreshWaiter = () => {
+            if (
+              expectedPillars.every((p) => capturedInactiveRefreshCtxs.some((c) => c.pillar === p))
+            ) {
+              inactiveRefreshWaiter = null;
+              resolve();
+            }
+          };
+        });
+      };
+
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        initialPowerState: {
+          batteryLevel: 0.9,
+          charging: true,
+          lowPowerMode: false,
+        },
+        fetchImpl: createSignedInFetch({
+          onSyncChanges: () => {
+            const items = nextSyncChanges;
+            nextSyncChanges = [];
+            const notify = syncWaiter;
+            syncWaiter = null;
+            if (notify) {
+              queueMicrotask(notify);
+            }
+            return new Response(JSON.stringify({ items, latest_seq: 60, has_more: false }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          },
+        }),
+        transportOverrides: {
+          createWarmupRunners: (ctx) => {
+            capturedWarmupCtxs.push(ctx);
+            const runners: Partial<Record<WarmupPillar, WarmupPillarRunner>> = {};
+            for (const pillar of ALL_WARMUP_PILLARS) {
+              runners[pillar] = async () => ({ ok: true });
+            }
+            return runners;
+          },
+          runInactiveTabPillarRefresh: async (ctx) => {
+            capturedInactiveRefreshCtxs.push(ctx);
+            inactiveRefreshWaiter?.();
+          },
+        },
+      });
+      harness.uiShell.setActiveApp('calendar');
+
+      try {
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_srv_1',
+          userId: 'usr_srv_1',
+          email: 'maya@example.test',
+          displayName: 'Maya Lin',
+          isAdmin: false,
+        });
+
+        const runtime = createTestWorkspaceRuntime(harness, {
+          createAppStores: (storeCtx) => {
+            const realStores = createDefaultMobileAppStores(storeCtx);
+            return Object.freeze({
+              ...realStores,
+              notes: Object.freeze({
+                ...realStores.notes,
+                queueSyncChanges: (
+                  changes: Parameters<typeof realStores.notes.queueSyncChanges>[0],
+                ) => {
+                  queuedNoteSyncChanges.push(changes as SyncChangeItem[]);
+                },
+              }),
+            });
+          },
+        });
+        const detachShell = runtime.attachForeground(harness.uiShell);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          await flushMicrotasks(25);
+
+          expect(capturedWarmupCtxs).toHaveLength(1);
+          expect(capturedWarmupCtxs[0]!.notesHydrator).toBeUndefined();
+
+          // 1. Inactive Notes delta under Low Power Mode defers instead of calling stores.notes.queueSyncChanges.
+          harness.setPowerState({ batteryLevel: 0.9, charging: true, lowPowerMode: true });
+          nextSyncChanges = [
+            {
+              seq: 61,
+              pillar: 'notes',
+              resource_type: 'note_metadata',
+              resource_id: 'nte_lpm_1',
+              op: 'upsert',
+            },
+          ];
+          const lpmSync = waitForNextSync();
+          harness.foregroundLifecycle.setState('background');
+          harness.foregroundLifecycle.setState('foreground');
+          await lpmSync;
+          await flushMicrotasks(25);
+          expect(queuedNoteSyncChanges).toEqual([]);
+
+          // 2. Switching focus to Notes while still in Low Power Mode queues Notes deltas directly via stores.notes.queueSyncChanges.
+          harness.uiShell.setActiveApp('notes');
+          nextSyncChanges = [
+            {
+              seq: 62,
+              pillar: 'notes',
+              resource_type: 'note_metadata',
+              resource_id: 'nte_focus_1',
+              op: 'upsert',
+            },
+          ];
+          const focusedSync = waitForNextSync();
+          harness.foregroundLifecycle.setState('background');
+          harness.foregroundLifecycle.setState('foreground');
+          await focusedSync;
+          await flushMicrotasks(25);
+          expect(queuedNoteSyncChanges).toEqual([
+            [
+              expect.objectContaining({
+                pillar: 'notes',
+                resource_type: 'note_metadata',
+                resource_id: 'nte_focus_1',
+              }),
+            ],
+          ]);
+
+          // 3. Under normal power with Calendar focused, inactive Notes and Mail deltas trigger
+          //    stores.notes.queueSyncChanges and runInactiveTabPillarRefresh without notesHydrator.
+          harness.setPowerState({ batteryLevel: 0.9, charging: true, lowPowerMode: false });
+          harness.uiShell.setActiveApp('calendar');
+          queuedNoteSyncChanges.length = 0;
+          capturedInactiveRefreshCtxs.length = 0;
+          nextSyncChanges = [
+            {
+              seq: 63,
+              pillar: 'notes',
+              resource_type: 'note_metadata',
+              resource_id: 'nte_bg_1',
+              op: 'upsert',
+            },
+            {
+              seq: 64,
+              pillar: 'mail',
+              resource_type: 'mail_message',
+              resource_id: 'msg_bg_1',
+              op: 'upsert',
+            },
+          ];
+          const normalSync = waitForNextSync();
+          const bothRefreshesDone = waitForInactivePillars(['mail', 'notes']);
+          harness.foregroundLifecycle.setState('background');
+          harness.foregroundLifecycle.setState('foreground');
+          await normalSync;
+          await bothRefreshesDone;
+
+          expect(queuedNoteSyncChanges).toEqual([
+            [
+              expect.objectContaining({
+                pillar: 'notes',
+                resource_type: 'note_metadata',
+                resource_id: 'nte_bg_1',
+              }),
+            ],
+          ]);
+          expect(capturedInactiveRefreshCtxs.map((c) => c.pillar).sort()).toEqual([
+            'mail',
+            'notes',
+          ]);
+          for (const refreshCtx of capturedInactiveRefreshCtxs) {
+            expect(refreshCtx.notesHydrator).toBeUndefined();
+          }
         } finally {
           detachShell();
           await runtime.dispose();

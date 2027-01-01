@@ -13,6 +13,7 @@ import {
   type AppPreferencesSnapshot,
   type MobileAppStores,
 } from '../core/runtime/app-stores';
+import { NOTES_QUERY_KEYS, noteItemFromOffline, type NoteOfflineSummary } from '../notes';
 import { createTestMobileAppStores } from '../core/runtime/test-harness';
 import {
   createDiskFullGuard,
@@ -5155,9 +5156,11 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
     } as unknown as OutpostApiClient;
 
     try {
+      const stores = createTestStores(store, apiClient, {
+        getCapabilities: () => [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+      });
       const runner = createNotesBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
         capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
         onPersistQueryKey: async (key) => {
@@ -5170,6 +5173,8 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
         nowMs: Date.parse('2026-12-23T10:00:00Z'),
       });
       expect(outcome.stoppedOnDiskFull).toBe(false);
+      expect(outcome.aborted).toBe(false);
+      expect(outcome.staleGeneration).toBe(false);
       expect(outcome.failedSteps).toEqual([]);
       expect(outcome.foldersCount).toBe(1);
       expect(outcome.notesCount).toBe(1);
@@ -5177,15 +5182,49 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
       expect(outcome.scratchpadRefreshed).toBe(true);
       expect(outcome.hydratedNoteIds).toEqual(['nte_bg_1']);
 
-      // Folders snapshot, Scratchpad cache, and offline note body all landed in cache.db.
-      expect(await store.getValue('notes.folders_snapshot')).toMatchObject({
+      // Folders snapshot, Scratchpad cache, and offline note body all landed in stores.notes.
+      expect(await stores.notes.readFolderTreeSnapshot()).toMatchObject({
         items: [{ id: 'fld_notes', name: 'Notes', path: 'Notes' }],
       });
-      expect(await store.getValue('notes.scratchpad.document')).toMatchObject({
+      expect(await stores.notes.readScratchpad()).toMatchObject({
         content: 'Warm scratchpad',
         etag: '"sp1"',
       });
-      expect(persistedKeys.length).toBeGreaterThanOrEqual(4);
+      expect(queryClient.getQueryData([...NOTES_QUERY_KEYS.folders, 'live'])).toMatchObject({
+        items: [{ id: 'fld_notes', name: 'Notes', path: 'Notes' }],
+      });
+      expect(queryClient.getQueryData([...NOTES_QUERY_KEYS.folders, 'snapshot'])).toMatchObject({
+        items: [{ id: 'fld_notes', name: 'Notes', path: 'Notes' }],
+      });
+      expect(queryClient.getQueryData(NOTES_QUERY_KEYS.tags)).toEqual([{ tag: 'work', count: 1 }]);
+      expect(queryClient.getQueryData(NOTES_QUERY_KEYS.offline)).toEqual(
+        (await stores.notes.readOfflineSummaries()).map(noteItemFromOffline),
+      );
+      expect(persistedKeys).toEqual([
+        [...NOTES_QUERY_KEYS.folders, 'live'],
+        [...NOTES_QUERY_KEYS.folders, 'snapshot'],
+        ['notes', 'list', 'all', 'modified', [], false],
+        [...NOTES_QUERY_KEYS.tags],
+        [...NOTES_QUERY_KEYS.offline],
+      ]);
+
+      // Reads `notes_sort` from QueryClient's preferences cache and passes it through.
+      persistedKeys.length = 0;
+      queryClient.setQueryData(NOTES_QUERY_KEYS.preferences, { notes_sort: 'name' });
+      const nameSortOutcome = await runner({
+        budget: 'short',
+        diskFullGuard: createDiskFullGuard(),
+        nowMs: Date.parse('2026-12-23T10:02:00Z'),
+      });
+      expect(nameSortOutcome.stoppedOnDiskFull).toBe(false);
+      expect(nameSortOutcome.failedSteps).toEqual([]);
+      const nameListKey = ['notes', 'list', 'all', 'name', [], false] as const;
+      expect(queryClient.getQueryData(nameListKey)).toMatchObject({
+        pages: [{ items: [{ id: 'nte_bg_1' }] }],
+        pageParams: [undefined],
+      });
+      expect(persistedKeys).toContainEqual([...nameListKey]);
+      queryClient.removeQueries({ queryKey: NOTES_QUERY_KEYS.preferences, exact: true });
 
       // Short budget (iOS BGAppRefreshTask) still hydrates changed Note bodies (M4),
       // and never shrinks an already-loaded multi-page list in QueryClient (L6).
@@ -5197,6 +5236,7 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
         ],
         pageParams: [undefined, 'c1'],
       });
+      persistedKeys.length = 0;
       const shortOutcome = await runner({
         budget: 'short',
         diskFullGuard: createDiskFullGuard(),
@@ -5206,6 +5246,7 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
       expect(shortOutcome.failedSteps).toEqual([]);
       const cachedListAfterShort = queryClient.getQueryData<{ pages: unknown[] }>(listKey);
       expect(cachedListAfterShort?.pages).toHaveLength(2);
+      expect(persistedKeys).not.toContainEqual([...listKey]);
 
       // Pre-tripped diskFullGuard stops cleanly with zero network calls.
       const trippedGuard = createDiskFullGuard();
@@ -5213,13 +5254,143 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
         throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), { errcode: 13 });
       });
       const apiStub = { GET: jest.fn(), POST: jest.fn() } as unknown as OutpostApiClient;
+      const stubStores = createTestStores(store, apiStub);
       const diskFullRes = await runNotesBackgroundPrefetch({
-        apiClient: apiStub,
-        cacheStore: store,
+        stores: stubStores,
         diskFullGuard: trippedGuard,
       });
       expect(diskFullRes.stoppedOnDiskFull).toBe(true);
       expect(apiStub.GET).not.toHaveBeenCalled();
+
+      // Disk-full thrown by `onPersistQueryKey` during incremental step bridging halts immediately.
+      const midRunApi = {
+        GET: jest.fn(async (route: string) => {
+          if (route === '/api/v1/notes/folders') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], note_counts: [], pinned_count: 0 },
+            };
+          }
+          throw new Error(`Should not fetch ${route} after disk-full in onPersistQueryKey`);
+        }),
+        POST: jest.fn(),
+      } as unknown as OutpostApiClient;
+      const midRunRes = await runNotesBackgroundPrefetch({
+        stores: createTestStores(store, midRunApi),
+        queryClient,
+        onPersistQueryKey: async () => {
+          throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), { errcode: 13 });
+        },
+      });
+      expect(midRunRes.stoppedOnDiskFull).toBe(true);
+      expect(midRunApi.GET).toHaveBeenCalledTimes(1);
+
+      // `createNotesBackgroundPrefetchRunner` maps `staleGeneration: true` to a failed step
+      // while leaving `aborted: true` with empty `failedSteps`.
+      const staleRunner = createNotesBackgroundPrefetchRunner({
+        stores: {
+          notes: {
+            prefetchBackground: jest.fn(async () => ({
+              foldersCount: 0,
+              notesCount: 0,
+              tagsCount: 0,
+              hydratedNoteIds: [],
+              scratchpadRefreshed: false,
+              stoppedOnDiskFull: false,
+              aborted: false,
+              staleGeneration: true,
+              failedSteps: [],
+            })),
+          },
+        } as unknown as Pick<MobileAppStores, 'notes'>,
+      });
+      const staleRes = await staleRunner({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-23T10:10:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(staleRes.failedSteps).toEqual(['notes:stale_generation']);
+
+      const abortedRunner = createNotesBackgroundPrefetchRunner({
+        stores: {
+          notes: {
+            prefetchBackground: jest.fn(async () => ({
+              foldersCount: 0,
+              notesCount: 0,
+              tagsCount: 0,
+              hydratedNoteIds: [],
+              scratchpadRefreshed: false,
+              stoppedOnDiskFull: false,
+              aborted: true,
+              staleGeneration: false,
+              failedSteps: [],
+            })),
+          },
+        } as unknown as Pick<MobileAppStores, 'notes'>,
+      });
+      const abortedRes = await abortedRunner({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-23T10:11:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(abortedRes.failedSteps).toEqual([]);
+
+      // Thin bridge maps all incremental `onStep` events directly into QueryClient without touching cache.db.
+      const sampleSummary: NoteOfflineSummary = {
+        noteId: 'nte_step_1',
+        title: 'Step Note',
+        name: 'Step Note.md',
+        path: 'Notes/Step Note.md',
+        relPath: 'Step Note.md',
+        parentId: 'fld_notes',
+        noteFolderId: 'fld_notes',
+        pinned: false,
+        tags: ['alpha'],
+        contentPrefix: 'Hello step',
+        contentBytes: 10,
+        etag: '"st1"',
+        modifiedAt: '2026-12-23T10:00:00Z',
+        lastOpenedMs: 0,
+      };
+      const prefetchSpy = jest.fn(async (opts) => {
+        await opts?.onStep?.({ kind: 'offline_summaries', summaries: [sampleSummary] });
+        return {
+          foldersCount: 0,
+          notesCount: 0,
+          tagsCount: 0,
+          hydratedNoteIds: ['nte_step_1'],
+          scratchpadRefreshed: false,
+          stoppedOnDiskFull: false,
+          aborted: false,
+          staleGeneration: false,
+          failedSteps: [],
+        };
+      });
+      const mockStores = createTestMobileAppStores({
+        notes: { prefetchBackground: prefetchSpy },
+      });
+      queryClient.setQueryData(NOTES_QUERY_KEYS.preferences, { notes_sort: 'created' });
+      const bridgeRes = await runNotesBackgroundPrefetch({
+        stores: mockStores,
+        queryClient,
+        capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+        budget: 'short',
+        targetNoteIds: ['nte_step_1'],
+        hydrateAllBodies: false,
+      });
+      expect(bridgeRes.hydratedNoteIds).toEqual(['nte_step_1']);
+      expect(prefetchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sort: 'created',
+          budget: 'short',
+          capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+          targetNoteIds: ['nte_step_1'],
+          hydrateAllBodies: false,
+        }),
+      );
+      expect(queryClient.getQueryData(NOTES_QUERY_KEYS.offline)).toEqual([
+        noteItemFromOffline(sampleSummary),
+      ]);
 
       // Quiet inactive-tab invalidation skips when Notes is focused and runs once when inactive.
       const notesRefreshSpy = jest.fn(async () => undefined);

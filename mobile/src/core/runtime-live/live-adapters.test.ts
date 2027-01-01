@@ -22,6 +22,15 @@ import {
   type ContactSummary,
   type GroupSummary,
 } from '../../contacts';
+import {
+  ALL_NOTES_SCOPE,
+  NOTES_QUERY_KEYS,
+  noteItemFromOffline,
+  type NoteFolderList,
+  type NoteOfflineSummary,
+  type NotesTagCount,
+  type ScratchpadDocument,
+} from '../../notes';
 import { createPendingChangesRegistry } from '../../queue/registry';
 import { DEV_DIAGNOSTICS_TEST_ACTION } from '../../screens/dev-diagnostics/dev-diagnostics';
 import {
@@ -2232,6 +2241,351 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           targetContactIds: ['cnt_live_1'],
         }),
       );
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  it('routes all Notes live-adapter sites (warm-up, periodic background prefetch, and inactive-tab delta refresh) through ctx.stores.notes and stores.notes.createScratchpadOfflineCache without notesHydrator (#1769)', async () => {
+    const transport = createLiveInstanceTransportPort();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const scratchpadDoc: ScratchpadDocument = {
+      content: 'Live scratchpad via store cache',
+      etag: '"sp_live_1"',
+      updated_at: '2026-12-23T10:00:00Z',
+    };
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example',
+      auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+      fetch: async (input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/notes/scratchpad')) {
+          return new Response(JSON.stringify(scratchpadDoc), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        throw new Error(
+          `live adapters must delegate Notes calls to ctx.stores.notes (unexpected ${url})`,
+        );
+      },
+    });
+    const dummyCache = {
+      getValue: jest.fn(async () => {
+        throw new Error(
+          'live adapters must not wire raw cacheStore into createCacheScratchpadOfflineCache',
+        );
+      }),
+      setValue: jest.fn(async () => {
+        throw new Error(
+          'live adapters must not wire raw cacheStore into createCacheScratchpadOfflineCache',
+        );
+      }),
+    } as unknown as CacheStore;
+    const dummyQueue = {
+      getSnapshot: () => ({ items: [] }),
+      refreshSnapshot: async () => ({ items: [] }),
+      subscribe: () => () => undefined,
+      flush: async () => undefined,
+    } as unknown as PendingChangesEngine;
+    const dummyNotesStaging = {
+      getConflictForPendingChange: async () => null,
+      listConflicts: async () => [],
+    } as unknown as DurableNotesStagingStore;
+
+    const sampleFolders: NoteFolderList = {
+      items: [{ id: 'fld_notes', name: 'Notes', path: 'Notes' }],
+      note_counts: [{ folder_id: 'fld_notes', count: 1 }],
+      pinned_count: 1,
+    };
+    const samplePage1 = {
+      items: [
+        {
+          id: 'nte_live_1',
+          title: 'Live Note',
+          name: 'Live Note.md',
+          path: 'Notes/Live Note.md',
+          rel_path: 'Live Note.md',
+          parent_id: 'fld_notes',
+          note_folder_id: 'fld_notes',
+          pinned: true,
+          modified_at: '2026-12-23T10:00:00Z',
+          preview_markdown: 'Live body',
+          size_bytes: 9,
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    };
+    const sampleTags: readonly NotesTagCount[] = [{ tag: 'work', count: 1 }];
+    const sampleSummary: NoteOfflineSummary = {
+      noteId: 'nte_live_1',
+      title: 'Live Note',
+      name: 'Live Note.md',
+      path: 'Notes/Live Note.md',
+      relPath: 'Live Note.md',
+      parentId: 'fld_notes',
+      noteFolderId: 'fld_notes',
+      pinned: true,
+      tags: ['work'],
+      contentPrefix: 'Live body',
+      contentBytes: 9,
+      etag: '"n1"',
+      modifiedAt: '2026-12-23T10:00:00Z',
+      lastOpenedMs: 0,
+    };
+
+    const scratchpadWrites: { doc: ScratchpadDocument; options?: unknown }[] = [];
+    const createScratchpadOfflineCache = jest.fn(() => ({
+      captureWriteToken: () => 42,
+      captureGeneration: () => 7,
+      read: async () => null,
+      write: async (doc: ScratchpadDocument, options?: unknown) => {
+        scratchpadWrites.push({ doc, options });
+      },
+    }));
+
+    let nextPrefetchOverrides: Partial<{
+      readonly aborted: boolean;
+      readonly staleGeneration: boolean;
+      readonly stoppedOnDiskFull: boolean;
+      readonly failedSteps: readonly string[];
+    }> = {};
+
+    const prefetchBackground = jest.fn(async (opts) => {
+      if (opts?.refreshScratchpad) {
+        await opts.refreshScratchpad(opts.signal);
+      }
+      const sort = opts?.sort ?? 'modified';
+      await opts?.onStep?.({
+        kind: 'folders',
+        folderTree: sampleFolders,
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'list',
+        request: { scopeId: ALL_NOTES_SCOPE, tags: [], sort, serverRecent: false },
+        page1: samplePage1,
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'tags',
+        tags: sampleTags,
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({ kind: 'scratchpad' });
+      await opts?.onStep?.({
+        kind: 'offline_summaries',
+        summaries: [sampleSummary],
+      });
+      return {
+        foldersCount: 1,
+        notesCount: 1,
+        tagsCount: 1,
+        hydratedNoteIds: ['nte_live_1'],
+        scratchpadRefreshed: true,
+        stoppedOnDiskFull: nextPrefetchOverrides.stoppedOnDiskFull ?? false,
+        aborted: nextPrefetchOverrides.aborted ?? false,
+        staleGeneration: nextPrefetchOverrides.staleGeneration ?? false,
+        failedSteps: nextPrefetchOverrides.failedSteps ?? [],
+      };
+    });
+
+    const stores = createTestMobileAppStores({
+      notes: {
+        prefetchBackground,
+        createScratchpadOfflineCache,
+      },
+    });
+
+    try {
+      // 1. Warm-up runner delegates to ctx.stores.notes.prefetchBackground with full budget,
+      //    hydrateAllBodies: true, store-backed Scratchpad offline cache, and propagates staleGeneration / stoppedOnDiskFull.
+      const warmupRunners = transport.createWarmupRunners!({
+        scope: { instanceUrl: 'https://outpost.example', familyId: 'fam_1', userId: 'usr_1' },
+        apiClient,
+        backgroundApiClient: apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        getCapabilities: () => [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      });
+      const warmupOutcome = await warmupRunners.notes!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(warmupOutcome).toEqual({ ok: true, stoppedOnDiskFull: false });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+          budget: 'full',
+          hydrateAllBodies: true,
+          refreshScratchpad: expect.any(Function),
+        }),
+      );
+      expect(createScratchpadOfflineCache).toHaveBeenCalledTimes(1);
+      expect(scratchpadWrites).toEqual([
+        {
+          doc: scratchpadDoc,
+          options: { writeToken: 42, expectedGeneration: 7 },
+        },
+      ]);
+      expect(queryClient.getQueryData([...NOTES_QUERY_KEYS.folders, 'live'])).toEqual(
+        sampleFolders,
+      );
+      expect(queryClient.getQueryData(NOTES_QUERY_KEYS.tags)).toEqual(sampleTags);
+      expect(queryClient.getQueryData(NOTES_QUERY_KEYS.offline)).toEqual([
+        noteItemFromOffline(sampleSummary),
+      ]);
+
+      nextPrefetchOverrides = { staleGeneration: true };
+      const staleWarmupOutcome = await warmupRunners.notes!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(staleWarmupOutcome).toEqual({ ok: false, stoppedOnDiskFull: false });
+      nextPrefetchOverrides = {};
+
+      // 2. Background read-prefetch runner delegates to ctx.stores.notes and persists compact launch snapshots incrementally.
+      queryClient.clear();
+      prefetchBackground.mockClear();
+      createScratchpadOfflineCache.mockClear();
+      const persistedKeys: unknown[] = [];
+      const bindings = await transport.createBackgroundReadPrefetchSteps!({
+        instanceUrl: 'https://outpost.example',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        budget: 'short',
+        diskFullGuard: createDiskFullGuard(),
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+      await bindings.prefetchNotes!({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-23T10:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+          budget: 'short',
+          refreshScratchpad: expect.any(Function),
+        }),
+      );
+      expect(createScratchpadOfflineCache).toHaveBeenCalledTimes(1);
+      expect(persistedKeys).toEqual([
+        [...NOTES_QUERY_KEYS.folders, 'live'],
+        [...NOTES_QUERY_KEYS.folders, 'snapshot'],
+        ['notes', 'list', 'all', 'modified', [], false],
+        NOTES_QUERY_KEYS.tags,
+        NOTES_QUERY_KEYS.offline,
+      ]);
+
+      // Cold headless background prefetch (queueEngine / notesStagingStore null) omits refreshScratchpad
+      // so stores.notes.prefetchBackground fetches Scratchpad directly via stores.notes.fetchScratchpad.
+      prefetchBackground.mockClear();
+      const headlessBindings = await transport.createBackgroundReadPrefetchSteps!({
+        instanceUrl: 'https://outpost.example',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: null,
+        notesStagingStore: null,
+        capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        budget: 'short',
+        diskFullGuard: createDiskFullGuard(),
+      });
+      await headlessBindings.prefetchNotes!({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-23T10:01:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          refreshScratchpad: undefined,
+        }),
+      );
+
+      // 3. Inactive-tab refresh delegates Notes to ctx.stores.notes.prefetchBackground with short budget,
+      //    hydrateAllBodies: false, filtered non-delete note_metadata targetNoteIds, and store-backed Scratchpad cache.
+      prefetchBackground.mockClear();
+      createScratchpadOfflineCache.mockClear();
+      await transport.runInactiveTabPillarRefresh!({
+        pillar: 'notes',
+        changes: [
+          {
+            seq: 50,
+            pillar: 'notes',
+            resource_type: 'note_metadata',
+            resource_id: 'nte_live_1',
+            op: 'upsert',
+          },
+          {
+            seq: 51,
+            pillar: 'notes',
+            resource_type: 'note_metadata',
+            resource_id: 'nte_deleted',
+            op: 'delete',
+          },
+          {
+            seq: 52,
+            pillar: 'notes',
+            resource_type: 'scratchpad',
+            resource_id: 'scratchpad',
+            op: 'upsert',
+          },
+        ],
+        signal: new AbortController().signal,
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+        instanceUrl: 'https://outpost.example',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+          budget: 'short',
+          hydrateAllBodies: false,
+          targetNoteIds: ['nte_live_1'],
+          refreshScratchpad: expect.any(Function),
+        }),
+      );
+      expect(createScratchpadOfflineCache).toHaveBeenCalledTimes(1);
+      expect(dummyCache.getValue).not.toHaveBeenCalled();
+      expect(dummyCache.setValue).not.toHaveBeenCalled();
     } finally {
       queryClient.clear();
     }

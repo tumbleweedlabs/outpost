@@ -40,6 +40,7 @@ import {
   createDurableWave2StagingStore,
   type DurableWave2StagingStore,
 } from '../../storage/durable-wave2-staging';
+import type { OfflineNotesHydrator } from '../../storage/notes-offline-hydrator';
 import { joinStoragePath, type StorageRootPaths } from '../../storage/paths';
 import {
   attachQueryCachePersistence,
@@ -927,7 +928,6 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
             queryClient: ctx.queryClient,
             queueEngine,
             notesStagingStore,
-            notesHydrator: activeServices.notesHydrator,
             capabilities: ctx.getCapabilities(),
             instanceUrl: ctx.scope.instanceUrl,
             getAccessToken: () => engineAuthSession.getAccessToken(),
@@ -975,6 +975,19 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       syncEngine.start();
       throwIfAborted(ctx.signal);
 
+      // Temporary store-backed bridge satisfying `CreateLiveSessionArbiterHandleOptions.notesHydrator`
+      // until #1770 migrates `background-wake.ts` directly onto `stores.notes`.
+      const liveNotesHydratorBridge: OfflineNotesHydrator = {
+        maxBytes: stores.notes.maxBytes,
+        hydrateAll: (opts) => stores.notes.hydrateAll(opts),
+        refreshNoteIds: (noteIds, opts) => stores.notes.refreshNoteIds(noteIds, opts),
+        handleSyncChanges: (changes, opts) => stores.notes.handleSyncChanges(changes, opts),
+        queueSyncChanges: (changes) => stores.notes.queueSyncChanges(changes),
+        attachToCacheRebuilds: () => () => undefined,
+        waitForIdle: () => stores.notes.waitForIdle(),
+        getUsage: () => stores.notes.readStorageUsage(),
+      };
+
       // Register the live signed-in session on `SqliteWriterArbiter` before releasing
       // the foreground-open lease so there is zero gap where a backgrounded cold wake
       // could open a second SQLite writer (`ADR-0036`).
@@ -988,7 +1001,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
           queueEngine,
           syncEngine,
           syncInvalidationRegistry,
-          notesHydrator: activeServices.notesHydrator,
+          notesHydrator: liveNotesHydratorBridge,
           backgroundGate,
           queryClient: ctx.queryClient,
           authStore: ctx.authStore,

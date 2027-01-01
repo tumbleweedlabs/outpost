@@ -389,7 +389,7 @@ export interface CreateRuntimeWarmupRunnersContext {
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine;
   readonly notesStagingStore: DurableNotesStagingStore;
-  readonly notesHydrator: OfflineNotesHydrator | null;
+  readonly notesHydrator?: OfflineNotesHydrator | null;
   readonly getCapabilities: () => CapabilitySource;
   readonly getAccessToken: () => Promise<string | null | undefined> | string | null | undefined;
   readonly fetchImpl: typeof fetch;
@@ -405,7 +405,7 @@ export interface CreateRuntimeBackgroundPrefetchContext {
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine | null;
   readonly notesStagingStore: DurableNotesStagingStore | null;
-  readonly notesHydrator: OfflineNotesHydrator | null;
+  readonly notesHydrator?: OfflineNotesHydrator | null;
   readonly capabilities: CapabilitySource;
   readonly getAccessToken: () => Promise<string | null | undefined> | string | null | undefined;
   readonly fetchImpl: typeof fetch;
@@ -473,7 +473,7 @@ export interface RuntimeInactiveTabRefreshContext {
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine | null;
   readonly notesStagingStore: DurableNotesStagingStore | null;
-  readonly notesHydrator: OfflineNotesHydrator | null;
+  readonly notesHydrator?: OfflineNotesHydrator | null;
   readonly capabilities: CapabilitySource;
   readonly instanceUrl: string;
   readonly getAccessToken: () => Promise<string | null | undefined> | string | null | undefined;
