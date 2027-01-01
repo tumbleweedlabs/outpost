@@ -32,16 +32,12 @@ function loadContactsBackgroundPrefetch() {
   return require('../../sync/contacts-background-prefetch') as typeof import('../../sync/contacts-background-prefetch');
 }
 
-function loadDriveBackgroundPrefetch() {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../sync/drive-background-prefetch') as typeof import('../../sync/drive-background-prefetch');
-}
-
 /**
- * Builds the four legacy bulk-cache reconciler delegates (Mail, Calendar,
- * Contacts, Drive) outside `mobile/src/stores/**` so `stores/**` stays strictly
- * free of `sync/` imports while foreground and headless sync reconciliation
- * evict legacy offline tables cleanly and propagate disk-full errors & aborts.
+ * Builds the remaining legacy bulk-cache reconciler delegates (Mail, Calendar,
+ * Contacts) outside `mobile/src/stores/**` so `stores/**` stays strictly free
+ * of `sync/` imports while foreground and headless sync reconciliation evict
+ * legacy offline tables cleanly and propagate disk-full errors & aborts.
+ * Tasks and Drive reconcile in Phase 1 via `stores.tasks` and `stores.drive`.
  */
 export function createLiveLegacyBulkReconcilers(): LegacyBulkReconcilerDelegates {
   return {
@@ -59,14 +55,12 @@ export function createLiveLegacyBulkReconcilers(): LegacyBulkReconcilerDelegates
         changes,
         options,
       ),
-    drive: (cache, changes, options) =>
-      loadDriveBackgroundPrefetch().reconcileDriveBulkCacheForSyncChanges(cache, changes, options),
   };
 }
 
 /**
  * Production `createAppStores` factory composing `createMobileAppStores` with
- * all four injected legacy bulk reconcilers (Mail, Calendar, Contacts, Drive)
+ * the remaining injected legacy bulk reconcilers (Mail, Calendar, Contacts)
  * identically for foreground sessions and cold headless background wakes.
  */
 export function createLiveMobileAppStores(

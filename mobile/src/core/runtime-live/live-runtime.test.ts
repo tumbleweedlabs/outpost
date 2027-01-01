@@ -18,14 +18,17 @@ import {
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
 import { openDurableDatabase } from '../../storage/durable-db';
 import { buildStorageLayout } from '../../storage/paths';
+import { listRecentOpenedItems, recordRecentOpenedItem } from '../../storage/recent-activity';
 import {
   upsertCalendarSearchItems,
   upsertContactSearchItems,
   upsertDriveSearchItems,
   upsertMailSearchItems,
+  upsertNotesOfflineText,
 } from '../../storage/search-index';
 import type { SqliteDatabaseDriver } from '../../storage/types';
 import { createFaultInjectingSqliteDriver } from '../../stores/core/test-harness';
+import { writeCachedDriveViewSnapshotTx } from '../../stores/drive';
 import type { SyncChangeItem } from '../../sync/types';
 import type { MobileAppStores } from '../runtime/app-stores';
 import {
@@ -35,12 +38,16 @@ import {
   type TestRuntimePortsHarness,
 } from '../runtime/test-harness';
 import type { CreateMobileWorkspaceRuntimeOptions, MobileWorkspaceRuntime } from '../runtime/types';
-import { createLiveMobileAppStores, getLiveWorkspaceRuntime } from './live-runtime';
+import {
+  createLiveLegacyBulkReconcilers,
+  createLiveMobileAppStores,
+  getLiveWorkspaceRuntime,
+} from './live-runtime';
 
 const BASE_URL = 'https://outpost.example.test';
 const INITIAL_EPOCH_MS = Date.parse('2026-01-15T12:00:00.000Z');
 
-type LegacyReconcilerApp = 'mail' | 'calendar' | 'contacts' | 'drive';
+type LegacyReconcilerApp = 'mail' | 'calendar' | 'contacts';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -352,54 +359,6 @@ const LEGACY_APP_FIXTURES: readonly LegacyAppFixture[] = [
       }
     },
   },
-  {
-    app: 'drive',
-    changes: [
-      {
-        seq: 105,
-        pillar: 'drive',
-        resource_type: 'item',
-        resource_id: 'drv_del_1',
-        op: 'delete',
-      },
-    ],
-    expectedAffectedThreadIds: [],
-    seed: async (cacheStore) => {
-      await upsertCachedDriveItems(cacheStore, [
-        {
-          itemId: 'drv_del_1',
-          kind: 'file',
-          name: 'LegacyDriveTarget.pdf',
-          path: '/LegacyDriveTarget.pdf',
-          item: { id: 'drv_del_1', kind: 'file', name: 'LegacyDriveTarget.pdf' },
-        },
-      ]);
-      await upsertDriveSearchItems(cacheStore, [
-        {
-          itemId: 'drv_del_1',
-          name: 'LegacyDriveTarget.pdf',
-          path: '/LegacyDriveTarget.pdf',
-          kind: 'file',
-          extension: 'pdf',
-          mediaType: 'application/pdf',
-          sizeBytes: 512,
-          modifiedAt: '2026-01-15T12:00:00.000Z',
-        },
-      ]);
-    },
-    assertSeeded: async (cacheStore, stores) => {
-      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).not.toBeNull();
-      if (stores) {
-        expect(await stores.search.searchDrive('LegacyDriveTarget')).toHaveLength(1);
-      }
-    },
-    assertEvicted: async (cacheStore, stores) => {
-      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).toBeNull();
-      if (stores) {
-        expect(await stores.search.searchDrive('LegacyDriveTarget')).toEqual([]);
-      }
-    },
-  },
 ];
 
 describe('live-runtime default createLiveMobileAppStores factory (#1695)', () => {
@@ -690,6 +649,309 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
     } finally {
       await runtime.dispose();
       await harness.cleanup();
+    }
+  });
+
+  it('removes Phase 2 drive reconciler from createLiveLegacyBulkReconcilers while keeping mail, calendar, and contacts intact (#1742)', () => {
+    const legacy = createLiveLegacyBulkReconcilers();
+    expect(legacy.drive).toBeUndefined();
+    expect('drive' in legacy).toBe(false);
+    expect(typeof legacy.mail).toBe('function');
+    expect(typeof legacy.calendar).toBe('function');
+    expect(typeof legacy.contacts).toBe('function');
+  });
+
+  it('reconciles Drive deletes atomically in Phase 1 via stores.drive across foreground and cold headless wakes in a single transaction (#1742)', async () => {
+    const seedDriveSubtree = async (cacheStore: CacheStore) => {
+      const folderItem = {
+        id: 'fld_live_drive',
+        kind: 'folder' as const,
+        name: 'ClientDocs',
+        path: 'ClientDocs',
+        hidden: false,
+        starred: true,
+        size_bytes: 0,
+        modified_at: '2026-01-15T12:00:00.000Z',
+      };
+      const fileItem = {
+        id: 'drv_live_child',
+        parent_id: 'fld_live_drive',
+        kind: 'file' as const,
+        name: 'Phase1DriveTarget.pdf',
+        path: 'ClientDocs/Phase1DriveTarget.pdf',
+        hidden: false,
+        starred: true,
+        size_bytes: 512,
+        modified_at: '2026-01-15T12:00:00.000Z',
+      };
+      const noteItem = {
+        id: 'drv_live_note',
+        parent_id: 'fld_live_drive',
+        kind: 'file' as const,
+        name: 'Phase1Note.md',
+        path: 'ClientDocs/Phase1Note.md',
+        hidden: false,
+        starred: false,
+        size_bytes: 128,
+        modified_at: '2026-01-15T12:00:00.000Z',
+      };
+      await upsertCachedDriveItems(cacheStore, [
+        {
+          itemId: folderItem.id,
+          kind: 'folder',
+          name: folderItem.name,
+          path: folderItem.path,
+          starred: true,
+          item: folderItem,
+        },
+        {
+          itemId: fileItem.id,
+          parentId: folderItem.id,
+          kind: 'file',
+          name: fileItem.name,
+          path: fileItem.path,
+          starred: true,
+          item: fileItem,
+        },
+        {
+          itemId: noteItem.id,
+          parentId: folderItem.id,
+          kind: 'file',
+          name: noteItem.name,
+          path: noteItem.path,
+          item: noteItem,
+        },
+      ]);
+      await upsertDriveSearchItems(cacheStore, [
+        {
+          itemId: folderItem.id,
+          name: folderItem.name,
+          path: folderItem.path,
+          kind: 'folder',
+          extension: '',
+          mediaType: '',
+          sizeBytes: 0,
+          modifiedAt: folderItem.modified_at,
+        },
+        {
+          itemId: fileItem.id,
+          parentId: folderItem.id,
+          name: fileItem.name,
+          path: fileItem.path,
+          kind: 'file',
+          extension: 'pdf',
+          mediaType: 'application/pdf',
+          sizeBytes: 512,
+          modifiedAt: fileItem.modified_at,
+        },
+      ]);
+      await upsertNotesOfflineText(cacheStore, [
+        {
+          noteId: noteItem.id,
+          parentId: folderItem.id,
+          name: noteItem.name,
+          path: noteItem.path,
+          title: 'Phase1Note',
+          content: 'Phase1DriveNestedNoteBody',
+          tags: [],
+          headings: [],
+          modifiedAt: noteItem.modified_at,
+        },
+      ]);
+      await recordRecentOpenedItem(cacheStore, {
+        pillar: 'drive',
+        itemId: fileItem.id,
+        title: fileItem.name,
+      });
+      await cacheStore.withTransaction(async (tx) => {
+        await writeCachedDriveViewSnapshotTx(
+          tx,
+          'recent',
+          false,
+          { items: [fileItem], hasMore: false },
+          '2026-01-15T12:00:00.000Z',
+        );
+      });
+    };
+
+    const driveDeleteChanges: readonly SyncChangeItem[] = [
+      {
+        seq: 301,
+        pillar: 'drive',
+        resource_type: 'item',
+        resource_id: 'fld_live_drive',
+        op: 'delete',
+      },
+    ];
+
+    // 1. Foreground session: verify atomic single-transaction Phase 1 eviction (zero Phase 2 tx).
+    {
+      const fetchImpl = createSignedInFetch();
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'foreground',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+      await seedSessionMetadata(harness);
+
+      const trackedSqlite = createFaultInjectingSqliteDriver({
+        baseDriver: harness.ports.platform.sqliteDriver,
+      });
+      const baseDriver = harness.ports.platform.sqliteDriver;
+      const selectiveDriver: SqliteDatabaseDriver = {
+        ...baseDriver,
+        open: (dbPath) =>
+          dbPath.endsWith('cache.db') ? trackedSqlite.driver.open(dbPath) : baseDriver.open(dbPath),
+      };
+
+      const runtime = createTestWorkspaceRuntime(
+        {
+          ports: {
+            ...harness.ports,
+            platform: {
+              ...harness.ports.platform,
+              sqliteDriver: selectiveDriver,
+            },
+          },
+        },
+        { createAppStores: createLiveMobileAppStores },
+      );
+
+      try {
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        const { storage, stores } = readySnap.activeWorkspace!;
+
+        await seedDriveSubtree(storage.cache);
+        expect(await stores.drive.readItem('fld_live_drive')).not.toBeNull();
+        expect(await stores.drive.readItem('drv_live_child')).not.toBeNull();
+        expect(await stores.search.searchDrive('Phase1DriveTarget')).toHaveLength(1);
+        expect(await stores.search.searchNotes('Phase1DriveNestedNoteBody')).toHaveLength(1);
+        expect(await listRecentOpenedItems(storage.cache)).toHaveLength(1);
+
+        trackedSqlite.resetCounts();
+        const reconcileRes = await stores.reconcileSyncChanges(driveDeleteChanges);
+        expect(reconcileRes.ok).toBe(true);
+        expect(reconcileRes.chunksCommitted).toBe(1);
+        // Strictly 1 SQLite transaction (Phase 1 stores.drive delegate only; zero Phase 2 legacy tx).
+        expect(trackedSqlite.getTransactionCount()).toBe(1);
+
+        expect(await getCachedDriveItem(storage.cache, 'fld_live_drive')).toBeNull();
+        expect(await getCachedDriveItem(storage.cache, 'drv_live_child')).toBeNull();
+        expect(await getCachedDriveItem(storage.cache, 'drv_live_note')).toBeNull();
+        expect(await stores.search.searchDrive('Phase1DriveTarget')).toEqual([]);
+        expect(await stores.search.searchNotes('Phase1DriveNestedNoteBody')).toEqual([]);
+        expect(await listRecentOpenedItems(storage.cache)).toEqual([]);
+        const recentSnap = await stores.drive.readListing({
+          view: 'recent',
+          folderId: null,
+          sort: 'modified',
+          order: 'desc',
+          showHidden: false,
+        });
+        expect(recentSnap.listing.items).toEqual([]);
+      } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    }
+
+    // 2. Cold headless wakes (`push_new_mail` and `periodic_prefetch`) wire `stores.drive` identically.
+    for (const wakeMode of ['push_new_mail', 'periodic_prefetch'] as const) {
+      const fetchImpl = createSignedInFetch();
+      let sawDriveStore = false;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'background',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+        transportOverrides: {
+          runVisiblePushWarmPrefetch: async (ctx) => {
+            sawDriveStore = typeof ctx.stores.drive.readItem === 'function';
+            const res = await ctx.stores.reconcileSyncChanges(driveDeleteChanges);
+            expect(res.ok).toBe(true);
+            return { status: 'completed' };
+          },
+          createBackgroundReadPrefetchSteps: (ctx) => ({
+            prefetchDrive: async () => {
+              sawDriveStore = typeof ctx.stores.drive.readItem === 'function';
+              const res = await ctx.stores.reconcileSyncChanges(driveDeleteChanges);
+              expect(res.ok).toBe(true);
+            },
+          }),
+        },
+      });
+      await seedSessionMetadata(harness);
+
+      const layout = buildStorageLayout(harness.storageRoots, {
+        instanceUrl: BASE_URL,
+        userId: 'usr_live_1',
+      });
+      const durableStore = await openDurableDatabase({
+        dbPath: layout.durableDbPath,
+        driver: harness.ports.platform.sqliteDriver,
+        now: () => harness.clock.nowIso(),
+      });
+      await durableStore.close();
+
+      const { store: seedCache } = await openCacheDatabase({
+        dbPath: layout.cacheDbPath,
+        driver: harness.ports.platform.sqliteDriver,
+        now: () => harness.clock.nowIso(),
+      });
+      try {
+        await seedDriveSubtree(seedCache);
+      } finally {
+        await seedCache.close();
+      }
+
+      const runtime = createTestWorkspaceRuntime(harness, {
+        createAppStores: createLiveMobileAppStores,
+      });
+      try {
+        const wakeRes =
+          wakeMode === 'push_new_mail'
+            ? await runtime.runBackgroundWake({
+                trigger: 'push_new_mail',
+                pushWake: {
+                  reference: 'prf_live_drive_phase1',
+                  collapseId: null,
+                  eventType: 'mail',
+                },
+              })
+            : await runtime.runBackgroundWake({ trigger: 'processing' });
+
+        expect(wakeRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+        expect(sawDriveStore).toBe(true);
+
+        const { store: verifyCache } = await openCacheDatabase({
+          dbPath: layout.cacheDbPath,
+          driver: harness.ports.platform.sqliteDriver,
+        });
+        try {
+          expect(await getCachedDriveItem(verifyCache, 'fld_live_drive')).toBeNull();
+          expect(await getCachedDriveItem(verifyCache, 'drv_live_child')).toBeNull();
+          expect(await getCachedDriveItem(verifyCache, 'drv_live_note')).toBeNull();
+          expect(await listRecentOpenedItems(verifyCache)).toEqual([]);
+        } finally {
+          await verifyCache.close();
+        }
+      } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
     }
   });
 });
