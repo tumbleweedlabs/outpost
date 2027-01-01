@@ -17,8 +17,10 @@ import {
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import {
+  createDriveReadThroughStore,
   createStoreCoreBundle,
   createTasksReadThroughStore,
+  type DriveReadThroughStore,
   type TasksReadThroughStore,
 } from '../stores';
 import { resetComposerBus, subscribeComposerRequests, type ComposerSeed } from './composer-bus';
@@ -656,6 +658,23 @@ function createTestTasksStore(
     backgroundApiClient: apiClient,
   });
   return { tasksStore, drain: () => core.queue.drain() };
+}
+
+function createTestDriveStore(
+  cache: CacheStore,
+  apiClient: OutpostApiClient,
+): { readonly driveStore: DriveReadThroughStore; readonly drain: () => Promise<void> } {
+  const core = createStoreCoreBundle({
+    storage: { cache },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const driveStore = createDriveReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  return { driveStore, drain: () => core.queue.drain() };
 }
 
 describe('web-parity Calendar event & Task overlay target resolution', () => {
@@ -1801,6 +1820,8 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
       },
     });
 
+    const { driveStore, drain: drainDriveStore } = createTestDriveStore(opened.store, apiClient);
+
     try {
       await upsertNotesOfflineText(opened.store, [
         {
@@ -1884,9 +1905,37 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         apiClient,
         queryClient,
         cacheStore: opened.store,
+        driveStore,
         isOffline: false,
       });
       expect(movedToDrive).toMatchObject({
+        kind: 'moved-to-drive',
+        item: { id: 'itm_moved_out', name: 'Moved.md', kind: 'file' },
+        resolvedTarget: { kind: 'drive-file', appId: 'drive', id: 'itm_moved_out' },
+      });
+      // Hydration via stores.drive.fetchItem caches the moved item into SQLite asynchronously.
+      await drainDriveStore();
+      expect(await driveStore.readItem('itm_moved_out')).toMatchObject({
+        id: 'itm_moved_out',
+        name: 'Moved.md',
+        path: '/Archive/Moved.md',
+      });
+
+      // Online-only fallback when driveStore is null still hydrates moved-out-of-Notes via apiClient.
+      const movedToDriveOnlineOnly = await resolveNoteOverlayTarget({
+        target: {
+          kind: 'note',
+          appId: 'notes',
+          id: 'itm_moved_out',
+          canonicalPath: '/notes/itm_moved_out',
+        },
+        apiClient,
+        queryClient,
+        cacheStore: opened.store,
+        driveStore: null,
+        isOffline: false,
+      });
+      expect(movedToDriveOnlineOnly).toMatchObject({
         kind: 'moved-to-drive',
         item: { id: 'itm_moved_out', name: 'Moved.md', kind: 'file' },
         resolvedTarget: { kind: 'drive-file', appId: 'drive', id: 'itm_moved_out' },
@@ -1976,13 +2025,14 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         message: "Can't open this offline",
       });
     } finally {
+      await drainDriveStore();
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });
       queryClient.clear();
     }
   });
 
-  it('resolves live Drive files & folders, moved-to-Notes, trashed, deleted, and offline-cached Drive targets via resolve-item-link', async () => {
+  it('resolves live Drive files & folders, moved-to-Notes, trashed, deleted, 404-evicted, and offline-cached Drive targets through stores.drive', async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -1994,7 +2044,10 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
 
     const apiClient = createFakeApiClient({
       get: async (routePath, init) => {
-        const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
+        const params = (
+          init as { params?: { path?: { id?: string }; query?: { show_hidden?: boolean } } }
+        )?.params;
+        const id = params?.path?.id;
         if (routePath === '/api/v1/drive/items/{id}' && id === 'drv_pdf') {
           return {
             response: { status: 200, ok: true },
@@ -2003,11 +2056,15 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
               name: 'Spec.pdf',
               path: '/Docs/Spec.pdf',
               kind: 'file',
-              media_type: 'application/pdf',
+              mime_type: 'application/pdf',
               size_bytes: 2048,
               modified_at: '2026-12-20T12:00:00Z',
               starred: false,
+              hidden: false,
               etag: '"e-pdf"',
+              write_etag: '"we-pdf"',
+              explicit_tags: ['specs'],
+              tags: ['specs'],
               parent_id: 'fld_docs',
             },
           };
@@ -2023,10 +2080,34 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
               size_bytes: 0,
               modified_at: '2026-12-20T12:00:00Z',
               starred: true,
+              hidden: false,
               etag: '"e-fld"',
-              parent_id: null,
+              item_count: 4,
+              has_subfolders: true,
             },
           };
+        }
+        if (routePath === '/api/v1/drive/items/{id}' && id === 'drv_hidden_live') {
+          if (!params?.query?.show_hidden) {
+            return { response: { status: 404, ok: false }, error: { status: 404 } };
+          }
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              id: 'drv_hidden_live',
+              name: '.env.example',
+              path: '/.env.example',
+              kind: 'file',
+              size_bytes: 120,
+              modified_at: '2026-12-20T12:00:00Z',
+              starred: false,
+              hidden: true,
+              etag: '"e-hid"',
+            },
+          };
+        }
+        if (routePath === '/api/v1/drive/items/{id}' && id === 'drv_neterr') {
+          throw new TypeError('Network request failed');
         }
         return { response: { status: 404, ok: false }, error: { status: 404 } };
       },
@@ -2059,6 +2140,20 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
                 canonical_uri: 'outpost-item://file/fld_design',
                 is_folder: true,
                 rel_path: 'Design Assets',
+              },
+            };
+          }
+          if (body.target_id === 'drv_hidden_live') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'file',
+                target_id: 'drv_hidden_live',
+                title: '.env.example',
+                canonical_uri: 'outpost-item://file/drv_hidden_live',
+                hidden: true,
+                rel_path: '.env.example',
               },
             };
           }
@@ -2102,13 +2197,93 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
               },
             };
           }
+          if (body.target_id === 'drv_stale_404') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'file',
+                target_id: 'drv_stale_404',
+                title: 'Deleted Midflight.txt',
+                canonical_uri: 'outpost-item://file/drv_stale_404',
+                rel_path: 'Deleted Midflight.txt',
+              },
+            };
+          }
+          if (body.target_id === 'drv_neterr') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'file',
+                target_id: 'drv_neterr',
+                title: 'Offline Fallback.txt',
+                canonical_uri: 'outpost-item://file/drv_neterr',
+                rel_path: 'Offline Fallback.txt',
+              },
+            };
+          }
         }
         return { response: { status: 404, ok: false }, error: { status: 404 } };
       },
     });
 
+    const { driveStore, drain: drainDriveStore } = createTestDriveStore(opened.store, apiClient);
+
     try {
+      // Seed bulk + search items to verify readItem precedence and search-only fallback.
+      await driveStore.upsertCachedItems([
+        {
+          id: 'drv_bulk_rich',
+          parent_id: 'fld_docs',
+          kind: 'file',
+          name: 'RichBulk.pdf',
+          path: '/Docs/RichBulk.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: 4096,
+          starred: true,
+          hidden: false,
+          tags: ['work'],
+          explicit_tags: ['work'],
+          write_etag: '"we-rich"',
+          modified_at: '2026-12-20T11:00:00Z',
+        },
+        {
+          id: 'drv_stale_404',
+          kind: 'file',
+          name: 'Deleted Midflight.txt',
+          path: '/Deleted Midflight.txt',
+          size_bytes: 16,
+          starred: false,
+          hidden: false,
+          modified_at: '2026-12-20T09:00:00Z',
+        },
+        {
+          id: 'drv_neterr',
+          kind: 'file',
+          name: 'Offline Fallback.txt',
+          path: '/Offline Fallback.txt',
+          size_bytes: 32,
+          starred: false,
+          hidden: false,
+          modified_at: '2026-12-20T09:00:00Z',
+        },
+      ]);
       await upsertDriveSearchItems(opened.store, [
+        {
+          itemId: 'drv_bulk_rich',
+          parentId: 'fld_stale',
+          kind: 'file',
+          name: 'StaleSearchRow.pdf',
+          path: '/Stale/StaleSearchRow.pdf',
+          mediaType: 'application/pdf',
+          sizeBytes: 1,
+          starred: false,
+          hidden: false,
+          tags: [],
+          modifiedAt: '2026-12-19T00:00:00Z',
+          etag: '"e-stale"',
+        },
         {
           itemId: 'drv_offline_file',
           parentId: 'fld_docs',
@@ -2125,6 +2300,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
       ]);
 
+      // 1) Online hydration via stores.drive.fetchItem caches rich metadata into SQLite asynchronously.
       const liveFile = await resolveDriveOverlayTarget({
         target: {
           kind: 'drive-file',
@@ -2134,14 +2310,22 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        driveStore,
         isOffline: false,
       });
       expect(liveFile).toMatchObject({
         kind: 'live',
         isFolder: false,
-        item: { id: 'drv_pdf', name: 'Spec.pdf' },
+        item: { id: 'drv_pdf', name: 'Spec.pdf', write_etag: '"we-pdf"' },
         resolvedTarget: { kind: 'drive-file', appId: 'drive', id: 'drv_pdf', parentId: 'fld_docs' },
+      });
+      await drainDriveStore();
+      expect(await driveStore.readItem('drv_pdf')).toMatchObject({
+        id: 'drv_pdf',
+        name: 'Spec.pdf',
+        write_etag: '"we-pdf"',
+        mime_type: 'application/pdf',
+        explicit_tags: ['specs'],
       });
 
       const liveFolder = await resolveDriveOverlayTarget({
@@ -2153,7 +2337,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        driveStore,
         isOffline: false,
       });
       expect(liveFolder).toMatchObject({
@@ -2161,6 +2345,25 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         isFolder: true,
         item: { id: 'fld_design', kind: 'folder', name: 'Design Assets' },
         resolvedTarget: { kind: 'drive-file', appId: 'drive', id: 'fld_design', isFolder: true },
+      });
+
+      // Hidden item forwards showHidden: true into stores.drive.fetchItem.
+      const hiddenFile = await resolveDriveOverlayTarget({
+        target: {
+          kind: 'drive-file',
+          appId: 'drive',
+          id: 'drv_hidden_live',
+          canonicalPath: '/drive/files/drv_hidden_live',
+        },
+        apiClient,
+        queryClient,
+        driveStore,
+        isOffline: false,
+      });
+      expect(hiddenFile).toMatchObject({
+        kind: 'live',
+        hidden: true,
+        item: { id: 'drv_hidden_live', name: '.env.example', hidden: true },
       });
 
       const resolvedAsNote = await resolveDriveOverlayTarget({
@@ -2172,7 +2375,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        driveStore,
         isOffline: false,
       });
       expect(resolvedAsNote).toMatchObject({
@@ -2191,7 +2394,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        driveStore,
         isOffline: false,
       });
       expect(trashedFolder).toMatchObject({
@@ -2211,7 +2414,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        driveStore,
         isOffline: false,
       });
       expect(deletedFile).toEqual({
@@ -2219,6 +2422,67 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         message: 'This file was deleted.',
       });
 
+      // Confirmed 404 on fetchItem evicts stale cached item via stores.drive.fetchItem.
+      const evictedOn404 = await resolveDriveOverlayTarget({
+        target: {
+          kind: 'drive-file',
+          appId: 'drive',
+          id: 'drv_stale_404',
+          canonicalPath: '/drive/files/drv_stale_404',
+        },
+        apiClient,
+        queryClient,
+        driveStore,
+        isOffline: false,
+      });
+      expect(evictedOn404).toEqual({
+        kind: 'deleted',
+        message: 'This file was deleted.',
+      });
+      await drainDriveStore();
+      expect(await driveStore.readItem('drv_stale_404')).toBeNull();
+
+      // Network error on fetchItem falls back cleanly to stores.drive.readItem.
+      const netErrFallback = await resolveDriveOverlayTarget({
+        target: {
+          kind: 'drive-file',
+          appId: 'drive',
+          id: 'drv_neterr',
+          canonicalPath: '/drive/files/drv_neterr',
+        },
+        apiClient,
+        driveStore,
+        isOffline: false,
+      });
+      expect(netErrFallback).toMatchObject({
+        kind: 'cached-offline',
+        item: { id: 'drv_neterr', name: 'Offline Fallback.txt' },
+      });
+
+      // 2) Offline lookup via stores.drive.readItem prefers richer drive_cached_items over drive_search_items.
+      const offlineRichHit = await resolveDriveOverlayTarget({
+        target: {
+          kind: 'drive-file',
+          appId: 'drive',
+          id: 'drv_bulk_rich',
+          canonicalPath: '/drive/files/drv_bulk_rich',
+        },
+        driveStore,
+        isOffline: true,
+      });
+      expect(offlineRichHit).toMatchObject({
+        kind: 'cached-offline',
+        isFolder: false,
+        item: {
+          id: 'drv_bulk_rich',
+          name: 'RichBulk.pdf',
+          parent_id: 'fld_docs',
+          write_etag: '"we-rich"',
+          explicit_tags: ['work'],
+        },
+      });
+
+      // Search-only fallback row still resolves offline through stores.drive.readItem.
       const offlineHit = await resolveDriveOverlayTarget({
         target: {
           kind: 'drive-file',
@@ -2226,7 +2490,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           id: 'drv_offline_file',
           canonicalPath: '/drive/files/drv_offline_file',
         },
-        cacheStore: opened.store,
+        driveStore,
         isOffline: true,
       });
       expect(offlineHit).toMatchObject({
@@ -2242,14 +2506,51 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           id: 'drv_uncached',
           canonicalPath: '/drive/files/drv_uncached',
         },
-        cacheStore: opened.store,
+        driveStore,
         isOffline: true,
       });
       expect(offlineMiss).toEqual({
         kind: 'offline-unavailable',
         message: "Can't open this offline",
       });
+
+      // 3) Online SQLite-first onCachedHit fires immediately from stores.drive.readItem.
+      const cachedHits: string[] = [];
+      await resolveDriveOverlayTarget({
+        target: {
+          kind: 'drive-file',
+          appId: 'drive',
+          id: 'drv_pdf',
+          canonicalPath: '/drive/files/drv_pdf',
+        },
+        apiClient,
+        driveStore,
+        isOffline: false,
+        onCachedHit: (hit) => cachedHits.push(hit.item.id),
+      });
+      expect(cachedHits).toEqual(['drv_pdf']);
+
+      // 4) Online-only apiClient fallback when driveStore is null/absent still hydrates cleanly.
+      queryClient.clear();
+      const onlineOnlyFallback = await resolveDriveOverlayTarget({
+        target: {
+          kind: 'drive-file',
+          appId: 'drive',
+          id: 'drv_pdf',
+          canonicalPath: '/drive/files/drv_pdf',
+        },
+        apiClient,
+        queryClient,
+        driveStore: null,
+        isOffline: false,
+      });
+      expect(onlineOnlyFallback).toMatchObject({
+        kind: 'live',
+        isFolder: false,
+        item: { id: 'drv_pdf', name: 'Spec.pdf' },
+      });
     } finally {
+      await drainDriveStore();
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });
       queryClient.clear();
