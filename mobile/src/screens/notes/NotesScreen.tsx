@@ -190,8 +190,8 @@ function NotesScreenInner({
     stagingProp !== undefined ? stagingProp : (workspace?.notesStagingStore ?? null);
 
   const ctx = useMemo<NotesMutationContext>(
-    () => ({ apiClient, isOffline, queueEngine, stagingStore, cacheStore, queryClient }),
-    [apiClient, cacheStore, isOffline, queryClient, queueEngine, stagingStore],
+    () => ({ apiClient, isOffline, queueEngine, stagingStore, notesStore, queryClient }),
+    [apiClient, isOffline, notesStore, queryClient, queueEngine, stagingStore],
   );
   const [ctxKey] = useState(() => Symbol('notes-screen-ctx'));
   useEffect(() => {
@@ -974,6 +974,7 @@ function NotesScreenInner({
       isOffline={isOffline}
       busy={busy}
       apiClient={apiClient}
+      notesStore={notesStore}
       cacheStore={cacheStore}
       tagSuggestions={tagSuggestions}
       shareActions={shareActions}

@@ -1178,10 +1178,12 @@ describe('NotesScreen (live Notes App)', () => {
         cancelItem: cancelItemSpy,
       } as typeof harness.engine;
 
+      const sharedNotesStore = makeNotesStore(cacheStore, server.apiClient);
       const view = await renderNotes(
         { width: 390, height: 844 },
         {
           apiClient: server.apiClient,
+          notesStore: sharedNotesStore,
           isOffline: true,
           queueEngine: proxyQueueEngine,
           notesStagingStore: harness.notesStagingStore,
@@ -1207,7 +1209,7 @@ describe('NotesScreen (live Notes App)', () => {
               <AppShell activeRoute="notes" onNavigate={jest.fn()}>
                 <NotesScreen
                   cacheStore={cacheStore}
-                  notesStore={makeNotesStore(cacheStore, server.apiClient)}
+                  notesStore={sharedNotesStore}
                   apiClient={server.apiClient}
                   isOffline={false}
                   queueEngine={proxyQueueEngine}
@@ -1229,6 +1231,9 @@ describe('NotesScreen (live Notes App)', () => {
         expect(server.count('POST', '/api/v1/drive/trash/nte_pitch/restore')).toBe(1),
       );
       await waitFor(() => expect(screen.getByTestId('note-row-nte_pitch')).toBeTruthy());
+      await waitFor(async () =>
+        expect((await sharedNotesStore.readNote('nte_pitch'))?.title).toBe('Pitch ideas'),
+      );
     });
   });
 
@@ -1991,6 +1996,165 @@ describe('NotesScreen (live Notes App)', () => {
     } finally {
       await view.unmount();
       queryClient.clear();
+    }
+  });
+
+  it('routes NotesScreen mutations and NotesBulkBar Share through stores.notes (superseding delete fences on Undo) while keeping cacheStore on AddToTasksSheet (#1772)', async () => {
+    onlineManager.setOnline(false);
+    const harness = await createNotesQueueHarness();
+    const server = createFakeNotesServer();
+    let directDbCalls = 0;
+    let directTxCalls = 0;
+    const directCacheProxy: CacheStore = Object.assign(Object.create(cacheStore), {
+      withDatabase: async <T,>(fn: Parameters<CacheStore['withDatabase']>[0]) => {
+        directDbCalls += 1;
+        return cacheStore.withDatabase(fn) as Promise<T>;
+      },
+      withTransaction: async <T,>(fn: Parameters<CacheStore['withTransaction']>[0]) => {
+        directTxCalls += 1;
+        return cacheStore.withTransaction(fn) as Promise<T>;
+      },
+    });
+
+    const core = createStoreCoreBundle({
+      storage: { cache: cacheStore } as never,
+      createDiskFullGuard: () => createDiskFullGuard(),
+      registerSessionTeardown: () => () => undefined,
+    });
+    const realNotesStore = createNotesReadThroughStore({
+      core,
+      apiClient: server.apiClient,
+      backgroundApiClient: server.apiClient,
+    });
+    await realNotesStore.upsertOfflineNotes(seedNotes().map(offlineInput));
+
+    const setNotesPinnedSpy = jest.fn(
+      (...args: Parameters<NotesReadThroughStore['setNotesPinned']>) =>
+        realNotesStore.setNotesPinned(...args),
+    );
+    const evictNotesSpy = jest.fn(
+      (...args: Parameters<NotesReadThroughStore['evictNotes']>) =>
+        realNotesStore.evictNotes(...args),
+    );
+    const upsertOfflineNotesSpy = jest.fn(
+      (...args: Parameters<NotesReadThroughStore['upsertOfflineNotes']>) =>
+        realNotesStore.upsertOfflineNotes(...args),
+    );
+    const readNoteSpy = jest.fn((noteId: string) => realNotesStore.readNote(noteId));
+    const spiedNotesStore: NotesReadThroughStore = {
+      ...realNotesStore,
+      setNotesPinned: setNotesPinnedSpy,
+      evictNotes: evictNotesSpy,
+      upsertOfflineNotes: upsertOfflineNotesSpy,
+      readNote: readNoteSpy,
+    };
+
+    const sharedPayloads: string[] = [];
+    const shareActions: NoteShareActions = {
+      shareText: async (title, markdown) => {
+        sharedPayloads.push(`text:${title}:${markdown}`);
+      },
+      shareMarkdownFile: async (fileName, markdown) => {
+        sharedPayloads.push(`md:${fileName}:${markdown}`);
+      },
+      copyText: async (text) => {
+        sharedPayloads.push(`copy:${text}`);
+      },
+    };
+
+    const queryClient = newQueryClient();
+    const workspaceRuntime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient: server.apiClient },
+      activeWorkspace: {
+        storage: { cache: directCacheProxy, layout: { automaticCacheDir: null } } as never,
+        stores: createTestMobileAppStores({ notes: spiedNotesStore }),
+      },
+    });
+
+    const view = await renderInShell(
+      <NotesScreen
+        apiClient={server.apiClient}
+        cacheStore={directCacheProxy}
+        isOffline={true}
+        queueEngine={harness.engine}
+        notesStagingStore={harness.notesStagingStore}
+        confirmTrashWarning={jest.fn(async () => true)}
+        shareActions={shareActions}
+      />,
+      { width: 390, height: 844 },
+      queryClient,
+      workspaceRuntime,
+    );
+
+    try {
+      await waitFor(() =>
+        expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']),
+      );
+
+      // 1. Offline swipe-pin routes through stores.notes.setNotesPinned with zero direct cacheStore calls.
+      await simulatePan('note-row-pan-nte_groceries', FULL_SWIPE_RIGHT);
+      await waitFor(() =>
+        expect(screen.getByTestId('note-pin-indicator-nte_groceries')).toBeTruthy(),
+      );
+      expect(setNotesPinnedSpy).toHaveBeenCalledTimes(1);
+      expect(directDbCalls).toBe(0);
+      expect(directTxCalls).toBe(0);
+
+      // 2. Offline swipe-delete fences the Note in core.fences; Undo restores via
+      //    stores.notes.upsertOfflineNotes with a post-delete fenceToken superseding the fence.
+      const preDeleteToken = realNotesStore.captureFenceToken();
+      await simulatePan('note-row-pan-nte_pitch', OPEN_LEFT_TRAY);
+      await fireEvent.press(screen.getByTestId('note-swipe-delete-nte_pitch'));
+      await waitFor(() => expect(screen.queryByTestId('note-row-nte_pitch')).toBeNull());
+      expect(evictNotesSpy).toHaveBeenCalledTimes(1);
+      expect(core.fences.isIdFenced('notes', 'nte_pitch', preDeleteToken)).toBe(true);
+      expect(directDbCalls).toBe(0);
+      expect(directTxCalls).toBe(0);
+
+      await fireEvent.press(screen.getByTestId('toast-action'));
+      await waitFor(() => expect(screen.getByTestId('note-row-nte_pitch')).toBeTruthy());
+      expect(upsertOfflineNotesSpy).toHaveBeenCalled();
+      expect(core.fences.sizeForApp('notes')).toBe(0);
+      expect(directDbCalls).toBe(0);
+      expect(directTxCalls).toBe(0);
+
+      // 3. NotesBulkBar offline Share reads markdown via stores.notes.readNote (zero direct cacheStore calls).
+      await fireEvent(screen.getByTestId('note-row-nte_pitch'), 'longPress');
+      await fireEvent.press(screen.getByTestId('notes-bulk-bar-overflow-trigger'));
+      await fireEvent.press(screen.getByTestId('notes-bulk-action-share'));
+      await fireEvent.press(screen.getByTestId('notes-bulk-share-text'));
+      await waitFor(() =>
+        expect(sharedPayloads).toEqual(['text:Pitch ideas:# Pitch ideas\n\nPitch ideas body']),
+      );
+      expect(readNoteSpy).toHaveBeenCalledWith('nte_pitch');
+      expect(directDbCalls).toBe(0);
+      expect(directTxCalls).toBe(0);
+
+      // 4. NotesBulkBar offline Rename projects through stores.notes (zero direct cacheStore calls).
+      await fireEvent.press(screen.getByTestId('notes-bulk-bar-overflow-trigger'));
+      await fireEvent.press(screen.getByTestId('notes-bulk-action-rename'));
+      await fireEvent.changeText(
+        await screen.findByTestId('notes-bulk-rename-input'),
+        'Pitch ideas v2',
+      );
+      await fireEvent.press(screen.getByTestId('notes-bulk-rename-save'));
+      await waitFor(async () =>
+        expect((await realNotesStore.readNote('nte_pitch'))?.title).toBe('Pitch ideas v2'),
+      );
+      expect(directDbCalls).toBe(0);
+      expect(directTxCalls).toBe(0);
+
+      // 5. NotesBulkBar Add to Tasks preserves cacheStore on the Tasks AddToTasksSheet path.
+      await fireEvent(screen.getByTestId('note-row-nte_pitch'), 'longPress');
+      await fireEvent.press(screen.getByTestId('notes-bulk-bar-overflow-trigger'));
+      await fireEvent.press(screen.getByTestId('notes-bulk-action-add-to-tasks'));
+      await fireEvent.press(await screen.findByTestId('add-to-tasks-existing-task'));
+      await waitFor(() => expect(directDbCalls).toBeGreaterThan(0));
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+      await harness.cleanup();
     }
   });
 });
