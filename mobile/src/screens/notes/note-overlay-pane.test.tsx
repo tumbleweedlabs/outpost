@@ -496,6 +496,9 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
           { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"v1"' } },
         );
       }
+      if (request.method === 'PUT' && url.pathname === '/api/v1/notes/nte_plan/pin') {
+        return new Response(null, { status: 204 });
+      }
       return new Response(JSON.stringify({ title: 'Not found', status: 404 }), {
         status: 404,
         headers: { 'Content-Type': 'application/json' },
@@ -595,11 +598,20 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
         // Move picker opens with envelope-wrapped folders from stores.notes.readFolderTreeSnapshot().
         await fireEvent.press(screen.getByTestId('note-actions-sheet-move'));
         await waitFor(() => expect(screen.getByTestId('note-move-sheet-itm_ideas')).toBeTruthy());
+        await fireEvent.press(screen.getByTestId('note-move-sheet-backdrop'));
+
+        // Unpinning inside NoteOverlayPane routes through mutationCtx.notesStore (updating stores.notes).
+        await fireEvent.press(screen.getByTestId('note-editor-menu'));
+        await fireEvent.press(await screen.findByTestId('note-actions-sheet-unpin'));
+        await waitFor(async () => {
+          expect((await notesStore.readNote('nte_plan'))?.pinned).toBe(false);
+        });
       } finally {
         await view.unmount();
       }
     } finally {
       queryClient.clear();
+      await core.queue.teardown();
       await cacheStore.close();
       await rm(dir, { recursive: true, force: true });
     }
@@ -669,7 +681,7 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
     try {
       await fireEvent.press(screen.getByTestId('note-editor-menu'));
       await waitFor(() => expect(screen.getByTestId('note-actions-sheet-unpin')).toBeTruthy());
-      expect(notesStore.readNote).toHaveBeenCalledTimes(1);
+      // Called by both NoteOverlayPane's pinned lookup and NoteEditorPane's instant cache-open.
       expect(notesStore.readNote).toHaveBeenCalledWith('nte_plan');
       expect(notesStore.fetchNotesPage).toHaveBeenCalledWith(
         expect.objectContaining({

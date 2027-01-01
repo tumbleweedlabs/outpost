@@ -7,13 +7,7 @@ import { QueryClient } from '@tanstack/react-query';
 
 import { createNotesQueueHarness, type NotesQueueHarness } from '@/queue/notes-queue-test-harness';
 import { NOTE_PENDING_ACTIONS, enqueueNoteCreate } from '@/queue/notes-replay-rules';
-import {
-  createDiskFullGuard,
-  getOfflineNoteText,
-  openCacheDatabase,
-  upsertNotesOfflineText,
-  type CacheStore,
-} from '@/storage';
+import { createDiskFullGuard, openCacheDatabase, type CacheStore } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import {
   createNotesReadThroughStore,
@@ -75,7 +69,7 @@ describe('Notes list actions on a Note still only on this device', () => {
       isOffline: false,
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
-      cacheStore: null,
+      notesStore: null,
       queryClient: new QueryClient(),
     };
   });
@@ -234,24 +228,9 @@ describe('Notes list actions on a Note still only on this device', () => {
   });
 });
 
-function createForbiddenCacheStore(base: CacheStore): CacheStore {
-  const deny = () => {
-    throw new Error('Direct cacheStore access is forbidden when notesStore is supplied');
-  };
-  return {
-    ...base,
-    withDatabase: deny as CacheStore['withDatabase'],
-    withTransaction: deny as CacheStore['withTransaction'],
-    getValue: deny as CacheStore['getValue'],
-    setValue: deny as CacheStore['setValue'],
-    deleteValue: deny as CacheStore['deleteValue'],
-  };
-}
-
-describe('notes-mutations via stores.notes (#1772)', () => {
+describe('notes-mutations via stores.notes (#1772, #1773)', () => {
   let tempDir: string;
   let cacheStore: CacheStore;
-  let forbiddenCacheStore: CacheStore;
   let core: StoreCoreBundle;
   let notesStore: NotesReadThroughStore;
   let harness: NotesQueueHarness;
@@ -301,7 +280,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       driver: createNodeSqliteDriver(),
     });
     cacheStore = opened.store;
-    forbiddenCacheStore = createForbiddenCacheStore(cacheStore);
     core = createStoreCoreBundle({
       storage: { cache: cacheStore } as never,
       createDiskFullGuard: () => createDiskFullGuard(),
@@ -323,6 +301,7 @@ describe('notes-mutations via stores.notes (#1772)', () => {
 
   afterEach(async () => {
     await harness.cleanup();
+    await core.queue.teardown();
     await cacheStore.close();
     await rm(tempDir, { recursive: true, force: true });
   });
@@ -336,7 +315,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
       notesStore,
-      cacheStore: forbiddenCacheStore,
       queryClient: new QueryClient(),
     };
 
@@ -368,7 +346,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
       notesStore: spiedNotesStore,
-      cacheStore: forbiddenCacheStore,
       queryClient: new QueryClient(),
     };
 
@@ -391,7 +368,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
       notesStore,
-      cacheStore: forbiddenCacheStore,
       queryClient: new QueryClient(),
     };
 
@@ -438,7 +414,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
       notesStore,
-      cacheStore: forbiddenCacheStore,
       queryClient: new QueryClient(),
     };
 
@@ -518,7 +493,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
       notesStore,
-      cacheStore: forbiddenCacheStore,
       queryClient: new QueryClient(),
     };
 
@@ -551,7 +525,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
       notesStore,
-      cacheStore: forbiddenCacheStore,
       queryClient: new QueryClient(),
     };
 
@@ -567,7 +540,7 @@ describe('notes-mutations via stores.notes (#1772)', () => {
     });
 
     const markdown = await fetchNoteMarkdownForShare(
-      { apiClient: null, isOffline: true, notesStore, cacheStore: forbiddenCacheStore },
+      { apiClient: null, isOffline: true, notesStore },
       listItem('nte_share', 'Shared Note'),
     );
     expect(markdown).toBe('# Shared Note\n\nOffline markdown\n');
@@ -585,7 +558,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
         apiClient: failingApiClient,
         isOffline: false,
         notesStore,
-        cacheStore: forbiddenCacheStore,
       },
       listItem('nte_share', 'Shared Note'),
     );
@@ -593,7 +565,7 @@ describe('notes-mutations via stores.notes (#1772)', () => {
 
     await expect(
       fetchNoteMarkdownForShare(
-        { apiClient: null, isOffline: true, notesStore, cacheStore: forbiddenCacheStore },
+        { apiClient: null, isOffline: true, notesStore },
         listItem('nte_missing', 'Missing'),
       ),
     ).rejects.toThrow(NotesNeedsConnectionError);
@@ -615,7 +587,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
       notesStore,
-      cacheStore: forbiddenCacheStore,
       queryClient: new QueryClient(),
     };
 
@@ -668,7 +639,6 @@ describe('notes-mutations via stores.notes (#1772)', () => {
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
       notesStore: deleteDuringReadStore,
-      cacheStore: forbiddenCacheStore,
       queryClient: new QueryClient(),
     };
     await tagNotes(deleteRaceCtx, [{ ...listItem('nte_tag_del', 'Race Delete'), tags: ['home'] }], ['work'], []);
@@ -725,56 +695,30 @@ describe('notes-mutations via stores.notes (#1772)', () => {
     ).rejects.toThrow('SQLITE_CORRUPT');
   });
 
-  it('preserves transitional cacheStore fallback when notesStore is omitted for unmigrated callers', async () => {
-    await upsertNotesOfflineText(cacheStore, [
-      {
-        noteId: 'nte_legacy',
-        title: 'Legacy',
-        name: 'Legacy.md',
-        path: 'Notes/Legacy.md',
-        relPath: 'Legacy.md',
-        parentId: 'itm_root',
-        noteFolderId: 'itm_root',
-        inNoteFolder: true,
-        pinned: false,
-        tags: ['old'],
-        headings: [],
-        content: '# Legacy\n\nBody\n',
-        etag: '"v1"',
-        modifiedAt: '2026-12-20T09:00:00Z',
-      },
-    ]);
-
-    const legacyCtx: NotesMutationContext = {
+  it('gracefully skips local cache projections when notesStore is null (#1773)', async () => {
+    const nullStoreCtx: NotesMutationContext = {
       apiClient: null,
       isOffline: true,
       queueEngine: harness.engine,
       stagingStore: harness.notesStagingStore,
-      cacheStore,
+      notesStore: null,
       queryClient: new QueryClient(),
     };
-    const note = { ...listItem('nte_legacy', 'Legacy'), tags: ['old'] };
+    const note = { ...listItem('nte_null_store', 'Null Store'), tags: ['old'] };
 
-    await setNotesPinned(legacyCtx, [note], true);
-    expect((await getOfflineNoteText(cacheStore, 'nte_legacy'))?.pinned).toBe(true);
+    await expect(setNotesPinned(nullStoreCtx, [note], true)).resolves.toEqual({ queued: true });
+    await expect(
+      fetchNoteMarkdownForShare({ apiClient: null, isOffline: true, notesStore: null }, note),
+    ).rejects.toThrow(NotesNeedsConnectionError);
 
-    expect(
-      await fetchNoteMarkdownForShare(
-        { apiClient: null, isOffline: true, cacheStore },
-        note,
-      ),
-    ).toBe('# Legacy\n\nBody\n');
-
-    const trashOutcome = await trashNotes(legacyCtx, [note], {
+    const trashOutcome = await trashNotes(nullStoreCtx, [note], {
       confirmedShares: false,
       cachedActiveShareCounts: new Map(),
     });
     expect(trashOutcome.kind).toBe('queued');
-    expect(await getOfflineNoteText(cacheStore, 'nte_legacy')).toBeNull();
-
     if (trashOutcome.kind === 'queued') {
-      await restoreOfflineNoteRecords(legacyCtx, trashOutcome.offlineRecords);
+      expect(trashOutcome.offlineRecords).toEqual([]);
+      await expect(restoreOfflineNoteRecords(nullStoreCtx, [])).resolves.toBeUndefined();
     }
-    expect((await getOfflineNoteText(cacheStore, 'nte_legacy'))?.title).toBe('Legacy');
   });
 });

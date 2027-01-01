@@ -10,9 +10,13 @@ import {
   json,
   type NotesQueueHarness,
 } from '@/queue/notes-queue-test-harness';
-import { openCacheDatabase } from '@/storage/cache-db';
+import { createDiskFullGuard, openCacheDatabase } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
-import { getOfflineNoteText, upsertNotesOfflineText } from '@/storage/search-index';
+import {
+  createNotesReadThroughStore,
+  createStoreCoreBundle,
+  type NotesReadThroughStore,
+} from '@/stores';
 import type {
   SyncEngineEvent,
   SyncEngineEventListener,
@@ -23,6 +27,7 @@ import type {
 import {
   createMobileNoteRefreshSubscribe,
   createNoteEditorController,
+  createNoteRecoveryStorage,
   findTemplateCommand,
   replaceTemplateCommand,
   shownNoteTitle,
@@ -211,6 +216,33 @@ function wireQueue(harness: NotesQueueHarness, server: FakeServer) {
   });
 }
 
+async function openTestNotesStore(prefix: string, server: FakeServer) {
+  const dir = await mkdtemp(path.join(tmpdir(), prefix));
+  const { store: cacheStore } = await openCacheDatabase({
+    dbPath: path.join(dir, 'cache.db'),
+    driver: createNodeSqliteDriver(),
+  });
+  const core = createStoreCoreBundle({
+    storage: { cache: cacheStore } as never,
+    createDiskFullGuard: () => createDiskFullGuard(),
+    registerSessionTeardown: () => () => undefined,
+  });
+  const notesStore = createNotesReadThroughStore({
+    core,
+    apiClient: server.apiClient,
+    backgroundApiClient: server.apiClient,
+  });
+  return {
+    core,
+    notesStore,
+    async cleanup() {
+      await core.queue.teardown();
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 describe('note editor controller', () => {
   let harness: NotesQueueHarness;
   let server: FakeServer;
@@ -235,7 +267,7 @@ describe('note editor controller', () => {
     const controller = createNoteEditorController({
       target: { kind: 'note', noteId: 'nte_plan', title: 'Plan' },
       apiClient: server.apiClient,
-      cacheStore: null,
+      notesStore: null,
       engine: harness.engine,
       stagingStore: harness.notesStagingStore,
       isOffline: false,
@@ -505,15 +537,12 @@ describe('note editor controller', () => {
     expect(controller.getSnapshot().title).toBe('Trip');
   });
 
-  it('opens instantaneously from cache.db even when online, updates last_opened_ms, 3-way merges non-overlapping early edits, and writes live saves straight through to cache.db (#1331)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-note-controller-cache-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
+  it('opens instantaneously from stores.notes even when online, updates last_opened_ms, 3-way merges non-overlapping early edits, and writes live saves straight through to stores.notes (#1331, #1773)', async () => {
+    const storeFixture = await openTestNotesStore('outpost-note-controller-cache-', server);
+    const { notesStore } = storeFixture;
     let releaseGet: (() => void) | undefined;
     try {
-      await upsertNotesOfflineText(cacheStore, [
+      await notesStore.upsertOfflineNotes([
         {
           noteId: 'nte_plan',
           title: 'Plan',
@@ -581,21 +610,21 @@ describe('note editor controller', () => {
 
       const fixedNow = new Date('2026-12-23T12:00:00Z');
       const controller = make({
-        cacheStore,
+        notesStore,
         timers: { ...timers, now: () => fixedNow },
         createTransport: () => baseTransport as never,
       });
 
-      // Opens instantaneously from cache.db BEFORE GET resolves!
-      await until(() => controller.getSnapshot().phase === 'ready', 'instant open from cache');
+      // Opens instantaneously from stores.notes BEFORE GET resolves!
+      await until(() => controller.getSnapshot().phase === 'ready', 'instant open from store');
       expect(controller.getSnapshot().draft).toBe('Line 1\nLine 2\nLine 3');
       expect(controller.getSnapshot().title).toBe('Plan');
 
-      // last_opened_ms updated via fire-and-forget SQLite write on open.
-      let afterOpen = await getOfflineNoteText(cacheStore, 'nte_plan');
+      // last_opened_ms updated via fire-and-forget touchNoteOpened on open.
+      let afterOpen = await notesStore.readNote('nte_plan');
       for (let i = 0; i < 50 && afterOpen?.lastOpenedMs !== fixedNow.getTime(); i += 1) {
         await new Promise((resolve) => setImmediate(resolve));
-        afterOpen = await getOfflineNoteText(cacheStore, 'nte_plan');
+        afterOpen = await notesStore.readNote('nte_plan');
       }
       expect(afterOpen?.lastOpenedMs).toBe(fixedNow.getTime());
 
@@ -618,36 +647,32 @@ describe('note editor controller', () => {
         'Line 1 (phone) #local\nLine 2\nLine 3 (web) #remote',
       );
 
-      // Live save wrote straight through to cache.db, preserving pinned & last_opened_ms and updating tags.
-      const afterSave = await getOfflineNoteText(cacheStore, 'nte_plan');
+      // Live save wrote straight through to stores.notes, preserving pinned & last_opened_ms and updating tags.
+      const afterSave = await notesStore.readNote('nte_plan');
       expect(afterSave?.content).toBe('Line 1 (phone) #local\nLine 2\nLine 3 (web) #remote');
       expect(afterSave?.etag).toBe('"nte_plan-v3"');
       expect(afterSave?.pinned).toBe(true);
       expect(afterSave?.lastOpenedMs).toBe(fixedNow.getTime());
       expect(afterSave?.tags).toEqual(expect.arrayContaining(['local', 'remote']));
 
-      // Live rename also writes through to cache.db.
+      // Live rename also writes through to stores.notes.
       await expect(controller.commitTitle('Renamed Plan')).resolves.toBe(true);
-      const afterRename = await getOfflineNoteText(cacheStore, 'nte_plan');
+      const afterRename = await notesStore.readNote('nte_plan');
       expect(afterRename?.title).toBe('Renamed Plan');
       expect(afterRename?.name).toBe('Renamed Plan.md');
       expect(afterRename?.etag).toBe('"nte_plan-v4"');
     } finally {
       releaseGet?.();
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
+      await storeFixture.cleanup();
     }
   });
 
   it('opens the conflict compare view on online cache-open reconciliation when both sides edited the same line (#1331)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-note-controller-conflict-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
+    const storeFixture = await openTestNotesStore('outpost-note-controller-conflict-', server);
+    const { notesStore } = storeFixture;
     let releaseGet: (() => void) | undefined;
     try {
-      await upsertNotesOfflineText(cacheStore, [
+      await notesStore.upsertOfflineNotes([
         {
           noteId: 'nte_plan',
           title: 'Plan',
@@ -695,11 +720,11 @@ describe('note editor controller', () => {
       };
 
       const controller = make({
-        cacheStore,
+        notesStore,
         createTransport: () => baseTransport as never,
       });
 
-      await until(() => controller.getSnapshot().phase === 'ready', 'instant open from cache');
+      await until(() => controller.getSnapshot().phase === 'ready', 'instant open from store');
       controller.setContent('Line 1 (phone)\nLine 2', controller.getSnapshot().source.revision);
       releaseGet?.();
 
@@ -715,8 +740,7 @@ describe('note editor controller', () => {
       });
     } finally {
       releaseGet?.();
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
+      await storeFixture.cleanup();
     }
   });
 
@@ -796,14 +820,11 @@ describe('note editor controller', () => {
     );
   });
 
-  it('updates last_opened_ms in notes_offline_text when opening a Note offline (#1331)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-note-controller-offline-lru-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
+  it('updates last_opened_ms in stores.notes when opening a Note offline (#1331, #1773)', async () => {
+    const storeFixture = await openTestNotesStore('outpost-note-controller-offline-lru-', server);
+    const { notesStore } = storeFixture;
     try {
-      await upsertNotesOfflineText(cacheStore, [
+      await notesStore.upsertOfflineNotes([
         {
           noteId: 'nte_plan',
           title: 'Plan',
@@ -820,32 +841,28 @@ describe('note editor controller', () => {
       ]);
       const fixedNow = new Date('2026-12-23T15:30:00Z');
       const controller = make({
-        cacheStore,
+        notesStore,
         isOffline: true,
         timers: { ...timers, now: () => fixedNow },
       });
       await until(() => controller.getSnapshot().phase === 'ready', 'offline note opened');
-      let record = await getOfflineNoteText(cacheStore, 'nte_plan');
+      let record = await notesStore.readNote('nte_plan');
       for (let i = 0; i < 50 && record?.lastOpenedMs !== fixedNow.getTime(); i += 1) {
         await new Promise((resolve) => setImmediate(resolve));
-        record = await getOfflineNoteText(cacheStore, 'nte_plan');
+        record = await notesStore.readNote('nte_plan');
       }
       expect(record?.lastOpenedMs).toBe(fixedNow.getTime());
     } finally {
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
+      await storeFixture.cleanup();
     }
   });
 
   it('3-way merges a late pre-adopt debounced keystroke instead of overwriting adopted remote lines (H1)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-note-controller-pre-adopt-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
+    const storeFixture = await openTestNotesStore('outpost-note-controller-pre-adopt-', server);
+    const { notesStore } = storeFixture;
     let releaseGet: (() => void) | undefined;
     try {
-      await upsertNotesOfflineText(cacheStore, [
+      await notesStore.upsertOfflineNotes([
         {
           noteId: 'nte_plan',
           title: 'Plan',
@@ -903,11 +920,11 @@ describe('note editor controller', () => {
       };
 
       const controller = make({
-        cacheStore,
+        notesStore,
         createTransport: () => baseTransport as never,
       });
 
-      await until(() => controller.getSnapshot().phase === 'ready', 'instant open from cache');
+      await until(() => controller.getSnapshot().phase === 'ready', 'instant open from store');
       const preAdoptSourceRevision = controller.getSnapshot().source.revision;
 
       // Background GET returns newer server text BEFORE the 180ms debounced keystroke flushes.
@@ -929,8 +946,7 @@ describe('note editor controller', () => {
       expect(controller.getSnapshot().draft).toBe('Line 1 (phone)\nLine 2\nLine 3 (web)');
     } finally {
       releaseGet?.();
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
+      await storeFixture.cleanup();
     }
   });
 
@@ -1010,6 +1026,195 @@ describe('note editor controller', () => {
       expect(controller.getSnapshot().conflict).toBeNull();
     } finally {
       releaseFirstPut?.();
+    }
+  });
+
+  it('writes created notes through stores.notes.writeNoteDocument with pre-dispatch fence protection (#1773)', async () => {
+    const storeFixture = await openTestNotesStore('outpost-note-controller-create-', server);
+    const { notesStore } = storeFixture;
+    try {
+      const fixedNow = new Date('2026-12-23T16:00:00Z');
+      const controller = make({
+        target: { kind: 'new', parentId: 'itm_work' },
+        notesStore,
+        timers: { ...timers, now: () => fixedNow },
+      });
+
+      controller.setContent('Fresh body #created');
+      await until(() => controller.getSnapshot().phase === 'ready', 'new note created and ready');
+      const id = controller.getSnapshot().serverNoteId!;
+      const cached = await notesStore.readNote(id);
+      expect(cached).not.toBeNull();
+      expect(cached!.content).toBe('Fresh body #created');
+      expect(cached!.tags).toEqual(['created']);
+      expect(cached!.lastOpenedMs).toBe(fixedNow.getTime());
+    } finally {
+      await storeFixture.cleanup();
+    }
+  });
+
+  it('routes recovery drafts through stores.notes with serialized clear-after-write ordering, outcome.ok inspection, and in-memory fallback (#1773)', async () => {
+    const storeFixture = await openTestNotesStore('outpost-note-controller-recovery-', server);
+    const { notesStore } = storeFixture;
+    const baseDoc = {
+      id: 'nte_plan',
+      title: 'Plan',
+      name: 'Plan.md',
+      path: 'Notes/Plan.md',
+      rel_path: 'Plan.md',
+      parent_id: 'itm_root',
+      note_folder_id: 'itm_root',
+      in_note_folder: true,
+      content: 'Base',
+      etag: '"v1"',
+      modified_at: '2026-12-20T09:00:00Z',
+      size_bytes: 4,
+    };
+    const draft1 = { base: baseDoc, content: 'Draft 1', conflicted: false };
+    const draft2 = { base: baseDoc, content: 'Draft 2', conflicted: false };
+
+    try {
+      // 1. In-memory fallback when notesStore is null.
+      const memRecovery = createNoteRecoveryStorage(null, 'nte_plan');
+      expect(await memRecovery.readDraft()).toBeUndefined();
+      await memRecovery.writeDraft(draft1);
+      expect(await memRecovery.readDraft()).toEqual(draft1);
+      await memRecovery.clear();
+      expect(await memRecovery.readDraft()).toBeUndefined();
+
+      // 2. Serialized clear-after-write through stores.notes: a slow write followed by clear
+      //    commits write first and clear second so the draft stays cleared.
+      let releaseFirstWrite!: () => void;
+      const firstWriteGate = new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+      });
+      const events: string[] = [];
+      const gatedStore: NotesReadThroughStore = {
+        ...notesStore,
+        writeRecoveryDraft: async (id, draft, opts) => {
+          events.push('write:start');
+          await firstWriteGate;
+          const res = await notesStore.writeRecoveryDraft(id, draft, opts);
+          events.push('write:end');
+          return res;
+        },
+        clearRecoveryDraft: async (id, opts) => {
+          events.push('clear:start');
+          const res = await notesStore.clearRecoveryDraft(id, opts);
+          events.push('clear:end');
+          return res;
+        },
+      };
+
+      const recovery = createNoteRecoveryStorage(gatedStore, 'nte_plan');
+      const writePromise = recovery.writeDraft(draft1);
+      const clearPromise = recovery.clear();
+      releaseFirstWrite();
+      await Promise.all([writePromise, clearPromise]);
+
+      expect(events).toEqual(['write:start', 'write:end', 'clear:start', 'clear:end']);
+      expect(await recovery.readDraft()).toBeUndefined();
+      expect(await notesStore.readRecoveryDraft('nte_plan')).toBeNull();
+
+      // 3. When stores.notes skips (e.g. disk_full, outcome.ok === false), writeDraft rejects
+      //    so createNoteSession marks local: 'failed', while retaining in-memory fallback.
+      const diskFullStore: NotesReadThroughStore = {
+        ...notesStore,
+        writeRecoveryDraft: async () => ({
+          ok: false,
+          skipped: true,
+          reason: 'disk_full',
+          error: new Error('SQLITE_FULL'),
+        }),
+        clearRecoveryDraft: async () => ({
+          ok: false,
+          skipped: true,
+          reason: 'disk_full',
+          error: new Error('SQLITE_FULL'),
+        }),
+      };
+      const fallbackRecovery = createNoteRecoveryStorage(diskFullStore, 'nte_plan');
+      await expect(fallbackRecovery.writeDraft(draft2)).rejects.toThrow('SQLITE_FULL');
+      expect(await fallbackRecovery.readDraft()).toEqual(draft2);
+
+      // Clearing while disk is still full rejects too, and clears the in-memory fallback.
+      await expect(fallbackRecovery.clear()).rejects.toThrow('SQLITE_FULL');
+      expect(await fallbackRecovery.readDraft()).toBeUndefined();
+    } finally {
+      await storeFixture.cleanup();
+    }
+  });
+
+  it('prevents a slow live getNote write-through from overwriting a newer committed save or resurrecting a deleted note (#1773)', async () => {
+    const storeFixture = await openTestNotesStore('outpost-note-controller-fences-', server);
+    const { notesStore, core } = storeFixture;
+    let releaseGet: (() => void) | undefined;
+    try {
+      server.seed({
+        id: 'nte_plan',
+        title: 'Plan',
+        content: 'Stale GET body',
+        parentId: 'itm_root',
+      });
+      await notesStore.upsertOfflineNotes([
+        {
+          noteId: 'nte_plan',
+          title: 'Plan',
+          name: 'Plan.md',
+          path: 'Notes/Plan.md',
+          relPath: 'Plan.md',
+          parentId: 'itm_root',
+          noteFolderId: 'itm_root',
+          inNoteFolder: true,
+          content: 'Cached v1',
+          etag: '"nte_plan-v1"',
+          modifiedAt: '2026-12-20T09:00:00Z',
+        },
+      ]);
+
+      const getGate = new Promise<void>((resolve) => {
+        releaseGet = resolve;
+      });
+      let getStarted = false;
+      const baseTransport = {
+        getNote: async (id: string, signal?: AbortSignal) => {
+          getStarted = true;
+          await getGate;
+          const res = await server.apiClient.GET('/api/v1/notes/{id}', {
+            signal,
+            params: { path: { id } },
+          });
+          return res.data!;
+        },
+        saveNote: async () => {
+          throw new Error('unused');
+        },
+        renameNote: async () => {
+          throw new Error('unused');
+        },
+        createNote: async () => {
+          throw new Error('unused');
+        },
+      };
+
+      const controller = make({
+        notesStore,
+        createTransport: () => baseTransport as never,
+      });
+      await until(() => controller.getSnapshot().phase === 'ready', 'instant open');
+      await until(() => getStarted, 'getNote in flight');
+
+      // While getNote is in flight, the note is deleted & fenced in stores.notes.
+      await notesStore.evictNotes(['nte_plan'], { fence: true });
+      expect(await notesStore.readNote('nte_plan')).toBeNull();
+
+      // Release slow getNote -> pre-dispatch fenceToken drops the write-through.
+      releaseGet?.();
+      await core.queue.drain();
+      expect(await notesStore.readNote('nte_plan')).toBeNull();
+    } finally {
+      releaseGet?.();
+      await storeFixture.cleanup();
     }
   });
 });

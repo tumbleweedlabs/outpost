@@ -1049,6 +1049,7 @@ function NotesScreenInner({
         editorKey,
         apiClient,
         cacheStore,
+        notesStore,
         queueEngine,
         notesStagingStore: stagingStore,
         isOffline,

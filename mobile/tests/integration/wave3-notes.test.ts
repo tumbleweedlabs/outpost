@@ -14,6 +14,7 @@ import {
   type PendingChangesEngine,
 } from '../../src/queue';
 import {
+  createDiskFullGuard,
   createDurableNotesStagingStore,
   openMobileStorage,
   type DurableNotesStagingStore,
@@ -23,6 +24,12 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import {
+  createNotesReadThroughStore,
+  createStoreCoreBundle,
+  type NotesReadThroughStore,
+  type StoreCoreBundle,
+} from '../../src/stores';
 import type { SyncAuthSession, SyncClock, SyncTimerHandle } from '../../src/sync';
 import {
   createNoteEditorController,
@@ -191,6 +198,8 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
   let device: TempMobileStorageRoots;
   let session: TestMobileSession;
   let storage: MobileStorage;
+  let core: StoreCoreBundle;
+  let notesStore: NotesReadThroughStore;
   let engine: PendingChangesEngine;
   let stagingStore: DurableNotesStagingStore;
   let ctx: NotesMutationContext;
@@ -200,7 +209,7 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
     const controller = createNoteEditorController({
       target,
       apiClient: session.apiClient,
-      cacheStore: storage.cache,
+      notesStore,
       engine,
       stagingStore,
       isOffline: false,
@@ -227,9 +236,23 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    core = createStoreCoreBundle({
+      storage,
+      createDiskFullGuard: () => createDiskFullGuard(),
+      registerSessionTeardown: () => () => undefined,
+    });
+    notesStore = createNotesReadThroughStore({
+      core,
+      apiClient: session.apiClient,
+      backgroundApiClient: session.apiClient,
+    });
     stagingStore = createDurableNotesStagingStore({ durableStore: storage.durable });
     const registry = createPendingChangesRegistry();
-    registerNoteReplayRules(registry, { stagingStore, durableStore: storage.durable });
+    registerNoteReplayRules(registry, {
+      stagingStore,
+      durableStore: storage.durable,
+      notesStore,
+    });
     engine = createPendingChangesEngine({
       instanceUrl: server.baseUrl,
       durableStore: storage.durable,
@@ -244,7 +267,7 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
       isOffline: false,
       queueEngine: engine,
       stagingStore,
-      cacheStore: storage.cache,
+      notesStore,
       queryClient: new QueryClient(),
     };
   });
@@ -252,6 +275,7 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
   after(async () => {
     for (const controller of controllers) await controller.dispose();
     engine?.stop();
+    await core?.queue.teardown();
     await storage?.close();
     await device?.cleanup();
     await server?.stop();
