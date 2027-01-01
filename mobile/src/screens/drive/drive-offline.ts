@@ -1,7 +1,13 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import {
+  onlineManager,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
+import { useOptionalActiveWorkspace, useSeedQueryFromCache } from '@/core';
 import {
   DRIVE_PENDING_ACTIONS,
   type DriveFileCreatePayload,
@@ -11,17 +17,17 @@ import {
 } from '@/queue';
 import {
   createDurableAvailableOfflineStore,
-  getDriveSearchItemsByIds,
   type AvailableOfflineMark,
   type CacheStore,
   type DurableAvailableOfflineStore,
   type DurableStore,
   type PendingChangeRecord,
 } from '@/storage';
+import type { DriveReadThroughStore } from '@/stores';
 
 import { getDriveExtensions } from './drive-extensions';
 import type { DriveItem, DriveScope } from './drive-logic';
-import { fetchDriveItem } from './drive-queries';
+import { DriveRequestError, fetchDriveItem, getDriveStoreSeedVersion } from './drive-queries';
 
 /**
  * Drive's `Available Offline` marks. The marks live in `durable.db` (ADR-0036), so they
@@ -140,8 +146,9 @@ export function useAvailableOfflineMarks(
 }
 
 /**
- * Full Drive rows for a known list of item IDs: live from the server when online, else from
- * the `cache.db` Drive index, else `fallback(id)` so an entry never disappears from view.
+ * Full Drive rows for a known list of item IDs: live from the server via `stores.drive.fetchItem`
+ * (or online-only `apiClient` when `driveStore` is `null`), falling back to `stores.drive.readItemsByIds`,
+ * else `fallback(id)` so an entry never disappears from view.
  * Reads local SQLite, so it runs even while TanStack Query is offline (`networkMode: 'always'`).
  */
 export function useDriveItemsByIdQuery(options: {
@@ -149,54 +156,71 @@ export function useDriveItemsByIdQuery(options: {
   readonly ids: readonly string[];
   readonly fallback: (id: string) => DriveItem;
   readonly apiClient: OutpostApiClient | null;
-  readonly cacheStore: CacheStore | null;
+  /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
+  readonly driveStore?: DriveReadThroughStore | null;
+  /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
+  readonly cacheStore?: CacheStore | null;
   readonly isOffline: boolean;
   readonly enabled: boolean;
 }): UseQueryResult<DriveItem[]> {
-  const { listKey, ids, fallback, apiClient, cacheStore, isOffline, enabled } = options;
+  const { listKey, ids, fallback, apiClient, isOffline, enabled } = options;
+  const workspace = useOptionalActiveWorkspace();
+  const queryClient = useQueryClient();
+  const driveStore =
+    options.driveStore !== undefined ? options.driveStore : (workspace?.stores?.drive ?? null);
+  const seedVersion = getDriveStoreSeedVersion(driveStore);
+  const queryKey = useMemo(
+    () => ['drive', listKey, ids, isOffline, seedVersion] as const,
+    [ids, isOffline, listKey, seedVersion],
+  );
+
+  useSeedQueryFromCache<DriveItem[]>({
+    enabled: enabled && Boolean(driveStore) && ids.length > 0 && !isOffline && apiClient !== null,
+    queryKey,
+    queryClient,
+    seedVersion,
+    read: async () => {
+      const cached = await driveStore!.readItemsByIds(ids);
+      if (cached.length === 0) {
+        return null;
+      }
+      const cachedById = new Map(cached.map((item) => [item.id, item]));
+      return ids.map((id) => cachedById.get(id) ?? fallback(id));
+    },
+  });
+
   return useQuery<DriveItem[]>({
-    queryKey: ['drive', listKey, ids, isOffline],
+    queryKey,
     enabled,
     networkMode: 'always',
     staleTime: 15_000,
     queryFn: async ({ signal }) => {
-      const cached = cacheStore
-        ? await getDriveSearchItemsByIds(cacheStore, ids).catch(() => [])
-        : [];
-      const cachedById = new Map(cached.map((hit) => [hit.itemId, hit]));
+      if (ids.length === 0) {
+        return [];
+      }
+      const cached = driveStore ? await driveStore.readItemsByIds(ids).catch(() => []) : [];
+      const cachedById = new Map(cached.map((item) => [item.id, item]));
       const live = new Map<string, DriveItem>();
-      if (apiClient && !isOffline) {
+      if (apiClient && !isOffline && onlineManager.isOnline()) {
         const results = await Promise.allSettled(
-          ids.map((id) => fetchDriveItem(apiClient, id, { showHidden: true, signal })),
+          ids.map((id) =>
+            driveStore
+              ? driveStore
+                  .fetchItem({ id, showHidden: true, signal, backgroundCacheWrite: true })
+                  .then((result) => result.data)
+              : fetchDriveItem(apiClient, id, { showHidden: true, signal }),
+          ),
         );
         results.forEach((result, index) => {
+          const id = ids[index]!;
           if (result.status === 'fulfilled') {
-            live.set(ids[index]!, result.value);
+            live.set(id, result.value);
+          } else if (result.reason instanceof DriveRequestError && result.reason.status === 404) {
+            cachedById.delete(id);
           }
         });
       }
-      return ids.map((id): DriveItem => {
-        const fresh = live.get(id);
-        if (fresh) {
-          return fresh;
-        }
-        const hit = cachedById.get(id);
-        if (hit) {
-          return {
-            id: hit.itemId,
-            kind: hit.kind,
-            name: hit.name,
-            path: hit.path,
-            hidden: hit.hidden,
-            starred: hit.starred,
-            size_bytes: hit.sizeBytes,
-            tags: [...hit.tags],
-            ...(hit.parentId ? { parent_id: hit.parentId } : {}),
-            ...(hit.modifiedAt ? { modified_at: hit.modifiedAt } : {}),
-          };
-        }
-        return fallback(id);
-      });
+      return ids.map((id): DriveItem => live.get(id) ?? cachedById.get(id) ?? fallback(id));
     },
   });
 }
@@ -205,7 +229,10 @@ export function useDriveItemsByIdQuery(options: {
 export function useAvailableOfflineItemsQuery(options: {
   readonly marks: readonly AvailableOfflineMark[];
   readonly apiClient: OutpostApiClient | null;
-  readonly cacheStore: CacheStore | null;
+  /** Optional Drive read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.drive ?? null`). */
+  readonly driveStore?: DriveReadThroughStore | null;
+  /** Kept optional on hook signatures until `DriveScreen` migration completes (#1750). */
+  readonly cacheStore?: CacheStore | null;
   readonly isOffline: boolean;
   readonly enabled: boolean;
 }): UseQueryResult<DriveItem[]> {
@@ -404,67 +431,4 @@ export function getPendingOfflineFolderChildren(
     pendingItems,
   );
   return projected.filter((item) => item.kind === 'folder');
-}
-
-/**
- * Reads cached subfolders under `parentId` from `cache.db` (`drive_search_items`)
- * for offline folder-picker browsing.
- */
-export async function listCachedDriveFolders(
-  cacheStore: CacheStore | null | undefined,
-  parentId: string | null,
-  showHidden: boolean,
-): Promise<DriveItem[]> {
-  if (!cacheStore) {
-    return [];
-  }
-  try {
-    const rows = await cacheStore.withDatabase((db) =>
-      parentId === null
-        ? db.getAll<{
-            readonly item_id: string;
-            readonly parent_id: string | null;
-            readonly name: string;
-            readonly path: string;
-            readonly starred: number;
-            readonly hidden: number;
-            readonly modified_at: string;
-          }>(
-            `SELECT item_id, parent_id, name, path, starred, hidden, modified_at
-             FROM drive_search_items
-             WHERE kind = 'folder' AND (parent_id IS NULL OR parent_id = '')
-               ${showHidden ? '' : 'AND hidden = 0'}
-             ORDER BY LOWER(name) ASC`,
-          )
-        : db.getAll<{
-            readonly item_id: string;
-            readonly parent_id: string | null;
-            readonly name: string;
-            readonly path: string;
-            readonly starred: number;
-            readonly hidden: number;
-            readonly modified_at: string;
-          }>(
-            `SELECT item_id, parent_id, name, path, starred, hidden, modified_at
-             FROM drive_search_items
-             WHERE kind = 'folder' AND parent_id = ?
-               ${showHidden ? '' : 'AND hidden = 0'}
-             ORDER BY LOWER(name) ASC`,
-            [parentId],
-          ),
-    );
-    return rows.map((row) => ({
-      id: row.item_id,
-      kind: 'folder',
-      name: row.name,
-      path: row.path,
-      hidden: Boolean(row.hidden),
-      starred: Boolean(row.starred),
-      size_bytes: 0,
-      ...(row.parent_id ? { parent_id: row.parent_id } : {}),
-      ...(row.modified_at ? { modified_at: row.modified_at } : {}),
-    }));
-  } catch {
-    return [];
-  }
 }
