@@ -23,7 +23,6 @@ import {
 import {
   NOTES_DEFAULT_WRITE_LANE,
   dedupeNoteIds,
-  evictNotesByFolderTx,
   evictNotesTx,
   normalizeOfflineNotesMaxBytes,
   readOfflineNoteRowTx,
@@ -182,6 +181,10 @@ export interface ProjectReplayedNoteInput {
    * server response, or 412 retry GET. When `null`/`undefined` (for example a
    * `NOTE_RETITLE` PATCH response omitting `content`), falls back to the cached
    * row's content inside the transaction (skipping write if uncached).
+   *
+   * Do NOT pass cached `existing.content` here when PATCH omitted the body
+   * unless `updateVersionFromResponse: false` is also set explicitly; passing
+   * `null`/`undefined` lets the transaction evaluate `ifMatchUsed` safely.
    */
   readonly content?: string | null;
   /** Strong ETag from response header or body. */
@@ -367,11 +370,13 @@ export async function writeNoteDocumentInStore(
       let droppedByFence = false;
       let droppedByStale = false;
       let evictedIds: string[] = [];
+      let retained = false;
 
       const outcome = await scope.runTransaction(async (tx) => {
         droppedByFence = false;
         droppedByStale = false;
         evictedIds = [];
+        retained = false;
 
         if (fences.isIdFenced('notes', noteId, fenceToken)) {
           droppedByFence = true;
@@ -414,6 +419,7 @@ export async function writeNoteDocumentInStore(
 
         const budget = await upsertNotesOfflineTextTx(tx, [record], { maxBytes, now });
         evictedIds = budget.evictedIds;
+        retained = !evictedIds.includes(noteId);
       });
 
       if (!outcome.ok) {
@@ -431,12 +437,14 @@ export async function writeNoteDocumentInStore(
         return makeWriteNoteDocumentResult({ ok: true, written: false, droppedByStale: true });
       }
 
-      deps.writeOrder.recordCommitted([noteId], writeOrderToken);
-      fences.supersedeId('notes', noteId, fenceToken);
+      if (retained) {
+        deps.writeOrder.recordCommitted([noteId], writeOrderToken);
+        fences.supersedeId('notes', noteId, fenceToken);
+      }
 
       return makeWriteNoteDocumentResult({
         ok: true,
-        written: true,
+        written: retained,
         evictedIds,
       });
     },
@@ -637,8 +645,11 @@ export async function upsertOfflineNotesInStore(
 
           if (kept.length > 0) {
             const budget = await upsertNotesOfflineTextTx(tx, kept, { maxBytes, now });
-            pendingKeptIds = kept.map((item) => item.noteId.trim());
             pendingEvictedIds = budget.evictedIds;
+            const evictedSet = new Set(budget.evictedIds);
+            pendingKeptIds = kept
+              .map((item) => item.noteId.trim())
+              .filter((id) => !evictedSet.has(id));
           }
         },
         onChunkCommitted: () => {
@@ -946,6 +957,7 @@ export async function projectReplayedNoteInStore(
       let skippedIncomplete = false;
       let versionUpdatedFromResponse = false;
       let evictedIds: string[] = [];
+      let retained = false;
 
       const outcome = await scope.runTransaction(async (tx) => {
         droppedByFence = false;
@@ -953,6 +965,7 @@ export async function projectReplayedNoteInStore(
         skippedIncomplete = false;
         versionUpdatedFromResponse = false;
         evictedIds = [];
+        retained = false;
 
         if (fences.isIdFenced('notes', noteId, fenceToken)) {
           droppedByFence = true;
@@ -1041,6 +1054,7 @@ export async function projectReplayedNoteInStore(
 
         const budget = await upsertNotesOfflineTextTx(tx, [record], { maxBytes, now });
         evictedIds = budget.evictedIds;
+        retained = !evictedIds.includes(noteId);
       });
 
       if (!outcome.ok) {
@@ -1065,12 +1079,14 @@ export async function projectReplayedNoteInStore(
         });
       }
 
-      deps.writeOrder.recordCommitted([noteId], writeOrderToken);
-      fences.supersedeId('notes', noteId, fenceToken);
+      if (retained) {
+        deps.writeOrder.recordCommitted([noteId], writeOrderToken);
+        fences.supersedeId('notes', noteId, fenceToken);
+      }
 
       return makeProjectReplayedNoteResult({
         ok: true,
-        written: true,
+        written: retained,
         versionUpdatedFromResponse,
         evictedIds,
       });
@@ -1144,6 +1160,12 @@ export async function reconcileNotesSyncChangeInTx(
     if (op !== 'upsert' && op !== 'delete') {
       return;
     }
+    if (deps.writeOrder.isStale(resourceId, context.markEpoch)) {
+      return {
+        notesEvicted: 0,
+        recentItemsRemoved: 0,
+      };
+    }
     await context.tx.run('UPDATE notes_offline_text SET pinned = ? WHERE note_id = ?', [
       op === 'delete' ? 0 : 1,
       resourceId,
@@ -1158,8 +1180,19 @@ export async function reconcileNotesSyncChangeInTx(
   }
 
   if (resourceType === 'note_folder' && op === 'delete') {
-    const evicted = await evictNotesByFolderTx(context.tx, resourceId, { clearRecents: true });
-    const idsToFence = dedupeNoteIds([resourceId, ...evicted.affectedNoteIds]).filter(
+    const childRows = await context.tx.getAll<{ readonly note_id: string }>(
+      'SELECT note_id FROM notes_offline_text WHERE note_folder_id = ?',
+      [resourceId],
+    );
+    const evictableChildIds = dedupeNoteIds(childRows.map((row) => row.note_id)).filter(
+      (id) => !deps.writeOrder.isStale(id, context.markEpoch),
+    );
+    const evicted =
+      evictableChildIds.length > 0
+        ? await evictNotesTx(context.tx, evictableChildIds, { clearRecents: true })
+        : { notesDeleted: 0, recentItemsRemoved: 0 };
+
+    const idsToFence = dedupeNoteIds([resourceId, ...evictableChildIds]).filter(
       (id) => !context.hasLaterLiveUpsert('notes', id),
     );
     if (idsToFence.length > 0) {
@@ -1172,6 +1205,12 @@ export async function reconcileNotesSyncChangeInTx(
   }
 
   if (isNoteEntityResourceType(resourceType) && op === 'delete') {
+    if (deps.writeOrder.isStale(resourceId, context.markEpoch)) {
+      return {
+        notesEvicted: 0,
+        recentItemsRemoved: 0,
+      };
+    }
     const evicted = await evictNotesTx(context.tx, [resourceId], { clearRecents: true });
     if (!context.hasLaterLiveUpsert('notes', resourceId)) {
       context.fences.fenceId('notes', resourceId, { atEpoch: context.markEpoch });

@@ -419,6 +419,20 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
     expect(writeOrder.getCommittedToken('nte_c2')).toBe(chunkedToken);
     expect(writeOrder.getCommittedToken('nte_c3')).toBeUndefined();
     expect(writeOrder.getCommittedToken('nte_c4')).toBeUndefined();
+
+    // When maxBytes immediately evicts the just-written row in the same tx,
+    // writtenCount reflects retained rows (0) and evictedIds reports the evicted ID.
+    const overCap = await ops.upsertOfflineNotes(
+      [makeOfflineNoteInput({ noteId: 'nte_too_big', content: '0123456789abcdef', contentBytes: 64 })],
+      { maxBytes: 16 },
+    );
+    expect(overCap).toMatchObject({
+      ok: true,
+      writtenCount: 0,
+      evictedIds: expect.arrayContaining(['nte_too_big']),
+    });
+    expect(await readNoteFromStore({ cache: env.cache }, 'nte_too_big')).toBeNull();
+    expect(writeOrder.getCommittedToken('nte_too_big')).toBeUndefined();
   });
 
   it('setNotesPinned updates pinned in place, records per-ID write epochs so older batches cannot revert, skips fenced IDs, and records no epoch on rollback', async () => {
@@ -449,6 +463,19 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
       { fenceToken: oldBatchToken },
     );
     expect(staleBatch).toMatchObject({ ok: true, writtenCount: 0, staleDroppedCount: 1 });
+    expect((await readNoteFromStore({ cache: env.cache }, 'nte_p1'))?.pinned).toBe(true);
+
+    // Older explicit writeToken passed to setNotesPinned is dropped as stale.
+    const stalePin = await ops.setNotesPinned(['nte_p1'], false, {
+      fenceToken: oldBatchToken,
+      writeToken: oldBatchToken,
+    });
+    expect(stalePin).toMatchObject({
+      ok: true,
+      updatedCount: 0,
+      droppedByFenceCount: 0,
+      droppedByStaleCount: 1,
+    });
     expect((await readNoteFromStore({ cache: env.cache }, 'nte_p1'))?.pinned).toBe(true);
 
     // Fenced (deleted) note is skipped without superseding its delete fence.
@@ -491,6 +518,10 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
     expect(await ops.evictNotes(['nte_del'], { signal: abortedController.signal })).toBe(0);
     expect(env.core.fences.sizeForApp('notes')).toBe(0);
 
+    const staleGen = env.core.queue.captureGeneration() - 1;
+    expect(await ops.evictNotes(['nte_del'], { expectedGeneration: staleGen })).toBe(0);
+    expect(env.core.fences.sizeForApp('notes')).toBe(0);
+
     // Default eviction removes notes recent_opened_items (keeping drive pillar), removes FTS + row, and fences 'notes'.
     const preEvictToken = env.core.fences.captureFetchToken();
     expect(await ops.evictNotes(['nte_del'])).toBe(1);
@@ -529,7 +560,7 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
     expect(keepRecentRows).toHaveLength(1);
   });
 
-  it('recordExternalNoteWrite wired to stores.drive onNotePathsRewritten prevents an older in-flight Notes batch from reverting a Drive folder rename path', async () => {
+  it('recordExternalNoteWrite prevents a pre-dispatch Notes batch (via stores.drive onNotePathsRewritten) and a mid-rename batch (with a commit-time token) from reverting rewritten paths', async () => {
     const driveStore = createDriveReadThroughStore({
       core: env.core,
       apiClient: env.apiClient,
@@ -608,6 +639,27 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
       { fenceToken: staleNotesBatchToken },
     );
     expect(staleBatchRes).toMatchObject({ ok: true, writtenCount: 0, staleDroppedCount: 1 });
+    expect((await readNoteFromStore({ cache: env.cache }, 'nte_proj_1'))?.path).toBe(
+      '/Notes/Work/Spec.md',
+    );
+
+    // A Notes batch that started mid-rename is also blocked when recordExternalNoteWrite
+    // receives a commit-time token minted after the mid-rename batch started.
+    const midRenameBatchToken = env.core.fences.captureFetchToken();
+    const commitTimeToken = env.core.fences.captureFetchToken();
+    ops.recordExternalNoteWrite(['nte_proj_1'], commitTimeToken);
+    expect(writeOrder.getCommittedToken('nte_proj_1')).toBe(commitTimeToken);
+    const midRenameRes = await ops.upsertOfflineNotes(
+      [
+        makeOfflineNoteInput({
+          noteId: 'nte_proj_1',
+          path: '/Notes/Projects/Spec.md',
+          relPath: 'Projects/Spec.md',
+        }),
+      ],
+      { fenceToken: midRenameBatchToken },
+    );
+    expect(midRenameRes).toMatchObject({ ok: true, writtenCount: 0, staleDroppedCount: 1 });
     expect((await readNoteFromStore({ cache: env.cache }, 'nte_proj_1'))?.path).toBe(
       '/Notes/Work/Spec.md',
     );
@@ -973,6 +1025,35 @@ describe('Notes store Pending Changes replay projection: projectReplayedNote', (
       written: false,
     });
     expect(writeOrder.getCommittedToken('nte_gen')).toBeUndefined();
+
+    // Disk-full error is contained without throwing, recording epochs, or superseding prior fences.
+    const currentGen = env.core.queue.captureGeneration();
+    env.core.fences.fenceId('notes', 'nte_df');
+    const postFenceToken = env.core.fences.captureFetchToken();
+    env.sqlite.failNextTransaction(new Error('SQLITE_FULL: database or disk is full'));
+    const diskFullRes = await ops.projectReplayedNote(
+      {
+        noteId: 'nte_df',
+        content: 'disk full body',
+        etag: 'etag_df',
+        raw: {
+          id: 'nte_df',
+          title: 'Disk Full',
+          name: 'Disk Full.md',
+          path: '/Notes/Disk Full.md',
+        },
+      },
+      { fenceToken: postFenceToken, expectedGeneration: currentGen },
+    );
+    expect(diskFullRes).toMatchObject({
+      ok: false,
+      skipped: true,
+      stoppedReason: 'disk_full',
+      written: false,
+    });
+    expect(writeOrder.getCommittedToken('nte_df')).toBeUndefined();
+    expect(env.core.fences.sizeForApp('notes')).toBe(1);
+    expect(env.diskFullErrors).toHaveLength(1);
   });
 });
 
@@ -1293,5 +1374,99 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
       );
       expect(result).toBeUndefined();
     });
+  });
+
+  it('skips stale sync note_pin, note delete, and note_folder delete when a strictly newer local write or Undo restore already committed after markEpoch', async () => {
+    await ops.upsertOfflineNotes([
+      makeOfflineNoteInput({
+        noteId: 'nte_m1',
+        pinned: false,
+        noteFolderId: 'fld_m1',
+        content: 'm1 body',
+      }),
+      makeOfflineNoteInput({
+        noteId: 'nte_m2_single',
+        noteFolderId: 'fld_other',
+        content: 'single body',
+      }),
+      makeOfflineNoteInput({
+        noteId: 'nte_m2_folder_restored',
+        noteFolderId: 'fld_m2',
+        content: 'restored in folder',
+      }),
+      makeOfflineNoteInput({
+        noteId: 'nte_m2_folder_stale',
+        noteFolderId: 'fld_m2',
+        content: 'evictable in folder',
+      }),
+    ]);
+
+    // 1. M1: Mark an older unpin sync batch, then commit a newer local pin before reconciling.
+    const stalePinChanges = [
+      { seq: 50, pillar: 'notes', resource_type: 'note_pin', resource_id: 'nte_m1', op: 'delete' },
+    ] as const;
+    const stalePinMark = coordinator.markSyncTombstones(stalePinChanges);
+    await ops.setNotesPinned(['nte_m1'], true);
+    const pinRes = await coordinator.reconcileSyncChanges(stalePinChanges, {
+      tombstoneMark: stalePinMark,
+    });
+    expect(pinRes.ok).toBe(true);
+    expect((await readNoteFromStore({ cache: env.cache }, 'nte_m1'))?.pinned).toBe(true);
+
+    // 2. M2 (single note + folder delete): Mark an older delete batch, then commit a newer
+    // Undo restore via upsertOfflineNotes before reconciling the older delete batch.
+    const staleDeleteChanges = [
+      {
+        seq: 51,
+        pillar: 'notes',
+        resource_type: 'note',
+        resource_id: 'nte_m2_single',
+        op: 'delete',
+      },
+      {
+        seq: 52,
+        pillar: 'notes',
+        resource_type: 'note_folder',
+        resource_id: 'fld_m2',
+        op: 'delete',
+      },
+    ] as const;
+    const staleDeleteMark = coordinator.markSyncTombstones(staleDeleteChanges);
+
+    const restoreToken = env.core.fences.captureFetchToken();
+    await ops.upsertOfflineNotes(
+      [
+        makeOfflineNoteInput({
+          noteId: 'nte_m2_single',
+          noteFolderId: 'fld_other',
+          content: 'restored single body',
+        }),
+        makeOfflineNoteInput({
+          noteId: 'nte_m2_folder_restored',
+          noteFolderId: 'fld_m2',
+          content: 'restored folder child body',
+        }),
+      ],
+      { fenceToken: restoreToken },
+    );
+
+    const deleteRes = await coordinator.reconcileSyncChanges(staleDeleteChanges, {
+      tombstoneMark: staleDeleteMark,
+    });
+    expect(deleteRes).toMatchObject({ ok: true, notesEvicted: 1 });
+    // Restored notes survived the older delete batch; non-restored sibling in fld_m2 was evicted.
+    expect((await readNoteFromStore({ cache: env.cache }, 'nte_m2_single'))?.content).toBe(
+      'restored single body',
+    );
+    expect(
+      (await readNoteFromStore({ cache: env.cache }, 'nte_m2_folder_restored'))?.content,
+    ).toBe('restored folder child body');
+    expect(await readNoteFromStore({ cache: env.cache }, 'nte_m2_folder_stale')).toBeNull();
+    expect(
+      env.core.fences.isIdFenced('notes', 'nte_m2_folder_restored', staleDeleteMark.markEpoch),
+    ).toBe(false);
+    expect(
+      env.core.fences.isIdFenced('notes', 'nte_m2_folder_stale', staleDeleteMark.markEpoch),
+    ).toBe(true);
   });
 });
