@@ -13,6 +13,15 @@ import type { StoreCoreBundle } from '../core/index';
 import type { StoreSyncReconcileDelegate } from '../core/reconcile-coordinator';
 import type { FenceToken } from '../core/tombstone-fence';
 import {
+  prefetchCalendarBackgroundInStore,
+  warmCalendarReminderPushInStore,
+  type CalendarBackgroundPrefetchOptions,
+  type CalendarBackgroundPrefetchResult,
+  type CalendarPrefetchDeps,
+  type WarmCalendarReminderPushOptions,
+  type WarmCalendarReminderPushResult,
+} from './calendar-prefetch';
+import {
   createCalendarSyncReconcileDelegate,
   evictCalendarCalendarsInStore,
   evictCalendarEventsInStore,
@@ -133,6 +142,14 @@ export interface CalendarReadThroughStore {
 
   // Calendar sync-reconciliation delegate (`SyncReconcileStoreDelegates['calendar']`)
   readonly reconcileSyncChanges: StoreSyncReconcileDelegate;
+
+  // Background prefetch & visible-push reminder warmups
+  readonly prefetchBackground: (
+    options?: CalendarBackgroundPrefetchOptions,
+  ) => Promise<CalendarBackgroundPrefetchResult>;
+  readonly warmReminderPush: (
+    options: WarmCalendarReminderPushOptions,
+  ) => Promise<WarmCalendarReminderPushResult>;
 }
 
 /**
@@ -161,6 +178,12 @@ export function createCalendarReadThroughStore(
     watermarkClock,
     occurrenceSweepWatermarks,
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
+  };
+
+  const prefetchDeps: CalendarPrefetchDeps = {
+    ...readFetchDeps,
+    ...(deps.getPreferences ? { getPreferences: deps.getPreferences } : {}),
+    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
   };
 
   return Object.freeze({
@@ -198,5 +221,9 @@ export function createCalendarReadThroughStore(
       options: IngestCalendarSearchHitsOptions,
     ) => ingestCalendarSearchHitsInStore(projectionDeps, hits, options),
     reconcileSyncChanges: createCalendarSyncReconcileDelegate(),
+    prefetchBackground: (options?: CalendarBackgroundPrefetchOptions) =>
+      prefetchCalendarBackgroundInStore(prefetchDeps, options),
+    warmReminderPush: (options: WarmCalendarReminderPushOptions) =>
+      warmCalendarReminderPushInStore(prefetchDeps, options),
   });
 }

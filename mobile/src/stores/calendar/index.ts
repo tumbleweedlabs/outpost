@@ -56,3 +56,31 @@ export {
   type MonotonicWatermarkClock,
   type OccurrenceSweepWatermarkTracker,
 } from './calendar-sql-core';
+
+export {
+  isValidCalendarEventTargetId,
+  isValidCalendarPushReference,
+  parseCalendarPushUrl,
+  resolveCalendarPushTarget,
+  type CalendarPushTargetFields,
+  type ResolvedCalendarPushTarget,
+} from './calendar-push-target';
+
+export {
+  CALENDAR_EXTRA_OCCURRENCE_CHUNK_PAD_DAYS,
+  CALENDAR_PREFETCH_FUTURE_DAYS,
+  CALENDAR_PREFETCH_PAST_DAYS,
+  CALENDAR_SHORT_BUDGET_FUTURE_DAYS,
+  CALENDAR_SHORT_BUDGET_PAST_DAYS,
+  MAX_CALENDAR_DELTA_EVENT_DETAIL_FETCHES,
+  resolveCalendarPrefetchRange,
+  type CalendarBackgroundPrefetchOptions,
+  type CalendarBackgroundPrefetchResult,
+  type CalendarBackgroundPrefetchStatus,
+  type CalendarPrefetchBudget,
+  type CalendarPrefetchRange,
+  type CalendarPrefetchStepEvent,
+  type CalendarReminderPushWarmStatus,
+  type WarmCalendarReminderPushOptions,
+  type WarmCalendarReminderPushResult,
+} from './calendar-prefetch';
