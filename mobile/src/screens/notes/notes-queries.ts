@@ -1,12 +1,22 @@
 import type { OutpostApiClient, components } from '@outpost/api-client';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth/capabilities';
-import { useOptionalWorkspaceSelector, type WorkspaceRuntimeSnapshot } from '@/core';
+import {
+  useOptionalMobileAppStores,
+  useOptionalWorkspaceSelector,
+  useSeedQueryFromCache,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { MOBILE_REQUEST_PRIORITY_HEADER } from '@/core/http';
 import { useMeCapabilitiesQuery } from '@/settings/me-capabilities';
-import { listOfflineNoteSummaries, type CacheStore } from '@/storage';
+import type { NotesReadThroughStore } from '@/stores';
 
 import {
   ALL_NOTES_SCOPE,
@@ -289,7 +299,8 @@ export async function fetchNotesTrash(
 
 export interface UseNotesLibraryOptions {
   readonly apiClient: OutpostApiClient | null;
-  readonly cacheStore: CacheStore | null;
+  /** Optional Notes read-through store override (defaults to `useOptionalMobileAppStores()?.notes ?? null`). */
+  readonly notesStore?: NotesReadThroughStore | null;
   readonly isOffline: boolean;
   readonly scopeId: string;
   readonly tags: readonly string[];
@@ -333,13 +344,16 @@ const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authSta
  */
 export function useNotesLibrary({
   apiClient,
-  cacheStore,
+  notesStore: explicitNotesStore,
   isOffline,
   scopeId,
   tags,
   capabilities: explicitCapabilities,
 }: UseNotesLibraryOptions): NotesLibrary {
   const sessionState = useOptionalWorkspaceSelector(selectAuthState);
+  const appStores = useOptionalMobileAppStores();
+  const notesStore =
+    explicitNotesStore !== undefined ? explicitNotesStore : (appStores?.notes ?? null);
   const queryClient = useQueryClient();
   const live = !isOffline && apiClient !== null;
 
@@ -381,30 +395,49 @@ export function useNotesLibrary({
   const sort: NotesSort = preferencesQuery.data?.notes_sort ?? 'modified';
   const layout: NotesLayout = preferencesQuery.data?.notes_layout ?? 'comfortable';
 
+  const foldersSnapshotKey = useMemo(() => [...NOTES_QUERY_KEYS.folders, 'snapshot'] as const, []);
+  const foldersQueryKey = useMemo(
+    () => [...NOTES_QUERY_KEYS.folders, live ? 'live' : 'offline'] as const,
+    [live],
+  );
+
   const foldersSnapshotQuery = useQuery<NoteFolderList | null>({
-    queryKey: [...NOTES_QUERY_KEYS.folders, 'snapshot'],
+    queryKey: foldersSnapshotKey,
     networkMode: 'always',
-    enabled: cacheStore !== null,
+    enabled: notesStore !== null,
     queryFn: async () =>
-      cacheStore
-        ? await cacheStore.getValue<NoteFolderList>(NOTES_FOLDERS_SNAPSHOT_KEY).catch(() => null)
-        : null,
+      notesStore ? await notesStore.readFolderTreeSnapshot().catch(() => null) : null,
+  });
+
+  useSeedQueryFromCache<NoteFolderList | null>({
+    enabled: live && notesStore !== null,
+    queryKey: foldersQueryKey,
+    queryClient,
+    seedVersion: notesStore,
+    read: () => notesStore!.readFolderTreeSnapshot(),
   });
 
   const foldersQuery = useQuery<NoteFolderList | null>({
-    queryKey: [...NOTES_QUERY_KEYS.folders, live ? 'live' : 'offline'],
+    queryKey: foldersQueryKey,
     networkMode: 'always',
-    enabled: live || cacheStore !== null,
+    refetchOnReconnect: 'always',
+    enabled: live || notesStore !== null,
     queryFn: async ({ signal }) => {
       const readSnapshot = async () =>
-        cacheStore ? await cacheStore.getValue<NoteFolderList>(NOTES_FOLDERS_SNAPSHOT_KEY) : null;
+        notesStore ? await notesStore.readFolderTreeSnapshot().catch(() => null) : null;
       if (!live) {
         return readSnapshot();
       }
       try {
-        const list = await fetchNoteFolderTree(apiClient!, signal);
-        await cacheStore?.setValue(NOTES_FOLDERS_SNAPSHOT_KEY, list).catch(() => undefined);
-        queryClient.setQueryData([...NOTES_QUERY_KEYS.folders, 'snapshot'], list);
+        const list = notesStore
+          ? (
+              await notesStore.fetchFolderTree({
+                signal,
+                backgroundCacheWrite: true,
+              })
+            ).data
+          : await fetchNoteFolderTree(apiClient!, signal);
+        queryClient.setQueryData(foldersSnapshotKey, list);
         return list;
       } catch (error) {
         if (isLikelyNotesNetworkError(error)) {
@@ -418,9 +451,9 @@ export function useNotesLibrary({
   const offlineQuery = useQuery<NoteListItem[]>({
     queryKey: NOTES_QUERY_KEYS.offline,
     networkMode: 'always',
-    enabled: cacheStore !== null,
+    enabled: notesStore !== null,
     queryFn: async () =>
-      cacheStore ? (await listOfflineNoteSummaries(cacheStore)).map(noteItemFromOffline) : [],
+      notesStore ? (await notesStore.readOfflineSummaries()).map(noteItemFromOffline) : [],
   });
 
   const request = useMemo<NotesListRequest>(
@@ -432,26 +465,100 @@ export function useNotesLibrary({
     }),
     [scopeId, serverRecent, sort, tags],
   );
+  const listQueryKey = useMemo(() => NOTES_QUERY_KEYS.list(request), [request]);
   const listEnabled =
     live &&
     scopeId !== SCRATCHPAD_SCOPE &&
     scopeId !== RECENTLY_DELETED_SCOPE &&
     !recentCapabilitiesPending;
+
+  useSeedQueryFromCache<InfiniteData<components['schemas']['NoteList'], string | undefined>>({
+    enabled: listEnabled && notesStore !== null,
+    queryKey: listQueryKey,
+    queryClient,
+    seedVersion: notesStore,
+    read: async () => {
+      const summaries = await notesStore!.readOfflineSummaries();
+      const summaryById = new Map(summaries.map((summary) => [summary.noteId, summary] as const));
+      const offlineList = summaries.map(noteItemFromOffline);
+      const filtered = filterNoteItemsForScope(
+        offlineList,
+        scopeId,
+        scopeId === RECENT_NOTES_SCOPE ? [] : tags,
+      );
+      const ordered =
+        scopeId === RECENT_NOTES_SCOPE
+          ? [...filtered].sort(compareNotesByRecent)
+          : sortNoteItems(filtered, sort);
+      if (ordered.length === 0) {
+        return null;
+      }
+      const items: ListedNote[] = ordered.map((item) => {
+        const raw = summaryById.get(item.id);
+        return {
+          id: item.id,
+          title: item.title,
+          name: item.name,
+          path: item.path,
+          rel_path: item.relPath,
+          parent_id: item.parentId ?? undefined,
+          note_folder_id: item.noteFolderId ?? undefined,
+          pinned: item.pinned,
+          modified_at: item.modifiedAt,
+          preview_markdown: raw ? raw.contentPrefix : item.preview,
+          size_bytes: item.sizeBytes,
+        };
+      });
+      return {
+        pages: [{ items, has_more: false, next_cursor: null }],
+        pageParams: [undefined],
+      };
+    },
+    hasData: (data) => (data.pages[0]?.items?.length ?? 0) > 0,
+  });
+
   const liveListQuery = useInfiniteQuery({
-    queryKey: NOTES_QUERY_KEYS.list(request),
+    queryKey: listQueryKey,
     networkMode: 'always',
+    refetchOnReconnect: 'always',
     enabled: listEnabled,
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page: components['schemas']['NoteList']) =>
       page.has_more && page.next_cursor ? page.next_cursor : undefined,
-    queryFn: ({ pageParam, signal }) => fetchNotesPage(apiClient!, request, pageParam, signal),
+    queryFn: async ({ pageParam, signal }) =>
+      notesStore
+        ? (
+            await notesStore.fetchNotesPage({
+              request,
+              cursor: pageParam,
+              signal,
+              capabilities: effectiveCapabilities,
+            })
+          ).data
+        : await fetchNotesPage(apiClient!, request, pageParam, signal),
+  });
+
+  useSeedQueryFromCache<NotesTagCount[]>({
+    enabled: live && notesStore !== null,
+    queryKey: NOTES_QUERY_KEYS.tags,
+    queryClient,
+    seedVersion: notesStore,
+    read: async () => {
+      const summaries = await notesStore!.readOfflineSummaries();
+      return aggregateNoteTags(summaries.map(noteItemFromOffline));
+    },
+    hasData: (items) => items.length > 0,
   });
 
   const tagsQuery = useQuery<NotesTagCount[]>({
     queryKey: NOTES_QUERY_KEYS.tags,
     networkMode: 'always',
+    refetchOnReconnect: 'always',
     enabled: live,
-    queryFn: ({ signal }) => fetchNoteTags(apiClient!, signal),
+    queryFn: async ({ signal }) =>
+      notesStore
+        ? (await notesStore.fetchTags({ signal })).data
+        : await fetchNoteTags(apiClient!, signal),
   });
 
   const offlineItems = offlineQuery.data;
@@ -483,7 +590,7 @@ export function useNotesLibrary({
     !useOfflineRows &&
     !hasLiveListData &&
     !liveListQuery.isError &&
-    cacheStore !== null &&
+    notesStore !== null &&
     offlineItems !== undefined &&
     offlineScopedRows.length > 0;
 
@@ -518,7 +625,7 @@ export function useNotesLibrary({
       : (foldersSnapshotQuery.data ?? foldersQuery.data ?? null);
   const savedFolders = effectiveFolderList?.items ?? null;
   const foldersSnapshotLoading =
-    cacheStore !== null ? foldersSnapshotQuery.isLoading : foldersQuery.isLoading;
+    notesStore !== null ? foldersSnapshotQuery.isLoading : foldersQuery.isLoading;
   const folders = useMemo<readonly NoteFolder[] | null>(() => {
     if (savedFolders) {
       return savedFolders;
@@ -590,7 +697,7 @@ export function useNotesLibrary({
     preferencesPending: live && preferencesQuery.isPending,
     source,
     isLoading: useOfflineRows
-      ? offlineQuery.isPending && cacheStore !== null
+      ? offlineQuery.isPending && notesStore !== null
       : useCachedWhileLoading
         ? false
         : recentCapabilitiesPending || liveListQuery.isPending,
