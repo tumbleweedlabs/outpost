@@ -6,6 +6,10 @@ import { newIdempotencyKey, requireData } from '@outpost/api-client';
 import { createMemoryAuthStoreBridge } from '../../modules/outpost-auth-store/src/memory-bridge';
 import type { AuthSessionState, RefreshTokenResult } from '../../src/core/contracts';
 import {
+  DEFAULT_APP_PREFERENCES,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
+import {
   NOTE_PENDING_ACTIONS,
   NOTE_QUEUE_ERROR_CODES,
   NoteDeleteShareWarningRequiredError,
@@ -32,6 +36,7 @@ import {
 import {
   CURRENT_DURABLE_SCHEMA_VERSION,
   DURABLE_MIGRATIONS,
+  createDiskFullGuard,
   createDurableNotesStagingStore,
   openMobileStorage,
   type MobileStorage,
@@ -40,6 +45,7 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../../src/stores';
 import type { SyncAuthSession, SyncClock, SyncTimerHandle } from '../../src/sync';
 import { connectMobileSseStream } from '../../src/sync/sse';
 import {
@@ -201,12 +207,56 @@ async function openDevice(
   });
 }
 
+function createLifoCleanup(registerAfter: (fn: () => Promise<void>) => void) {
+  const cleanups: (() => void | Promise<void>)[] = [];
+  registerAfter(async () => {
+    let firstError: unknown;
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      try {
+        await cleanups[i]!();
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError !== undefined) {
+      throw firstError;
+    }
+  });
+  return (fn: () => void | Promise<void>) => {
+    cleanups.push(fn);
+  };
+}
+
 function createNotesEngine(
   server: TestOutpostServer,
   session: TestMobileSession,
   storage: MobileStorage,
   fetchImpl: typeof fetch = fetch,
 ) {
+  const teardownController = new AbortController();
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
+    scope: { instanceUrl: server.baseUrl, familyId: session.familyId, userId: session.userId },
+    storage: { cache: storage.cache },
+    apiClient: session.apiClient,
+    backgroundApiClient: session.apiClient,
+    getCapabilities: () => ['notes_batch_content'],
+    httpTransport: {
+      instanceUrl: server.baseUrl,
+      getAccessToken: async () => session.accessToken,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+    teardownSignal: teardownController.signal,
+  });
   const stagingStore = createDurableNotesStagingStore({
     durableStore: storage.durable,
   });
@@ -214,6 +264,7 @@ function createNotesEngine(
   registerNoteReplayRules(registry, {
     stagingStore,
     durableStore: storage.durable,
+    notesStore: stores.notes,
   });
   const engine = createPendingChangesEngine({
     instanceUrl: server.baseUrl,
@@ -224,7 +275,36 @@ function createNotesEngine(
     fetchImpl,
     clock: createManualClock(),
   });
-  return { engine, stagingStore };
+  return {
+    engine,
+    stagingStore,
+    stores,
+    dispose: async () => {
+      let firstError: unknown;
+      try {
+        await engine.stop();
+      } catch (error) {
+        firstError ??= error;
+      } finally {
+        teardownController.abort();
+        try {
+          await stores.notes.waitForIdle();
+        } catch (error) {
+          firstError ??= error;
+        }
+        for (const fn of teardowns) {
+          try {
+            await Promise.resolve(fn());
+          } catch (error) {
+            firstError ??= error;
+          }
+        }
+      }
+      if (firstError !== undefined) {
+        throw firstError;
+      }
+    },
+  };
 }
 
 function findItem(engine: PendingChangesEngine, id: string) {
@@ -233,12 +313,11 @@ function findItem(engine: PendingChangesEngine, id: string) {
 
 describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
   it('upgrades a v4 device durable.db to v5 and replays offline Note create, save, retitle, pin and Scratchpad edits', async (t) => {
+    const addCleanup = createLifoCleanup((fn) => t.after(fn));
     const server = await startTestOutpostServer({ signal: t.signal });
+    addCleanup(() => server.stop());
     const device = await createTempMobileStorageRoots();
-    t.after(async () => {
-      await device.cleanup();
-      await server.stop();
-    });
+    addCleanup(() => device.cleanup());
     const session = await server.bootstrapMobileSession({
       email: 'notes-replay@example.test',
       username: 'notesreplay',
@@ -282,7 +361,7 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     await v4Storage.close();
 
     const storage = await openDevice(server, session, device);
-    t.after(() => storage.close());
+    addCleanup(() => storage.close());
     const applied = await storage.durable.getAppliedMigrations();
     assert.equal(applied.at(-1)?.version, CURRENT_DURABLE_SCHEMA_VERSION);
     assert.ok(
@@ -311,8 +390,18 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
       }
       return response;
     };
-    const { engine, stagingStore } = createNotesEngine(server, session, storage, flakyFetch);
-    t.after(() => engine.stop());
+    const { engine, stagingStore, stores, dispose } = createNotesEngine(
+      server,
+      session,
+      storage,
+      flakyFetch,
+    );
+    addCleanup(() => dispose());
+
+    // Pre-hydrate offline Notes cache via stores.notes so replay projections and 404 eviction are verified locally.
+    await stores.notes.hydrateAll();
+    assert.ok(await stores.notes.readNote(plan.id));
+    assert.ok(await stores.notes.readNote(goneForPin.id));
 
     // 2. Offline: new Note + an edit to it, rename Plan (links follow), pin, Scratchpad.
     let durableBeforeHook: boolean | null = null;
@@ -389,23 +478,32 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
 
     const scratchAfter = requireData(await session.apiClient.GET('/api/v1/notes/scratchpad'));
     assert.equal(scratchAfter.content, 'Scratchpad typed offline');
+
+    // Verify local stores.notes projections & 404 eviction committed during replay.
+    const cachedIdea = await stores.notes.readNote(ideas[0]!.id);
+    assert.equal(cachedIdea?.content, 'First draft, expanded offline');
+    const cachedPlan = await stores.notes.readNote(plan.id);
+    assert.equal(cachedPlan?.content, 'Edited offline before the update');
+    assert.equal(cachedPlan?.title, 'Plan v2');
+    assert.equal(cachedPlan?.pinned, true);
+    assert.equal(await stores.notes.readNote(goneForPin.id), null);
+    assert.equal((await stores.notes.readScratchpad())?.content, 'Scratchpad typed offline');
   });
 
   it('parks 412/404/409 Note and Scratchpad conflicts in Sync issues and resolves them, and holds deletes that would break an active Share Link', async (t) => {
+    const addCleanup = createLifoCleanup((fn) => t.after(fn));
     const server = await startTestOutpostServer({ signal: t.signal });
+    addCleanup(() => server.stop());
     const device = await createTempMobileStorageRoots();
-    t.after(async () => {
-      await device.cleanup();
-      await server.stop();
-    });
+    addCleanup(() => device.cleanup());
     const session = await server.bootstrapMobileSession({
       email: 'notes-conflicts@example.test',
       username: 'notesconflicts',
     });
     const storage = await openDevice(server, session, device);
-    t.after(() => storage.close());
-    const { engine, stagingStore } = createNotesEngine(server, session, storage);
-    t.after(() => engine.stop());
+    addCleanup(() => storage.close());
+    const { engine, stagingStore, stores, dispose } = createNotesEngine(server, session, storage);
+    addCleanup(() => dispose());
     await engine.start();
 
     // --- Note save 412 → two-version snapshot → Save as Conflict Copy.
@@ -433,6 +531,7 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     const copies = await listServerNotesByTitle(session, 'Shared doc (Conflict copy)');
     assert.equal(copies.length, 1);
     assert.equal((await getServerNote(session, copies[0]!.id))?.content, 'Mobile edit');
+    assert.equal((await stores.notes.readNote(copies[0]!.id))?.content, 'Mobile edit');
 
     // --- Note save 412 → Overwrite with the reviewed server ETag.
     const current = (await getServerNote(session, shared.id))!;
@@ -448,6 +547,7 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     await resolveNoteConflictOverwrite(engine, stagingStore, overwriteSave.id);
     assert.equal((await engine.flush({ ignoreBackoff: true })).counts.total, 0);
     assert.equal((await getServerNote(session, shared.id))?.content, 'Mobile wins');
+    assert.equal((await stores.notes.readNote(shared.id))?.content, 'Mobile wins');
 
     // --- Note save 404 → Sync issues → Save as new.
     const doomed = await createServerNote(session, 'Doomed', 'Before delete');
@@ -468,6 +568,7 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     assert.equal(reborn.length, 1);
     assert.notEqual(reborn[0]!.id, doomed.id);
     assert.equal((await getServerNote(session, reborn[0]!.id))?.content, 'Keep my words');
+    assert.equal((await stores.notes.readNote(reborn[0]!.id))?.content, 'Keep my words');
 
     // --- Retitle 412 (renamed elsewhere) → Rename anyway.
     const draft = await createServerNote(session, 'Draft', 'x');
@@ -492,9 +593,11 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     await resolveNoteRetitleRenameAnyway(engine, staleRename.id);
     assert.equal((await engine.flush({ ignoreBackoff: true })).counts.total, 0);
     assert.equal((await getServerNote(session, draft.id))?.title, 'Draft from phone');
+    assert.equal((await stores.notes.readNote(draft.id))?.title, 'Draft from phone');
 
     // --- Retitle 409 (title taken) → use the suggested title.
     const alpha = await createServerNote(session, 'Alpha', 'a');
+    await stores.notes.fetchNote({ noteId: alpha.id, writeThrough: true });
     await createServerNote(session, 'Beta', 'b');
     const collide = await enqueueNoteRetitle(engine, stagingStore, {
       serverNoteId: alpha.id,
@@ -510,6 +613,9 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     await resolveNoteRetitleWithTitle(engine, collide.id, suggestAlternateNoteTitle('Beta'));
     assert.equal((await engine.flush({ ignoreBackoff: true })).counts.total, 0);
     assert.equal((await getServerNote(session, alpha.id))?.title, 'Beta 2');
+    const cachedAlpha = await stores.notes.readNote(alpha.id);
+    assert.equal(cachedAlpha?.title, 'Beta 2');
+    assert.equal(cachedAlpha?.content, 'a');
 
     // --- Scratchpad 412 → Save local copy as Note.
     const pad = requireData(await session.apiClient.GET('/api/v1/notes/scratchpad'));
@@ -542,9 +648,12 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     const padNotes = await listServerNotesByTitle(session, 'Phone list');
     assert.equal(padNotes.length, 1);
     assert.equal((await getServerNote(session, padNotes[0]!.id))?.content, '# Phone list\nmilk');
+    assert.equal((await stores.notes.readNote(padNotes[0]!.id))?.content, '# Phone list\nmilk');
 
     // --- Delete: a cached active Share Link needs the warning before it is even queued.
     const sharedNote = await createServerNote(session, 'Public plan', 'shared');
+    await stores.notes.fetchNote({ noteId: sharedNote.id, writeThrough: true });
+    assert.ok(await stores.notes.readNote(sharedNote.id));
     await assert.rejects(
       enqueueNoteDelete(engine, stagingStore, {
         serverNoteId: sharedNote.id,
@@ -575,29 +684,33 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
       1,
     );
     assert.ok(await getServerNote(session, sharedNote.id), 'held delete never reached the server');
+    assert.ok(await stores.notes.readNote(sharedNote.id), 'held delete stays cached in stores.notes');
     await confirmNoteDeleteRevokesShares(engine, heldDelete.id);
     assert.equal((await engine.flush({ ignoreBackoff: true })).counts.total, 0);
     assert.equal(await getServerNote(session, sharedNote.id), null);
+    assert.equal(await stores.notes.readNote(sharedNote.id), null);
 
     // --- Delete of a Note already gone on the server completes quietly (404 no-op).
     const alreadyGone = await createServerNote(session, 'Already gone', 'bye');
+    await stores.notes.fetchNote({ noteId: alreadyGone.id, writeThrough: true });
+    assert.ok(await stores.notes.readNote(alreadyGone.id));
     await trashOnServer(server, session, alreadyGone.id);
     await enqueueNoteDelete(engine, stagingStore, {
       serverNoteId: alreadyGone.id,
       title: 'Already gone',
     });
     assert.equal((await engine.flush()).counts.total, 0);
+    assert.equal(await stores.notes.readNote(alreadyGone.id), null);
   });
 
   it('follows an S3 Trash job (202) to completion before dropping the queued Note delete', async (t) => {
+    const addCleanup = createLifoCleanup((fn) => t.after(fn));
     const fakeS3 = await startTestFakeS3Server();
+    addCleanup(() => fakeS3.stop());
     const server = await startTestOutpostServer({ signal: t.signal });
+    addCleanup(() => server.stop());
     const device = await createTempMobileStorageRoots();
-    t.after(async () => {
-      await device.cleanup();
-      await server.stop();
-      await fakeS3.stop();
-    });
+    addCleanup(() => device.cleanup());
     const session = await server.bootstrapMobileSession({
       email: 'notes-s3@example.test',
       username: 'notess3',
@@ -611,7 +724,7 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     const note = await createServerNote(session, 'On S3', 'bytes in a bucket');
 
     const storage = await openDevice(server, session, device);
-    t.after(() => storage.close());
+    addCleanup(() => storage.close());
     // The fake S3 job can finish before the device's first poll. To prove the job ID
     // is stored before polling, the first poll gets a transient 503 (as if the server
     // blipped), which leaves the delete queued with its job ID.
@@ -645,8 +758,16 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
       }
       return fetch(input, init);
     };
-    const { engine, stagingStore } = createNotesEngine(server, session, storage, s3Fetch);
-    t.after(() => engine.stop());
+    const { engine, stagingStore, stores, dispose } = createNotesEngine(
+      server,
+      session,
+      storage,
+      s3Fetch,
+    );
+    addCleanup(() => dispose());
+
+    await stores.notes.fetchNote({ noteId: note.id, writeThrough: true });
+    assert.ok(await stores.notes.readNote(note.id));
 
     const queued = (await enqueueNoteDelete(engine, stagingStore, {
       serverNoteId: note.id,
@@ -657,6 +778,10 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     await engine.flush();
     assert.equal(trashPosts, 1);
     assert.equal(jobIdStoredBeforeFirstPoll, true);
+    assert.ok(
+      await stores.notes.readNote(note.id),
+      'Note stays cached in stores.notes until the S3 Trash job succeeds',
+    );
     const durable = await storage.durable.getPendingChangeById(queued.id);
     const jobId = (durable?.payload as { trashJobId?: string } | null)?.trashJobId;
     assert.ok(
@@ -676,6 +801,7 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     assert.equal((await engine.flush({ ignoreBackoff: true })).counts.total, 0);
     assert.equal(trashPosts, 1, 'resuming polls the stored job instead of trashing again');
     assert.equal(await getServerNote(session, note.id), null);
+    assert.equal(await stores.notes.readNote(note.id), null);
   });
 });
 

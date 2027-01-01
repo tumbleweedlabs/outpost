@@ -8,6 +8,11 @@ import { QueryClient } from '@tanstack/react-query';
 import { createMemoryAuthStoreBridge } from '../../modules/outpost-auth-store/src/memory-bridge';
 import { MOBILE_CAPABILITIES } from '../../src/auth/capabilities';
 import type { AuthSessionState, RefreshTokenResult } from '../../src/core/contracts';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type MobileAppStores,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
 import { parseOutpostLink } from '../../src/navigation/link-router';
 import {
   createPendingChangesEngine,
@@ -40,11 +45,11 @@ import { loadStorageBreakdown } from '../../src/screens/settings/storage-service
 import type { InstanceFeatures } from '../../src/settings/me-capabilities';
 import {
   createDeviceSettingsStore,
+  createDiskFullGuard,
   createDurableAvailableOfflineStore,
   createDurableMailStagingStore,
   createDurableUploadJobsStore,
   createDurableWave2StagingStore,
-  createOfflineNotesHydrator,
   DEVICE_SETTING_KEYS,
   hydrateQueryClientFromCache,
   openMobileStorage,
@@ -56,7 +61,13 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
-import { runBackgroundReadPrefetch, runDeltaCatchUp, type SyncAuthSession } from '../../src/sync';
+import { createMobileAppStores } from '../../src/stores';
+import {
+  createNotesHydratorInvalidationRegistry,
+  runBackgroundReadPrefetch,
+  runDeltaCatchUp,
+  type SyncAuthSession,
+} from '../../src/sync';
 import {
   createTempMobileStorageRoots,
   startTestOutpostServer,
@@ -186,6 +197,8 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
   let device: TempMobileStorageRoots;
   let session: TestMobileSession;
   let storage: MobileStorage;
+  let stores: MobileAppStores;
+  let disposeStores: () => Promise<void>;
   let capabilities: readonly string[];
   let features: InstanceFeatures | undefined;
   let note: Awaited<ReturnType<typeof createServerNote>>;
@@ -208,6 +221,49 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
     const caps = requireData(await session.apiClient.GET('/api/v1/me/capabilities'));
     capabilities = caps.capabilities;
     features = caps.features;
+    const teardownController = new AbortController();
+    const teardowns = new Set<SessionTeardownCallback>();
+    stores = createMobileAppStores({
+      scope: { instanceUrl: server.baseUrl, familyId: session.familyId, userId: session.userId },
+      storage: { cache: storage.cache },
+      apiClient: session.apiClient,
+      backgroundApiClient: session.apiClient,
+      getCapabilities: () => capabilities,
+      httpTransport: {
+        instanceUrl: server.baseUrl,
+        getAccessToken: async () => session.accessToken,
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+      teardownSignal: teardownController.signal,
+    });
+    disposeStores = async () => {
+      teardownController.abort();
+      let firstError: unknown;
+      try {
+        await stores.notes.waitForIdle();
+      } catch (error) {
+        firstError ??= error;
+      }
+      for (const fn of teardowns) {
+        try {
+          await Promise.resolve(fn());
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) {
+        throw firstError;
+      }
+    };
     note = await createServerNote(
       session,
       'Harbor ferry plan',
@@ -222,6 +278,7 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
   });
 
   after(async () => {
+    await disposeStores?.();
     await storage?.close();
     await device?.cleanup();
     await server?.stop();
@@ -275,16 +332,12 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
   it('one background refresh catches up, refreshes a restored Tasks list and changed Note text, flushes a safe change and runs the send pass', async () => {
     const authSession = createAuthSession(server.baseUrl, session);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const hydrator = createOfflineNotesHydrator({
-      cacheStore: storage.cache,
-      apiClient: session.apiClient,
-      getCapabilities: () => capabilities,
-    });
-    await hydrator.hydrateAll();
+    await stores.notes.hydrateAll();
     // Seed the saved sync position, then change the Note on "another device".
     await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
+      stores,
       queryClient,
       authSession,
     });
@@ -364,15 +417,13 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
             const caughtUp = await runDeltaCatchUp({
               instanceUrl: server.baseUrl,
               cacheStore: storage.cache,
+              stores,
               queryClient,
               authSession: { ...authSession, refreshSession: bounded.refreshSession },
               signal,
               // Same routing as the app: Notes are Drive files, so both pillars feed
-              // the offline Notes text hydrator.
-              invalidationRegistry: {
-                notes: (_qc, change) => hydrator.queueSyncChanges([change]),
-                drive: (_qc, change) => hydrator.queueSyncChanges([change]),
-              },
+              // the offline Notes text store.
+              invalidationRegistry: createNotesHydratorInvalidationRegistry(stores.notes),
             });
             assert.equal(caughtUp.status, 'caught_up');
           },
@@ -396,7 +447,7 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
               onRefreshed: async (key) => {
                 await persistQueryToCache(queryClient, storage.cache, key);
               },
-              waitForNotesText: () => hydrator.waitForIdle(),
+              waitForNotesText: () => stores.notes.waitForIdle(),
             });
             assert.deepEqual(prefetched.failedKeys, []);
             assert.deepEqual(prefetched.refreshedKeys, [tasksKey]);
@@ -434,12 +485,7 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
       }
 
       // Changed Note text is on the device for offline reading and search.
-      const offline = await storage.cache.withDatabase((db) =>
-        db.getFirst<{ content: string }>(
-          'SELECT content FROM notes_offline_text WHERE note_id = ?',
-          [note.id],
-        ),
-      );
+      const offline = await stores.notes.readNote(note.id);
       assert.match(offline?.content ?? '', /7:40/);
 
       // The safe change reached the server.
@@ -454,12 +500,13 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
       assert.equal(await storage.durable.countPendingChanges(), 0);
     } finally {
       await engine.stop();
+      await stores.notes.waitForIdle();
       queryClient.clear();
     }
   });
 
   it('Storage shows Notes text and saves the cellular switch; Security syncs external lookups', async () => {
-    const breakdown = await loadStorageBreakdown(storage);
+    const breakdown = await loadStorageBreakdown(storage, stores.notes);
     assert.ok(breakdown.notesOfflineBytes > 0, 'Notes offline text is measured');
     assert.equal(breakdown.availableOfflineBytes, 0);
     assert.ok(breakdown.totalBytes >= breakdown.automaticCacheBytes + breakdown.notesOfflineBytes);
@@ -501,20 +548,12 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
       'Packing list',
       'Rain jacket and ferry tickets.',
     );
-    const singleHydrator = createOfflineNotesHydrator({
-      cacheStore: storage.cache,
-      apiClient: session.apiClient,
-      getCapabilities: () =>
-        withoutCapability(capabilities, MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT),
+    const hydrated = await stores.notes.hydrateAll({
+      capabilities: withoutCapability(capabilities, MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT),
     });
-    const hydrated = await singleHydrator.hydrateAll();
     assert.equal(hydrated.mode, 'single_fallback');
     assert.ok(hydrated.hydratedIds.includes(packingNote.id));
-    const packingText = await storage.cache.withDatabase((db) =>
-      db.getFirst<{ content: string }>('SELECT content FROM notes_offline_text WHERE note_id = ?', [
-        packingNote.id,
-      ]),
-    );
+    const packingText = await stores.notes.readNote(packingNote.id);
     assert.match(packingText?.content ?? '', /Rain jacket/);
 
     // drive_folder_summary: the folder size check says so instead of failing.
