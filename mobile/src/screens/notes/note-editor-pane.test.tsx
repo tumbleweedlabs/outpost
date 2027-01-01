@@ -570,7 +570,7 @@ describe('NoteEditorPane ⋯ menu', () => {
     expect(notify).toHaveBeenCalledWith('Duplicated “Launch plan”');
   });
 
-  it('opens offline notes from WorkspaceRuntimeProvider stores.notes without touching cacheStore for Notes while preserving cacheStore for NoteInfoPanel (#1773)', async () => {
+  it('opens offline notes from WorkspaceRuntimeProvider stores.notes without touching cacheStore for Notes while preserving cacheStore for AddToTasksSheet (#1773)', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'outpost-note-editor-pane-store-'));
     const { store: cacheStore } = await openCacheDatabase({
       dbPath: path.join(dir, 'cache.db'),
@@ -646,6 +646,12 @@ describe('NoteEditorPane ⋯ menu', () => {
         expect(mockDom.doc).toContain('Cached via stores.notes');
         // NoteEditorPane routed offline open + touchNoteOpened through stores.notes, never direct cacheStore.
         expect(directCacheSpy).not.toHaveBeenCalled();
+
+        // Add to Tasks still receives cacheStore from NoteEditorPane for the Tasks search path.
+        await fireEvent.press(screen.getByTestId('note-editor-menu'));
+        await fireEvent.press(await screen.findByTestId('note-actions-sheet-add-to-tasks'));
+        await fireEvent.press(await screen.findByTestId('add-to-tasks-existing-task'));
+        await waitFor(() => expect(directCacheSpy).toHaveBeenCalled());
       } finally {
         await view.unmount();
       }

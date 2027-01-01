@@ -253,15 +253,17 @@ export function createNoteRecoveryStorage(
         memoryFallbackActive = true;
         throw error;
       }
+      // `stores.notes` maintains its own session-scoped in-memory fallback overlay
+      // on guarded skips (`disk_full`, `teardown`, `aborted`), so defer reads back
+      // to `notesStore` rather than shadowing newer drafts from another adapter.
+      memoryFallbackActive = false;
       if (!outcome.ok) {
-        memoryFallbackActive = true;
         throw outcome.error instanceof Error
           ? outcome.error
           : new Error(
               `Recovery draft ${draft ? 'write' : 'clear'} skipped (${outcome.reason})`,
             );
       }
-      memoryFallbackActive = false;
     });
     chain = next.catch(() => undefined);
     return next;

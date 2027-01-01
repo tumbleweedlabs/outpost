@@ -10,7 +10,7 @@ import {
   json,
   type NotesQueueHarness,
 } from '@/queue/notes-queue-test-harness';
-import { createDiskFullGuard, openCacheDatabase } from '@/storage';
+import { createDiskFullGuard, openCacheDatabase, type CacheStore } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import {
   createNotesReadThroughStore,
@@ -1116,30 +1116,59 @@ describe('note editor controller', () => {
       expect(await recovery.readDraft()).toBeUndefined();
       expect(await notesStore.readRecoveryDraft('nte_plan')).toBeNull();
 
-      // 3. When stores.notes skips (e.g. disk_full, outcome.ok === false), writeDraft rejects
-      //    so createNoteSession marks local: 'failed', while retaining in-memory fallback.
-      const diskFullStore: NotesReadThroughStore = {
-        ...notesStore,
-        writeRecoveryDraft: async () => ({
-          ok: false,
-          skipped: true,
-          reason: 'disk_full',
-          error: new Error('SQLITE_FULL'),
-        }),
-        clearRecoveryDraft: async () => ({
-          ok: false,
-          skipped: true,
-          reason: 'disk_full',
-          error: new Error('SQLITE_FULL'),
-        }),
-      };
-      const fallbackRecovery = createNoteRecoveryStorage(diskFullStore, 'nte_plan');
-      await expect(fallbackRecovery.writeDraft(draft2)).rejects.toThrow('SQLITE_FULL');
-      expect(await fallbackRecovery.readDraft()).toEqual(draft2);
+      // 3. Real disk-full skip through stores.notes: writeDraft rejects so createNoteSession
+      //    marks local: 'failed', while stores.notes's own session-scoped in-memory fallback
+      //    serves reads (and never shadows newer drafts written through another adapter).
+      const dfDir = await mkdtemp(path.join(tmpdir(), 'outpost-note-controller-df-'));
+      const { store: dfRawCache } = await openCacheDatabase({
+        dbPath: path.join(dfDir, 'cache.db'),
+        driver: createNodeSqliteDriver(),
+      });
+      let simulateDiskFull = true;
+      const dfCache: CacheStore = Object.assign(Object.create(dfRawCache), {
+        withTransaction: <T,>(
+          fn: Parameters<CacheStore['withTransaction']>[0],
+          opts?: Parameters<CacheStore['withTransaction']>[1],
+        ) => {
+          if (simulateDiskFull) {
+            return Promise.reject(new Error('SQLITE_FULL: database or disk is full')) as Promise<T>;
+          }
+          return dfRawCache.withTransaction(fn, opts);
+        },
+      });
+      const dfCore = createStoreCoreBundle({
+        storage: { cache: dfCache } as never,
+        createDiskFullGuard: () => createDiskFullGuard(),
+        registerSessionTeardown: () => () => undefined,
+      });
+      const dfStore = createNotesReadThroughStore({
+        core: dfCore,
+        apiClient: server.apiClient,
+        backgroundApiClient: server.apiClient,
+      });
+      try {
+        const adapterA = createNoteRecoveryStorage(dfStore, 'nte_plan');
+        const adapterB = createNoteRecoveryStorage(dfStore, 'nte_plan');
 
-      // Clearing while disk is still full rejects too, and clears the in-memory fallback.
-      await expect(fallbackRecovery.clear()).rejects.toThrow('SQLITE_FULL');
-      expect(await fallbackRecovery.readDraft()).toBeUndefined();
+        await expect(adapterA.writeDraft(draft1)).rejects.toThrow('SQLITE_FULL');
+        expect(await adapterA.readDraft()).toEqual(draft1);
+        expect(await dfStore.readRecoveryDraft('nte_plan')).toEqual(draft1);
+
+        // Disk recovers and another adapter saves a newer draft: adapterA must see draft2, not stale draft1.
+        simulateDiskFull = false;
+        await adapterB.writeDraft(draft2);
+        expect(await adapterA.readDraft()).toEqual(draft2);
+
+        // Clearing while disk is full again rejects too, and clears the real store's fallback.
+        simulateDiskFull = true;
+        await expect(adapterA.clear()).rejects.toThrow('SQLITE_FULL');
+        expect(await adapterA.readDraft()).toBeUndefined();
+        expect(await dfStore.readRecoveryDraft('nte_plan')).toBeNull();
+      } finally {
+        await dfCore.queue.teardown();
+        await dfRawCache.close();
+        await rm(dfDir, { recursive: true, force: true });
+      }
     } finally {
       await storeFixture.cleanup();
     }
@@ -1148,72 +1177,180 @@ describe('note editor controller', () => {
   it('prevents a slow live getNote write-through from overwriting a newer committed save or resurrecting a deleted note (#1773)', async () => {
     const storeFixture = await openTestNotesStore('outpost-note-controller-fences-', server);
     const { notesStore, core } = storeFixture;
-    let releaseGet: (() => void) | undefined;
+    let releaseGet1: (() => void) | undefined;
+    let releaseGet2: (() => void) | undefined;
     try {
+      // Case 1: Concurrent delete while getNote is in flight — pre-dispatch fenceToken drops the stale GET write-through.
       server.seed({
-        id: 'nte_plan',
-        title: 'Plan',
+        id: 'nte_del_race',
+        title: 'Delete Race',
         content: 'Stale GET body',
         parentId: 'itm_root',
       });
       await notesStore.upsertOfflineNotes([
         {
-          noteId: 'nte_plan',
-          title: 'Plan',
-          name: 'Plan.md',
-          path: 'Notes/Plan.md',
-          relPath: 'Plan.md',
+          noteId: 'nte_del_race',
+          title: 'Delete Race',
+          name: 'Delete Race.md',
+          path: 'Notes/Delete Race.md',
+          relPath: 'Delete Race.md',
           parentId: 'itm_root',
           noteFolderId: 'itm_root',
           inNoteFolder: true,
           content: 'Cached v1',
-          etag: '"nte_plan-v1"',
+          etag: '"nte_del_race-v1"',
           modifiedAt: '2026-12-20T09:00:00Z',
         },
       ]);
 
-      const getGate = new Promise<void>((resolve) => {
-        releaseGet = resolve;
+      const getGate1 = new Promise<void>((resolve) => {
+        releaseGet1 = resolve;
       });
-      let getStarted = false;
-      const baseTransport = {
-        getNote: async (id: string, signal?: AbortSignal) => {
-          getStarted = true;
-          await getGate;
-          const res = await server.apiClient.GET('/api/v1/notes/{id}', {
-            signal,
-            params: { path: { id } },
-          });
-          return res.data!;
-        },
-        saveNote: async () => {
-          throw new Error('unused');
-        },
-        renameNote: async () => {
-          throw new Error('unused');
-        },
-        createNote: async () => {
-          throw new Error('unused');
+      let get1Started = false;
+      let resolveWrite1Called!: () => void;
+      const write1Called = new Promise<void>((resolve) => {
+        resolveWrite1Called = resolve;
+      });
+      const spiedStore1: NotesReadThroughStore = {
+        ...notesStore,
+        writeNoteDocument: async (doc, opts) => {
+          const result = await notesStore.writeNoteDocument(doc, opts);
+          if (doc.id === 'nte_del_race') resolveWrite1Called();
+          return result;
         },
       };
 
-      const controller = make({
-        notesStore,
-        createTransport: () => baseTransport as never,
+      const controller1 = make({
+        target: { kind: 'note', noteId: 'nte_del_race', title: 'Delete Race' },
+        notesStore: spiedStore1,
+        createTransport: () =>
+          ({
+            getNote: async (id: string, signal?: AbortSignal) => {
+              get1Started = true;
+              await getGate1;
+              const res = await server.apiClient.GET('/api/v1/notes/{id}', {
+                signal,
+                params: { path: { id } },
+              });
+              return res.data!;
+            },
+            saveNote: async () => {
+              throw new Error('unused');
+            },
+            renameNote: async () => {
+              throw new Error('unused');
+            },
+            createNote: async () => {
+              throw new Error('unused');
+            },
+          }) as never,
       });
-      await until(() => controller.getSnapshot().phase === 'ready', 'instant open');
-      await until(() => getStarted, 'getNote in flight');
+      await until(() => controller1.getSnapshot().phase === 'ready', 'instant open (delete case)');
+      await until(() => get1Started, 'getNote 1 in flight');
 
-      // While getNote is in flight, the note is deleted & fenced in stores.notes.
-      await notesStore.evictNotes(['nte_plan'], { fence: true });
-      expect(await notesStore.readNote('nte_plan')).toBeNull();
+      await notesStore.evictNotes(['nte_del_race'], { fence: true });
+      expect(await notesStore.readNote('nte_del_race')).toBeNull();
 
-      // Release slow getNote -> pre-dispatch fenceToken drops the write-through.
-      releaseGet?.();
+      releaseGet1?.();
+      await write1Called;
       await core.queue.drain();
-      expect(await notesStore.readNote('nte_plan')).toBeNull();
+      expect(await notesStore.readNote('nte_del_race')).toBeNull();
+
+      // Case 2: Newer committed save while getNote is in flight — pre-dispatch write-order token drops the stale GET write-through.
+      server.seed({
+        id: 'nte_save_race',
+        title: 'Save Race',
+        content: 'Stale GET body',
+        parentId: 'itm_root',
+      });
+      await notesStore.upsertOfflineNotes([
+        {
+          noteId: 'nte_save_race',
+          title: 'Save Race',
+          name: 'Save Race.md',
+          path: 'Notes/Save Race.md',
+          relPath: 'Save Race.md',
+          parentId: 'itm_root',
+          noteFolderId: 'itm_root',
+          inNoteFolder: true,
+          content: 'Cached v1',
+          etag: '"nte_save_race-v1"',
+          modifiedAt: '2026-12-20T09:00:00Z',
+        },
+      ]);
+
+      const getGate2 = new Promise<void>((resolve) => {
+        releaseGet2 = resolve;
+      });
+      let get2Started = false;
+      let resolveWrite2Called!: () => void;
+      const write2Called = new Promise<void>((resolve) => {
+        resolveWrite2Called = resolve;
+      });
+      const spiedStore2: NotesReadThroughStore = {
+        ...notesStore,
+        writeNoteDocument: async (doc, opts) => {
+          const result = await notesStore.writeNoteDocument(doc, opts);
+          if (doc.id === 'nte_save_race') resolveWrite2Called();
+          return result;
+        },
+      };
+
+      const controller2 = make({
+        target: { kind: 'note', noteId: 'nte_save_race', title: 'Save Race' },
+        notesStore: spiedStore2,
+        createTransport: () =>
+          ({
+            getNote: async (id: string, signal?: AbortSignal) => {
+              get2Started = true;
+              await getGate2;
+              const res = await server.apiClient.GET('/api/v1/notes/{id}', {
+                signal,
+                params: { path: { id } },
+              });
+              return res.data!;
+            },
+            saveNote: async () => {
+              throw new Error('unused');
+            },
+            renameNote: async () => {
+              throw new Error('unused');
+            },
+            createNote: async () => {
+              throw new Error('unused');
+            },
+          }) as never,
+      });
+      await until(() => controller2.getSnapshot().phase === 'ready', 'instant open (save case)');
+      await until(() => get2Started, 'getNote 2 in flight');
+
+      await notesStore.writeNoteDocument(
+        {
+          id: 'nte_save_race',
+          title: 'Save Race',
+          name: 'Save Race.md',
+          path: 'Notes/Save Race.md',
+          rel_path: 'Save Race.md',
+          parent_id: 'itm_root',
+          note_folder_id: 'itm_root',
+          in_note_folder: true,
+          content: 'Newer committed save body',
+          etag: '"nte_save_race-v2"',
+          modified_at: '2026-12-20T10:00:00Z',
+          size_bytes: 25,
+        },
+        { confirmedMutation: true },
+      );
+
+      releaseGet2?.();
+      await write2Called;
+      await core.queue.drain();
+      const preserved = await notesStore.readNote('nte_save_race');
+      expect(preserved?.content).toBe('Newer committed save body');
+      expect(preserved?.etag).toBe('"nte_save_race-v2"');
     } finally {
-      releaseGet?.();
+      releaseGet1?.();
+      releaseGet2?.();
       await storeFixture.cleanup();
     }
   });
