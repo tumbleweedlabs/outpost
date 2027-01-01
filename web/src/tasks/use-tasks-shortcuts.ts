@@ -50,6 +50,7 @@ export function useTasksShortcuts({
   undoPending,
   undoSettleSeq,
   lastUndoSucceededRef,
+  moveEpochRef,
   surfaceRef,
   quickAddInputRef,
   actionExtensions,
@@ -79,6 +80,7 @@ export function useTasksShortcuts({
   undoPending: boolean;
   undoSettleSeq: number;
   lastUndoSucceededRef: React.RefObject<boolean>;
+  moveEpochRef: React.RefObject<number>;
   surfaceRef: React.RefObject<HTMLDivElement | null>;
   quickAddInputRef: React.RefObject<HTMLInputElement | null>;
   actionExtensions: TaskActionExtensions;
@@ -176,6 +178,15 @@ export function useTasksShortcuts({
 
   const queuedUndoMoveRef = useRef<QueuedTaskMove | null>(null);
 
+  // Clear any queued post-undo move when Tasks unmounts or hides inside React <Activity> (#1424)
+  // so it never fires unexpectedly when the user returns later.
+  useEffect(
+    () => () => {
+      queuedUndoMoveRef.current = null;
+    },
+    [],
+  );
+
   const executeKeyboardReorderVertical = useCallback(
     (task: Task, direction: 'up' | 'down') => {
       const col = columns.find((c) => c.id === task.column_id);
@@ -217,6 +228,7 @@ export function useTasksShortcuts({
         movePending,
         undoInFlight: undoInFlightRef.current,
         undoPending,
+        moveEpoch: moveEpochRef.current,
         activeTask,
         command: { type: 'reorder-vertical', direction },
       });
@@ -230,6 +242,7 @@ export function useTasksShortcuts({
     [
       activeTask,
       executeKeyboardReorderVertical,
+      moveEpochRef,
       moveInFlightRef,
       movePending,
       undoInFlightRef,
@@ -244,6 +257,7 @@ export function useTasksShortcuts({
         movePending,
         undoInFlight: undoInFlightRef.current,
         undoPending,
+        moveEpoch: moveEpochRef.current,
         activeTask,
         command: { type: 'move-column', direction },
       });
@@ -257,6 +271,7 @@ export function useTasksShortcuts({
     [
       activeTask,
       executeKeyboardMoveColumn,
+      moveEpochRef,
       moveInFlightRef,
       movePending,
       undoInFlightRef,
@@ -275,6 +290,7 @@ export function useTasksShortcuts({
       undoInFlight: undoInFlightRef.current,
       undoPending,
       lastUndoSucceeded: lastUndoSucceededRef.current,
+      moveEpoch: moveEpochRef.current,
       blocked: overlayPaused || isArchiveOrTrash || isPhone || selection.count > 1,
       activeID,
       activeTask,
@@ -299,6 +315,7 @@ export function useTasksShortcuts({
     isArchiveOrTrash,
     isPhone,
     lastUndoSucceededRef,
+    moveEpochRef,
     moveInFlightRef,
     movePending,
     overlayPaused,

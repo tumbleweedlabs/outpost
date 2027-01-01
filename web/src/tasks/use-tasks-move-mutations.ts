@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef } from 'react';
 import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
 import { formatDueDate } from './api/format';
@@ -14,44 +14,34 @@ export function useTasksMoveMutations({
   today,
   tasks,
   selection,
+  selectionRef,
   moveTask,
   toggleDone,
+  runTrackedUndo,
+  bumpMoveEpoch,
 }: {
   userID: string;
   timezone: string;
   today: string;
   tasks: readonly Task[];
   selection?: SelectionController<Task>;
+  selectionRef?: React.RefObject<SelectionController<Task>>;
   moveTask: ReturnType<typeof useMoveTask>;
   toggleDone: ReturnType<typeof useToggleTaskDone>;
+  runTrackedUndo?: (run: () => Promise<boolean>) => void;
+  bumpMoveEpoch?: () => void;
 }) {
   const moveInFlightRef = useRef(false);
-  const undoInFlightCountRef = useRef(0);
-  const undoInFlightRef = useRef(false);
-  const lastUndoSucceededRef = useRef(false);
-  const [undoPending, setUndoPending] = useState(false);
-  const [undoSettleSeq, setUndoSettleSeq] = useState(0);
-
-  const runTrackedUndo = useCallback((run: () => Promise<boolean>) => {
-    undoInFlightCountRef.current += 1;
-    undoInFlightRef.current = true;
-    lastUndoSucceededRef.current = false;
-    setUndoPending(true);
-    void (async () => {
-      let succeeded = false;
-      try {
-        succeeded = await run();
-      } finally {
-        undoInFlightCountRef.current = Math.max(0, undoInFlightCountRef.current - 1);
-        if (undoInFlightCountRef.current === 0) {
-          undoInFlightRef.current = false;
-          lastUndoSucceededRef.current = succeeded;
-          setUndoPending(false);
-          setUndoSettleSeq((n) => n + 1);
-        }
+  const executeUndo = useCallback(
+    (run: () => Promise<boolean>) => {
+      if (runTrackedUndo) {
+        runTrackedUndo(run);
+      } else {
+        void run();
       }
-    })();
-  }, []);
+    },
+    [runTrackedUndo],
+  );
 
   const handleDropMoveTask = useCallback(
     (
@@ -76,6 +66,7 @@ export function useTasksMoveMutations({
       const prevAfterID = prevIndex > 0 ? sameColCards[prevIndex - 1]?.id : undefined;
 
       // Optimistic order/column update + concurrency-safe rollback happen inside useMoveTask.
+      bumpMoveEpoch?.();
       moveInFlightRef.current = true;
 
       void moveTask
@@ -128,13 +119,16 @@ export function useTasksMoveMutations({
               action: {
                 label: 'Undo',
                 run: () => {
+                  const initialSelection = selectionRef?.current ?? selection;
+                  const priorAnchor = initialSelection?.anchor;
+                  const priorSize = initialSelection?.selectedIds.size;
                   const undoNeighbor = prevBeforeID
                     ? { before_id: prevBeforeID }
                     : prevAfterID
                       ? { after_id: prevAfterID }
                       : {};
                   if (checkedOff) {
-                    runTrackedUndo(async () => {
+                    executeUndo(async () => {
                       try {
                         const restored = await toggleDone.mutateAsync({
                           task: updated,
@@ -153,8 +147,14 @@ export function useTasksMoveMutations({
                             // Neighbor may have moved; task is already restored to its column.
                           }
                         }
-                        if (options?.keepFocus) {
-                          selection?.setSingle(task.id);
+                        const currentSelection = selectionRef?.current ?? selection;
+                        if (
+                          options?.keepFocus &&
+                          currentSelection &&
+                          currentSelection.anchor === priorAnchor &&
+                          currentSelection.selectedIds.size === priorSize
+                        ) {
+                          currentSelection.setSingle(task.id);
                           focusTaskElement(task.id);
                         }
                         announceTaskAction(`Undid move of ${task.ref}`);
@@ -170,7 +170,7 @@ export function useTasksMoveMutations({
                     });
                     return;
                   }
-                  runTrackedUndo(async () => {
+                  executeUndo(async () => {
                     try {
                       const fresh = await getTaskRequest(task.id, timezone);
                       try {
@@ -182,8 +182,14 @@ export function useTasksMoveMutations({
                       } catch {
                         await moveTask.mutateAsync({ task: fresh, column_id: prevColID });
                       }
-                      if (options?.keepFocus) {
-                        selection?.setSingle(task.id);
+                      const currentSelection = selectionRef?.current ?? selection;
+                      if (
+                        options?.keepFocus &&
+                        currentSelection &&
+                        currentSelection.anchor === priorAnchor &&
+                        currentSelection.selectedIds.size === priorSize
+                      ) {
+                        currentSelection.setSingle(task.id);
                         focusTaskElement(task.id);
                       }
                       announceTaskAction(`Undid move of ${task.ref}`);
@@ -213,7 +219,17 @@ export function useTasksMoveMutations({
           moveInFlightRef.current = false;
         });
     },
-    [moveTask, runTrackedUndo, selection, tasks, timezone, today, toggleDone],
+    [
+      bumpMoveEpoch,
+      executeUndo,
+      moveTask,
+      selection,
+      selectionRef,
+      tasks,
+      timezone,
+      today,
+      toggleDone,
+    ],
   );
 
   const handleMakeSubtask = useCallback(
@@ -228,6 +244,7 @@ export function useTasksMoveMutations({
       ) {
         return;
       }
+      bumpMoveEpoch?.();
       const prevColID = source.column_id;
       const sameColCards = tasks.filter(
         (t) => !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === prevColID,
@@ -265,7 +282,10 @@ export function useTasksMoveMutations({
                 action: {
                   label: 'Undo',
                   run: () => {
-                    runTrackedUndo(async () => {
+                    const initialSelection = selectionRef?.current ?? selection;
+                    const priorAnchor = initialSelection?.anchor;
+                    const priorSize = initialSelection?.selectedIds.size;
+                    executeUndo(async () => {
                       try {
                         const freshSource = await getTaskRequest(source.id, timezone);
                         const undoNeighbor = prevBeforeID
@@ -294,7 +314,14 @@ export function useTasksMoveMutations({
                             parent_id: source.id,
                           });
                         }
-                        selection?.setSingle(source.id);
+                        const currentSelection = selectionRef?.current ?? selection;
+                        if (
+                          currentSelection &&
+                          currentSelection.anchor === priorAnchor &&
+                          currentSelection.selectedIds.size === priorSize
+                        ) {
+                          currentSelection.setSingle(source.id);
+                        }
                         announceTaskAction(`Restored ${source.ref} as a top-level task`);
                         return true;
                       } catch (err) {
@@ -321,7 +348,7 @@ export function useTasksMoveMutations({
         );
       })();
     },
-    [moveTask, runTrackedUndo, selection, tasks, timezone],
+    [bumpMoveEpoch, executeUndo, moveTask, selection, selectionRef, tasks, timezone],
   );
 
   const handlePromoteSubtask = useCallback(
@@ -331,6 +358,7 @@ export function useTasksMoveMutations({
       neighbor?: { before_id?: string; after_id?: string },
     ) => {
       if (!subtask.parent_id || isOptimisticTaskID(subtask.id)) return;
+      bumpMoveEpoch?.();
       const origParentID = subtask.parent_id;
       const wasCompleted = Boolean(subtask.completed_at);
       const parentTask = tasks.find((t) => t.id === origParentID);
@@ -360,7 +388,7 @@ export function useTasksMoveMutations({
               action: {
                 label: 'Undo',
                 run: () => {
-                  runTrackedUndo(async () => {
+                  executeUndo(async () => {
                     try {
                       const fresh = await getTaskRequest(subtask.id, timezone);
                       const undoNeighbor = prevSubBeforeID
@@ -413,7 +441,7 @@ export function useTasksMoveMutations({
         },
       );
     },
-    [moveTask, runTrackedUndo, selection, tasks, timezone, toggleDone],
+    [bumpMoveEpoch, executeUndo, moveTask, selection, tasks, timezone, toggleDone],
   );
 
   const handleMakeTask = useCallback(
@@ -425,10 +453,6 @@ export function useTasksMoveMutations({
 
   return {
     moveInFlightRef,
-    undoInFlightRef,
-    undoPending,
-    undoSettleSeq,
-    lastUndoSucceededRef,
     handleDropMoveTask,
     handleMakeSubtask,
     handlePromoteSubtask,

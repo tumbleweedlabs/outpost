@@ -307,6 +307,7 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
         movePending: false,
         undoInFlight: false,
         undoPending: false,
+        moveEpoch: 1,
         activeTask,
         command: moveRight,
       }),
@@ -319,6 +320,7 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
         movePending: true,
         undoInFlight: false,
         undoPending: false,
+        moveEpoch: 1,
         activeTask,
         command: moveRight,
       }),
@@ -331,6 +333,7 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
         movePending: true,
         undoInFlight: false,
         undoPending: false,
+        moveEpoch: 1,
         activeTask,
         command: moveRight,
       }),
@@ -343,10 +346,11 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
         movePending: false,
         undoInFlight: true,
         undoPending: true,
+        moveEpoch: 3,
         activeTask,
         command: moveRight,
       }),
-    ).toEqual({ type: 'queue', queued: { taskID: 'tsk_1', command: moveRight } });
+    ).toEqual({ type: 'queue', queued: { taskID: 'tsk_1', command: moveRight, epoch: 3 } });
 
     expect(
       decideKeyboardMoveAction({
@@ -354,10 +358,11 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
         movePending: true,
         undoInFlight: true,
         undoPending: true,
+        moveEpoch: 3,
         activeTask,
         command: reorderDown,
       }),
-    ).toEqual({ type: 'queue', queued: { taskID: 'tsk_1', command: reorderDown } });
+    ).toEqual({ type: 'queue', queued: { taskID: 'tsk_1', command: reorderDown, epoch: 3 } });
 
     // Subtasks and missing selection are always dropped.
     expect(
@@ -366,6 +371,7 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
         movePending: false,
         undoInFlight: true,
         undoPending: true,
+        moveEpoch: 3,
         activeTask: subtask,
         command: moveRight,
       }),
@@ -373,7 +379,7 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
   });
 
   it('waits until Undo settles, executes on success, and discards on failure or context change', () => {
-    const queued: QueuedTaskMove = { taskID: 'tsk_1', command: moveRight };
+    const queued: QueuedTaskMove = { taskID: 'tsk_1', command: moveRight, epoch: 3 };
     const base = {
       queued,
       moveInFlight: false,
@@ -381,6 +387,7 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
       undoInFlight: false,
       undoPending: false,
       lastUndoSucceeded: true,
+      moveEpoch: 3,
       blocked: false,
       activeID: 'tsk_1',
       activeTask,
@@ -395,8 +402,9 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
     expect(resolveQueuedKeyboardMove({ ...base, movePending: true })).toBe('wait');
     expect(resolveQueuedKeyboardMove(base)).toBe('execute');
 
-    // Discards when Undo failed.
+    // Discards when Undo failed or another move/toggle started while queued.
     expect(resolveQueuedKeyboardMove({ ...base, lastUndoSucceeded: false })).toBe('discard');
+    expect(resolveQueuedKeyboardMove({ ...base, moveEpoch: 4 })).toBe('discard');
     // Discards when overlay/phone/archive/bulk-selection blocks shortcuts (even mid-undo).
     expect(resolveQueuedKeyboardMove({ ...base, undoPending: true, blocked: true })).toBe(
       'discard',
@@ -415,7 +423,7 @@ describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
     expect(
       resolveQueuedKeyboardMove({
         ...base,
-        queued: { taskID: 'tsk_1', command: reorderDown },
+        queued: { taskID: 'tsk_1', command: reorderDown, epoch: 3 },
         canReorderVertical: false,
       }),
     ).toBe('discard');

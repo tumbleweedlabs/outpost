@@ -41,6 +41,7 @@ export type TaskReorderCommand =
 export type QueuedTaskMove = {
   readonly taskID: string;
   readonly command: TaskReorderCommand;
+  readonly epoch: number;
 };
 
 export type KeyboardMoveGuardAction =
@@ -58,16 +59,18 @@ export function decideKeyboardMoveAction(params: {
   movePending: boolean;
   undoInFlight: boolean;
   undoPending: boolean;
+  moveEpoch: number;
   activeTask: Pick<Task, 'id' | 'parent_id'> | undefined;
   command: TaskReorderCommand;
 }): KeyboardMoveGuardAction {
-  const { moveInFlight, movePending, undoInFlight, undoPending, activeTask, command } = params;
+  const { moveInFlight, movePending, undoInFlight, undoPending, moveEpoch, activeTask, command } =
+    params;
   if (!activeTask || activeTask.parent_id) return { type: 'drop' };
   // Preserve duplicate/overlap suppression while a regular keyboard move is in flight.
   if (moveInFlight) return { type: 'drop' };
   // Queue the latest shortcut pressed while an Undo round-trip is still settling.
   if (undoInFlight || undoPending) {
-    return { type: 'queue', queued: { taskID: activeTask.id, command } };
+    return { type: 'queue', queued: { taskID: activeTask.id, command, epoch: moveEpoch } };
   }
   if (movePending) return { type: 'drop' };
   return { type: 'run' };
@@ -85,6 +88,7 @@ export function resolveQueuedKeyboardMove(params: {
   undoInFlight: boolean;
   undoPending: boolean;
   lastUndoSucceeded: boolean;
+  moveEpoch: number;
   blocked: boolean;
   activeID: string | null;
   activeTask: Pick<Task, 'id' | 'parent_id'> | undefined;
@@ -98,6 +102,7 @@ export function resolveQueuedKeyboardMove(params: {
     undoInFlight,
     undoPending,
     lastUndoSucceeded,
+    moveEpoch,
     blocked,
     activeID,
     activeTask,
@@ -105,7 +110,7 @@ export function resolveQueuedKeyboardMove(params: {
     canMoveColumn,
   } = params;
   if (!queued) return 'idle';
-  if (blocked || activeID !== queued.taskID) return 'discard';
+  if (blocked || activeID !== queued.taskID || moveEpoch !== queued.epoch) return 'discard';
   if (undoInFlight || undoPending || moveInFlight || movePending) return 'wait';
   if (!lastUndoSucceeded) return 'discard';
   if (!activeTask || activeTask.id !== queued.taskID || activeTask.parent_id) return 'discard';

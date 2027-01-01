@@ -400,6 +400,7 @@ export function TasksPage({
     undoPending: mutations.undoPending,
     undoSettleSeq: mutations.undoSettleSeq,
     lastUndoSucceededRef: mutations.lastUndoSucceededRef,
+    moveEpochRef: mutations.moveEpochRef,
     surfaceRef,
     quickAddInputRef,
     actionExtensions,
