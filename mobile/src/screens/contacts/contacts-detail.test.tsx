@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { APIError, createOutpostClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
@@ -7,7 +11,13 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth';
 import { PREFERENCES_QUERY_KEY } from '@/calendar-primitives/calendars';
+import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type MobileAppStores,
+} from '@/core';
 import * as AuthorizedImageModule from '@/core/AuthorizedImage';
+import { DEFAULT_APP_PREFERENCES } from '@/core/runtime/app-stores';
 import {
   OverlayDetailHost,
   openInAppLink,
@@ -15,6 +25,9 @@ import {
   resetLinkRouter,
   takePendingComposerRequest,
 } from '@/navigation';
+import { createDiskFullGuard, listRecentOpenedItems, openCacheDatabase } from '@/storage';
+import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider, type ModePreference, type SurfaceStyle } from '@/theme';
 
@@ -3094,4 +3107,342 @@ describe('ContactsScreen detail CRUD, delete confirmations, Undo toast, Trash, a
       }
     },
   );
+
+  it('projects ContactEditorSheet create/edit and ContactsScreen delete, Undo restore, and Trash restore through activeWorkspace.stores.contacts while retaining recordRecentOpenedItem', async () => {
+    const metrics = mockViewport(1180, 820);
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-contacts-detail-store-'));
+    const driver = createNodeSqliteDriver();
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver,
+    });
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+
+    const books: AddressBook[] = [
+      makeBook({ id: 'ab_personal', name: 'Personal', writable: true, photos_writable: true }),
+    ];
+    let detailsById: Record<string, ContactDetail> = {
+      cnt_ada: makeDetail({
+        id: 'cnt_ada',
+        address_book_id: 'ab_personal',
+        display_name: 'Ada Lovelace',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        email: 'ada@example.com',
+        etag: '"etag-ada-v1"',
+        following_task_count: 0,
+      }),
+    };
+    let trashItems: {
+      id: string;
+      address_book_id: string;
+      address_book_name: string;
+      display_name: string;
+      organization: string;
+      deleted_at: string;
+    }[] = [
+      {
+        id: 'tr_babbage',
+        address_book_id: 'ab_personal',
+        address_book_name: 'Personal',
+        display_name: 'Charles Babbage',
+        organization: 'Difference Engine',
+        deleted_at: '2026-12-18T00:00:00Z',
+      },
+    ];
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url);
+      const method = req.method.toUpperCase();
+      const rawBody = method !== 'GET' ? await req.text() : '';
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : undefined;
+
+      if (method === 'GET' && url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: books, has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && /^\/api\/v1\/address-books\/[^/]+\/groups$/.test(url.pathname)) {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/contacts' ||
+          url.pathname === '/api/v1/address-books/ab_personal/contacts')
+      ) {
+        return jsonResponse({
+          items: Object.values(detailsById),
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/contacts/index' ||
+          url.pathname === '/api/v1/address-books/ab_personal/contacts/index')
+      ) {
+        return jsonResponse({
+          total_count: Object.keys(detailsById).length,
+          sections: [],
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/sync/connections') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/mail/accounts') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/mail/vips') {
+        return jsonResponse({ items: [], resolved_emails: [] });
+      }
+      if (method === 'GET' && /^\/api\/v1\/contacts\/[^/]+\/groups$/.test(url.pathname)) {
+        return jsonResponse({
+          items: [],
+          inline_categories: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/tasks') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/contacts/trash') {
+        return jsonResponse({
+          items: trashItems,
+          retention_days: 30,
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (method === 'POST' && url.pathname === '/api/v1/address-books/ab_personal/contacts') {
+        const created = makeDetail({
+          id: 'cnt_grace',
+          address_book_id: 'ab_personal',
+          first_name: String(body?.first_name ?? 'Grace'),
+          last_name: String(body?.last_name ?? 'Hopper'),
+          display_name: 'Grace Hopper',
+          email: 'grace@navy.mil',
+          etag: '"etag-grace-1"',
+          details: [{ kind: 'EMAIL', line: 10, label: 'Work', value: 'grace@navy.mil' }],
+        });
+        detailsById = { ...detailsById, [created.id]: created };
+        return jsonResponse(created, 201, { ETag: created.etag });
+      }
+      const detailMatch = /^\/api\/v1\/contacts\/([^/]+)$/.exec(url.pathname);
+      if (method === 'GET' && detailMatch) {
+        const card = detailsById[detailMatch[1]!];
+        if (!card) return jsonResponse({ title: 'Not found' }, 404);
+        return jsonResponse(card, 200, { ETag: card.etag });
+      }
+      if (method === 'PATCH' && detailMatch) {
+        const id = detailMatch[1]!;
+        const existing = detailsById[id];
+        if (!existing) return jsonResponse({ title: 'Not found' }, 404);
+        const updated: ContactDetail = {
+          ...existing,
+          first_name: typeof body?.first_name === 'string' ? body.first_name : existing.first_name,
+          display_name:
+            typeof body?.first_name === 'string'
+              ? `${body.first_name} ${existing.last_name}`.trim()
+              : existing.display_name,
+          etag: '"etag-grace-2"',
+        };
+        detailsById = { ...detailsById, [id]: updated };
+        return jsonResponse(updated, 200, { ETag: updated.etag });
+      }
+      if (method === 'DELETE' && detailMatch) {
+        const id = detailMatch[1]!;
+        const removed = detailsById[id];
+        if (removed) {
+          const next = { ...detailsById };
+          delete next[id];
+          detailsById = next;
+          trashItems = [
+            {
+              id,
+              address_book_id: removed.address_book_id,
+              address_book_name: 'Personal',
+              display_name: removed.display_name ?? removed.first_name,
+              organization: removed.organization ?? '',
+              deleted_at: '2026-12-20T00:00:00Z',
+            },
+            ...trashItems,
+          ];
+        }
+        return jsonResponse(undefined, 204);
+      }
+      const restoreMatch = /^\/api\/v1\/contacts\/trash\/([^/]+)\/restore$/.exec(url.pathname);
+      if (method === 'POST' && restoreMatch) {
+        const trashId = restoreMatch[1]!;
+        trashItems = trashItems.filter((t) => t.id !== trashId);
+        const restoredId = trashId === 'cnt_ada' ? 'cnt_ada_restored' : 'cnt_babbage_restored';
+        const restored =
+          trashId === 'cnt_ada'
+            ? makeDetail({
+                id: restoredId,
+                address_book_id: 'ab_personal',
+                display_name: 'Ada Lovelace',
+                first_name: 'Ada',
+                last_name: 'Lovelace',
+                email: 'ada@example.com',
+                etag: '"etag-ada-restored"',
+              })
+            : makeDetail({
+                id: restoredId,
+                address_book_id: 'ab_personal',
+                display_name: 'Charles Babbage',
+                first_name: 'Charles',
+                last_name: 'Babbage',
+                email: 'charles@example.com',
+                etag: '"etag-babbage-restored"',
+              });
+        detailsById = { ...detailsById, [restored.id]: restored };
+        return jsonResponse(restored, 200, { ETag: restored.etag });
+      }
+      return jsonResponse({ title: `Not found: ${method} ${url.pathname}` }, 404);
+    };
+
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+      auth: { mode: 'bearer', getAccessToken: async () => 'test-token' },
+    });
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'test-token',
+        fetchImpl: fakeFetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient },
+      activeWorkspace: {
+        storage: {
+          cache: cacheStore,
+          layout: { automaticCacheDir: path.join(dir, 'automatic-cache') },
+        } as never,
+        stores: stores as unknown as MobileAppStores,
+      },
+    });
+
+    const view = await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <SafeAreaProvider initialMetrics={metrics}>
+          <QueryClientProvider client={queryClient}>
+            <ThemeProvider initialMode="light">
+              <ContactsScreen
+                apiClient={apiClient}
+                capabilities={[MOBILE_CAPABILITIES.UNIFIED_CONTACTS]}
+                instanceUrl="https://outpost.example.test"
+              />
+              <ToastHost reduceMotion />
+            </ThemeProvider>
+          </QueryClientProvider>
+        </SafeAreaProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('contact-row-cnt_ada')).toBeTruthy();
+        expect(screen.getByTestId('contact-detail-name').props.children).toBe('Ada Lovelace');
+      });
+
+      // 1) Selecting Ada records recent activity on cacheStore via recordRecentOpenedItem.
+      await fireEvent.press(screen.getByTestId('contact-row-cnt_ada'));
+      await waitFor(async () => {
+        const recents = await listRecentOpenedItems(cacheStore, { pillar: 'contacts' });
+        expect(recents.some((r) => r.itemId === 'cnt_ada')).toBe(true);
+      });
+
+      // 2) Create a new contact via ContactEditorSheet -> projects atomically to bulk + FTS5 via activeWorkspace.stores.contacts.
+      await fireEvent.press(screen.getByTestId('contacts-new-button'));
+      await fireEvent.changeText(screen.getByTestId('contact-editor-first_name'), 'Grace');
+      await fireEvent.changeText(screen.getByTestId('contact-editor-last_name'), 'Hopper');
+      await fireEvent.press(screen.getByTestId('contact-editor-save'));
+
+      await waitFor(async () => {
+        const cached = await stores.contacts.readContact('cnt_grace');
+        expect(cached?.etag).toBe('"etag-grace-1"');
+        const hits = await stores.search.searchContacts('Grace');
+        expect(hits.some((h) => h.contactId === 'cnt_grace')).toBe(true);
+      });
+
+      // 3) Edit Grace via ContactEditorSheet -> projects updated display name & ETag atomically to bulk + FTS5.
+      await waitFor(() => {
+        expect(screen.getByTestId('contact-action-edit')).toBeTruthy();
+      });
+      await fireEvent.press(screen.getByTestId('contact-action-edit'));
+      await fireEvent.changeText(screen.getByTestId('contact-editor-first_name'), 'Admiral');
+      await fireEvent.press(screen.getByTestId('contact-editor-save'));
+
+      await waitFor(async () => {
+        const cached = await stores.contacts.readContact('cnt_grace');
+        expect(cached?.etag).toBe('"etag-grace-2"');
+        expect(cached?.displayName).toBe('Admiral Hopper');
+        const hits = await stores.search.searchContacts('Admiral');
+        expect(hits.some((h) => h.contactId === 'cnt_grace')).toBe(true);
+      });
+
+      // 4) Single delete Ada -> evicts bulk + FTS5 + recent_opened_items atomically; Undo restores under server-reassigned ID!
+      await fireEvent.press(screen.getByTestId('contact-row-cnt_ada'));
+      await waitFor(() => {
+        expect(screen.getByTestId('contact-detail-name').props.children).toBe('Ada Lovelace');
+      });
+      await fireEvent.press(screen.getByTestId('contact-action-delete'));
+
+      await waitFor(async () => {
+        expect(await stores.contacts.readContact('cnt_ada')).toBeNull();
+        expect(await stores.search.searchContacts('Ada')).toEqual([]);
+        const recents = await listRecentOpenedItems(cacheStore, { pillar: 'contacts' });
+        expect(recents.some((r) => r.itemId === 'cnt_ada')).toBe(false);
+        expect(screen.getByText('Undo')).toBeTruthy();
+      });
+
+      await fireEvent.press(screen.getByText('Undo'));
+      await waitFor(async () => {
+        const restored = await stores.contacts.readContact('cnt_ada_restored');
+        expect(restored?.etag).toBe('"etag-ada-restored"');
+        const hits = await stores.search.searchContacts('Ada');
+        expect(hits.some((h) => h.contactId === 'cnt_ada_restored')).toBe(true);
+      });
+
+      // 5) Restore from ContactsTrashView projects restored contact into stores.contacts (bulk + FTS5).
+      await fireEvent.press(screen.getByTestId('drawer-contacts-trash'));
+      await waitFor(() => {
+        expect(screen.getByTestId('contacts-trash-restore-tr_babbage')).toBeTruthy();
+      });
+      await fireEvent.press(screen.getByTestId('contacts-trash-restore-tr_babbage'));
+
+      await waitFor(async () => {
+        const restored = await stores.contacts.readContact('cnt_babbage_restored');
+        expect(restored?.etag).toBe('"etag-babbage-restored"');
+        const hits = await stores.search.searchContacts('Babbage');
+        expect(hits.some((h) => h.contactId === 'cnt_babbage_restored')).toBe(true);
+      });
+    } finally {
+      await view.unmount();
+      for (const fn of [...teardownCallbacks].reverse()) {
+        await fn();
+      }
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
+      queryClient.clear();
+    }
+  });
 });

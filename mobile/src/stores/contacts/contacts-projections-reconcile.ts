@@ -391,9 +391,10 @@ export async function upsertContactFromDetailInStore(
         if (deps.syncState?.hasNewerSyncUpsert(contactId, fetchToken)) {
           // A sync `contact` `upsert` landed after `fetchToken` was captured.
           // Allow commit ONLY if incoming `(address_book_id, etag)` matches the
-          // synced row (e.g., an SSE echo of our own edit arriving before the
-          // HTTP response). Drop stale earlier edits or pre-move snapshots so
-          // we never regress synced data or mark stale `detail_json` fresh.
+          // synced row (or, for echo-first creates / Undo restores with no local
+          // row yet, matches the recorded sync echo's `(addressBookId, etag)`).
+          // Drop stale earlier edits or pre-move snapshots so we never regress
+          // synced data or mark stale `detail_json` fresh.
           const existingBulk = await tx.getFirst<{
             readonly address_book_id: string;
             readonly etag: string | null;
@@ -402,10 +403,10 @@ export async function upsertContactFromDetailInStore(
           ]);
           const incomingEtag = nullableText(etag) ?? nullableText(card.etag);
           const matchesSyncedVersion =
-            existingBulk !== null &&
-            existingBulk.address_book_id === addressBookId &&
             incomingEtag !== null &&
-            existingBulk.etag === incomingEtag;
+            (existingBulk !== null
+              ? existingBulk.address_book_id === addressBookId && existingBulk.etag === incomingEtag
+              : deps.syncState.matchesLatestSyncUpsert(contactId, addressBookId, incomingEtag));
           if (!matchesSyncedVersion) {
             return {
               written: false,
@@ -670,7 +671,11 @@ export async function evictAddressBookInTx(
     return { bulkDeleted: 0, ftsDeleted: 0, recentItemsRemoved: 0, indexKeysDeleted: 0 };
   }
 
-  if (options.shouldFenceBook !== false && options.fenceEpoch !== undefined && options.fenceEpoch > 0) {
+  if (
+    options.shouldFenceBook !== false &&
+    options.fenceEpoch !== undefined &&
+    options.fenceEpoch > 0
+  ) {
     options.fences.fenceId('contacts', cleanBookId, { atEpoch: options.fenceEpoch });
   }
 
@@ -733,7 +738,9 @@ export async function evictAddressBookInTx(
         groupsChanged = true;
         continue;
       }
-      const kept = list.filter((g) => g && typeof g === 'object' && g.address_book_id !== cleanBookId);
+      const kept = list.filter(
+        (g) => g && typeof g === 'object' && g.address_book_id !== cleanBookId,
+      );
       if (kept.length !== list.length) {
         groupsChanged = true;
       }
@@ -898,7 +905,11 @@ export async function removeGroupInTx(
     return { bulkUpdated: 0, ftsUpdated: 0, indexKeysDeleted: 0 };
   }
 
-  if (options.shouldFenceGroup !== false && options.fenceEpoch !== undefined && options.fenceEpoch > 0) {
+  if (
+    options.shouldFenceGroup !== false &&
+    options.fenceEpoch !== undefined &&
+    options.fenceEpoch > 0
+  ) {
     options.fences.fenceId('contacts', cleanGroupId, { atEpoch: options.fenceEpoch });
   }
 
@@ -1444,7 +1455,12 @@ export async function projectGroupMembershipInStore(
             droppedFencedIds.push(contactId);
             continue;
           }
-          if (action === 'add' && groupBookId !== null && bookId !== null && bookId !== groupBookId) {
+          if (
+            action === 'add' &&
+            groupBookId !== null &&
+            bookId !== null &&
+            bookId !== groupBookId
+          ) {
             // Contact moved to another Address Book: never attach a group from its old book.
             continue;
           }
@@ -1452,7 +1468,11 @@ export async function projectGroupMembershipInStore(
           unfencedCount += 1;
 
           if (bulkRow) {
-            if (action === 'add' && groupBookId !== null && bulkRow.address_book_id !== groupBookId) {
+            if (
+              action === 'add' &&
+              groupBookId !== null &&
+              bulkRow.address_book_id !== groupBookId
+            ) {
               // Contact moved to another Address Book: never attach a group from its old book.
             } else {
               const current = parseJsonStringArray(bulkRow.group_ids_json);
@@ -1476,7 +1496,11 @@ export async function projectGroupMembershipInStore(
           }
 
           if (ftsRow) {
-            if (action === 'add' && groupBookId !== null && ftsRow.address_book_id !== groupBookId) {
+            if (
+              action === 'add' &&
+              groupBookId !== null &&
+              ftsRow.address_book_id !== groupBookId
+            ) {
               // Contact moved to another Address Book: never attach a group from its old book.
             } else {
               const current = parseJsonStringArray(ftsRow.group_ids_json);
@@ -1661,7 +1685,11 @@ export async function setGroupMembersInStore(
           };
         }
 
-        const resolvedGroupBookId = await resolveGroupAddressBookIdTx(tx, cleanGroupId, cleanBookId);
+        const resolvedGroupBookId = await resolveGroupAddressBookIdTx(
+          tx,
+          cleanGroupId,
+          cleanBookId,
+        );
         if (
           resolvedGroupBookId !== null &&
           fences.isIdFenced('contacts', resolvedGroupBookId, fetchToken)
@@ -2087,7 +2115,10 @@ export async function reconcileContactsSyncChangeInTx(
       const incomingEtag = nullableText(change.etag);
 
       if (parentId !== null || incomingEtag !== null) {
-        options?.syncState?.recordSyncUpsert(resourceId, context.fences.captureFetchToken());
+        options?.syncState?.recordSyncUpsert(resourceId, context.fences.captureFetchToken(), {
+          addressBookId: parentId,
+          etag: incomingEtag,
+        });
       }
 
       const existingBulk = await tx.getFirst<{
@@ -2140,7 +2171,11 @@ export async function reconcileContactsSyncChangeInTx(
              WHERE contact_id = ?`,
             [parentId!, nextSummaryJson, nextDetailJson, nextEtag, resourceId],
           );
-        } else if (existingBulk !== null && incomingEtag !== null && incomingEtag !== existingBulk.etag) {
+        } else if (
+          existingBulk !== null &&
+          incomingEtag !== null &&
+          incomingEtag !== existingBulk.etag
+        ) {
           const nextSummaryJson = patchSummaryJson(existingBulk.summary_json, {
             etag: incomingEtag,
           });

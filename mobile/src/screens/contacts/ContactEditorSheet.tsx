@@ -33,7 +33,6 @@ import {
 import { WritableAddressBookPicker } from '@/contacts-primitives';
 import { evictAuthorizedImageCache } from '@/core/AuthorizedImage';
 import { useResponsiveLayout } from '@/layout';
-import type { CacheStore } from '@/storage';
 import type { ContactsReadThroughStore } from '@/stores';
 import {
   PersonAvatar,
@@ -233,7 +232,6 @@ export interface ContactEditorSheetProps {
   /** Default destination writable Address Book ID when `mode === 'create'`. */
   readonly defaultBookId?: string | null;
   readonly apiClient: OutpostApiClient | null;
-  readonly cacheStore?: CacheStore | null;
   /** Optional Contacts read-through store override (defaults to `activeWorkspace?.stores?.contacts ?? null`). */
   readonly contactsStore?: ContactsReadThroughStore | null;
   readonly isOffline?: boolean;
@@ -303,7 +301,6 @@ function ContactEditorSheetHost({
   books,
   defaultBookId,
   apiClient,
-  cacheStore,
   contactsStore: contactsStoreProp,
   isOffline: isOfflineProp,
   pickPhotoAsset = defaultPickPhotoAsset,
@@ -567,7 +564,7 @@ function ContactEditorSheetHost({
             selectedBookId,
             payload,
             idempotencyRef.current.key,
-            cacheStore,
+            contactsStore,
           );
           if (payload.photo !== undefined || result.card.photo_url) {
             invalidateContactPhotoCaches(result.card);
@@ -587,7 +584,7 @@ function ContactEditorSheetHost({
           baseline.id,
           activeIfMatch,
           payload,
-          cacheStore,
+          contactsStore,
         );
         if (payload.photo !== undefined || previousPhotoUrl || result.card.photo_url) {
           invalidateContactPhotoCaches(result.card, previousPhotoUrl);
@@ -616,7 +613,7 @@ function ContactEditorSheetHost({
     [
       apiClient,
       baseline,
-      cacheStore,
+      contactsStore,
       ifMatch,
       invalidateContactPhotoCaches,
       isOffline,

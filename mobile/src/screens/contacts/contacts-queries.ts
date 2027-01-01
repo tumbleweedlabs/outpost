@@ -41,12 +41,7 @@ import {
 } from '@/contacts';
 import { isAbortError, useOptionalMobileAppStores, useSeedQueryFromCache } from '@/core';
 import type { ComposerRecipient } from '@/navigation';
-import {
-  evictContactSearchItems,
-  evictContactSearchItemsByAddressBook,
-  upsertContactFromDetail,
-  type CacheStore,
-} from '@/storage';
+import { evictContactSearchItemsByAddressBook, type CacheStore } from '@/storage';
 import {
   isLocalCacheCursor,
   LOCAL_CACHE_CURSOR_PREFIX,
@@ -847,40 +842,49 @@ export async function runBulkCopyOrMove(
 
 /**
  * Fans out bulk Delete across each source Address Book containing selected contacts,
- * chunking to at most 200 items per bulk call and evicting deleted contacts from FTS5.
+ * chunking to at most 200 items per bulk call and evicting deleted contacts atomically
+ * via `stores.contacts`.
  */
 export async function runBulkDelete(
   apiClient: OutpostApiClient,
   contacts: readonly ContactSummary[],
-  cacheStore?: CacheStore | null,
+  contactsStore?: ContactsReadThroughStore | null,
+  options?: { readonly onChunkDeleted?: (deletedIds: readonly string[]) => void },
 ): Promise<number> {
+  const expectedGeneration = contactsStore?.captureGeneration();
   const byBook = groupContactsByBook(contacts);
   let totalCount = 0;
   const deletedIds: string[] = [];
 
-  for (const [sourceBookId, items] of byBook.entries()) {
-    if (items.length === 0) {
-      continue;
-    }
-    for (let offset = 0; offset < items.length; offset += BULK_CONTACTS_MAX_CHUNK) {
-      const chunk = items.slice(offset, offset + BULK_CONTACTS_MAX_CHUNK);
-      const res = await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
-        params: { path: { id: sourceBookId } },
-        body: {
-          action: 'delete',
-          contacts: chunk.map((c) => ({ id: c.id, if_match: c.etag })),
-        },
-      });
-      const out = requireData(res);
-      totalCount += out.count;
-      for (const c of chunk) {
-        deletedIds.push(c.id);
+  try {
+    for (const [sourceBookId, items] of byBook.entries()) {
+      if (items.length === 0) {
+        continue;
+      }
+      for (let offset = 0; offset < items.length; offset += BULK_CONTACTS_MAX_CHUNK) {
+        const chunk = items.slice(offset, offset + BULK_CONTACTS_MAX_CHUNK);
+        const res = await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
+          params: { path: { id: sourceBookId } },
+          body: {
+            action: 'delete',
+            contacts: chunk.map((c) => ({ id: c.id, if_match: c.etag })),
+          },
+        });
+        const out = requireData(res);
+        totalCount += out.count;
+        const chunkIds = chunk.map((c) => c.id);
+        deletedIds.push(...chunkIds);
+        options?.onChunkDeleted?.(chunkIds);
       }
     }
-  }
-
-  if (cacheStore && deletedIds.length > 0) {
-    await evictContactSearchItems(cacheStore, deletedIds).catch(() => undefined);
+  } finally {
+    if (contactsStore && deletedIds.length > 0) {
+      await contactsStore
+        .evictContacts(deletedIds, {
+          ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+        })
+        .catch(() => undefined);
+    }
   }
 
   return totalCount;
@@ -1975,8 +1979,10 @@ export async function createContact(
   bookId: string,
   body: ContactEditPayload,
   idempotencyKey = newIdempotencyKey(),
-  cacheStore?: CacheStore | null,
+  contactsStore?: ContactsReadThroughStore | null,
 ): Promise<ContactDetailResult> {
+  const fetchToken = contactsStore?.captureFenceToken();
+  const expectedGeneration = contactsStore?.captureGeneration();
   const res = await apiClient.POST('/api/v1/address-books/{id}/contacts', {
     params: { path: { id: bookId } },
     headers: { 'Idempotency-Key': idempotencyKey },
@@ -1984,8 +1990,13 @@ export async function createContact(
   });
   const card = requireData(res);
   const etag = res.response.headers.get('ETag') ?? card.etag ?? '';
-  if (cacheStore) {
-    await upsertContactFromDetail(cacheStore, card).catch(() => undefined);
+  if (contactsStore) {
+    await contactsStore
+      .upsertFromDetail(card, etag, {
+        ...(fetchToken !== undefined ? { fetchToken } : {}),
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      })
+      .catch(() => undefined);
   }
   return { card, etag };
 }
@@ -1995,8 +2006,10 @@ export async function editContact(
   contactId: string,
   ifMatch: string,
   body: ContactEditPayload,
-  cacheStore?: CacheStore | null,
+  contactsStore?: ContactsReadThroughStore | null,
 ): Promise<ContactDetailResult> {
+  const fetchToken = contactsStore?.captureFenceToken();
+  const expectedGeneration = contactsStore?.captureGeneration();
   const res = await apiClient.PATCH('/api/v1/contacts/{id}', {
     params: { path: { id: contactId } },
     headers: { 'If-Match': ifMatch },
@@ -2004,8 +2017,13 @@ export async function editContact(
   });
   const card = requireData(res);
   const etag = res.response.headers.get('ETag') ?? card.etag ?? '';
-  if (cacheStore) {
-    await upsertContactFromDetail(cacheStore, card).catch(() => undefined);
+  if (contactsStore) {
+    await contactsStore
+      .upsertFromDetail(card, etag, {
+        ...(fetchToken !== undefined ? { fetchToken } : {}),
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      })
+      .catch(() => undefined);
   }
   return { card, etag };
 }
@@ -2015,8 +2033,9 @@ export async function deleteContact(
   contactId: string,
   ifMatch: string,
   followingTasksAction?: 'keep' | 'delete',
-  cacheStore?: CacheStore | null,
+  contactsStore?: ContactsReadThroughStore | null,
 ): Promise<void> {
+  const expectedGeneration = contactsStore?.captureGeneration();
   const res = await apiClient.DELETE('/api/v1/contacts/{id}', {
     params: {
       path: { id: contactId },
@@ -2025,8 +2044,12 @@ export async function deleteContact(
     headers: { 'If-Match': ifMatch },
   });
   checkResponse(res);
-  if (cacheStore) {
-    await evictContactSearchItems(cacheStore, [contactId]).catch(() => undefined);
+  if (contactsStore) {
+    await contactsStore
+      .evictContacts([contactId], {
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      })
+      .catch(() => undefined);
   }
 }
 
@@ -2075,11 +2098,24 @@ export async function fetchContactsTrashDetail(
 export async function restoreContactsTrashItem(
   apiClient: OutpostApiClient,
   trashId: string,
+  contactsStore?: ContactsReadThroughStore | null,
 ): Promise<ContactDetail> {
+  const fetchToken = contactsStore?.captureFenceToken();
+  const expectedGeneration = contactsStore?.captureGeneration();
   const res = await apiClient.POST('/api/v1/contacts/trash/{id}/restore', {
     params: { path: { id: trashId } },
   });
-  return requireData(res);
+  const card = requireData(res);
+  const etag = res.response.headers.get('ETag') ?? card.etag ?? '';
+  if (contactsStore) {
+    await contactsStore
+      .upsertFromDetail(card, etag, {
+        ...(fetchToken !== undefined ? { fetchToken } : {}),
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      })
+      .catch(() => undefined);
+  }
+  return card;
 }
 
 export async function deleteContactsTrashItem(
