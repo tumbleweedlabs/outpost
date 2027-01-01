@@ -1970,7 +1970,9 @@ describe('NotesScreen (live Notes App)', () => {
       await waitFor(() =>
         expect(within(screen.getByTestId('notes-folder-picker')).getByText('Pinned')).toBeTruthy(),
       );
-      await waitFor(() => expect(screen.getByTestId('note-title-input').props.value).toBe('Roadmap'));
+      await waitFor(() =>
+        expect(screen.getByTestId('note-title-input').props.value).toBe('Roadmap'),
+      );
       expect(readLastScopeSpy).toHaveBeenCalledTimes(1);
       expect(readLastNoteIdSpy).toHaveBeenCalledTimes(1);
 
@@ -2032,9 +2034,8 @@ describe('NotesScreen (live Notes App)', () => {
       (...args: Parameters<NotesReadThroughStore['setNotesPinned']>) =>
         realNotesStore.setNotesPinned(...args),
     );
-    const evictNotesSpy = jest.fn(
-      (...args: Parameters<NotesReadThroughStore['evictNotes']>) =>
-        realNotesStore.evictNotes(...args),
+    const evictNotesSpy = jest.fn((...args: Parameters<NotesReadThroughStore['evictNotes']>) =>
+      realNotesStore.evictNotes(...args),
     );
     const upsertOfflineNotesSpy = jest.fn(
       (...args: Parameters<NotesReadThroughStore['upsertOfflineNotes']>) =>

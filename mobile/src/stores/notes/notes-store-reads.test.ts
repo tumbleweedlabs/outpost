@@ -442,7 +442,9 @@ describe('Notes SQLite inline primitives & ADR-0036 LRU eviction', () => {
       { expectedGeneration: staleGen },
     );
     expect(staleOutcome).toEqual({ ok: false, skipped: true, reason: 'stale_generation' });
-    expect(await env.cache.withDatabase((db) => readOfflineNoteRowTx(db, 'nte_stale_gen'))).toBeNull();
+    expect(
+      await env.cache.withDatabase((db) => readOfflineNoteRowTx(db, 'nte_stale_gen')),
+    ).toBeNull();
 
     // Transient disk-full error skips cleanly and notifies onDiskFull without permanently latching.
     env.sqlite.failNextTransaction(new Error('SQLITE_FULL: database or disk is full'));
@@ -892,10 +894,9 @@ describe('Notes stateless Scratchpad cache & serialized prefs/recovery drafts', 
     expect(await readScratchpadFromStore({ cache: env.cache })).toEqual(doc);
 
     // Invalid Scratchpad payload reports invalidDocument without overwriting valid cache.
-    const invalidRes = await writeScratchpadInStore(
-      deps,
-      { etag: 'bad' } as unknown as ScratchpadDocument,
-    );
+    const invalidRes = await writeScratchpadInStore(deps, {
+      etag: 'bad',
+    } as unknown as ScratchpadDocument);
     expect(invalidRes).toEqual({
       ok: false,
       skipped: false,
@@ -955,10 +956,7 @@ describe('Notes stateless Scratchpad cache & serialized prefs/recovery drafts', 
 
     // Reverse order: clear then write leaves the newer draft persisted.
     const draft3 = makeNoteDraft('nte_1', 'Unsaved draft v3');
-    await Promise.all([
-      ops.clearRecoveryDraft('nte_1'),
-      ops.writeRecoveryDraft('nte_1', draft3),
-    ]);
+    await Promise.all([ops.clearRecoveryDraft('nte_1'), ops.writeRecoveryDraft('nte_1', draft3)]);
     expect(await ops.readRecoveryDraft('nte_1')).toEqual(draft3);
   });
 

@@ -306,7 +306,9 @@ function resolveMaxBytes(
   deps: Pick<NotesProjectionsReconcileDeps, 'maxBytes'>,
   override?: number,
 ): number {
-  return normalizeOfflineNotesMaxBytes(override ?? deps.maxBytes ?? DEFAULT_OFFLINE_NOTES_MAX_BYTES);
+  return normalizeOfflineNotesMaxBytes(
+    override ?? deps.maxBytes ?? DEFAULT_OFFLINE_NOTES_MAX_BYTES,
+  );
 }
 
 function makeWriteNoteDocumentResult(
@@ -355,8 +357,7 @@ export async function writeNoteDocumentInStore(
   const expectedGeneration = options?.expectedGeneration ?? queue.captureGeneration();
   const fenceToken = options?.fenceToken ?? fences.captureFetchToken();
   const writeOrderToken =
-    options?.writeToken ??
-    (options?.confirmedMutation ? fences.captureFetchToken() : fenceToken);
+    options?.writeToken ?? (options?.confirmedMutation ? fences.captureFetchToken() : fenceToken);
   const priority: CacheOperationPriority = options?.priority ?? 'normal';
   const now = options?.now ?? new Date().toISOString();
   const maxBytes = resolveMaxBytes(deps, options?.maxBytes);
@@ -389,9 +390,7 @@ export async function writeNoteDocumentInStore(
 
         const existing = await readOfflineNoteRowTx(tx, noteId);
         const tags =
-          options?.tags !== undefined
-            ? options.tags
-            : extractNoteTagsFromMarkdown(doc.content);
+          options?.tags !== undefined ? options.tags : extractNoteTagsFromMarkdown(doc.content);
         const record: NoteOfflineUpsertInput = {
           noteId,
           title: doc.title,
@@ -499,7 +498,9 @@ export async function touchNoteOpenedInStore(
     NOTES_DEFAULT_WRITE_LANE,
     false,
     async (scope) => {
-      const outcome = await scope.runTransaction((tx) => touchNoteOpenedTx(tx, cleanId, openedAtMs));
+      const outcome = await scope.runTransaction((tx) =>
+        touchNoteOpenedTx(tx, cleanId, openedAtMs),
+      );
       return outcome.ok ? outcome.value : false;
     },
     {
@@ -558,9 +559,7 @@ function makeUpsertOfflineNotesResult(
   };
 }
 
-function makeSetNotesPinnedResult(
-  overrides?: Partial<SetNotesPinnedResult>,
-): SetNotesPinnedResult {
+function makeSetNotesPinnedResult(overrides?: Partial<SetNotesPinnedResult>): SetNotesPinnedResult {
   return {
     ok: overrides?.ok ?? true,
     skipped: overrides?.skipped ?? false,
@@ -596,8 +595,7 @@ export async function upsertOfflineNotesInStore(
   const expectedGeneration = options?.expectedGeneration ?? queue.captureGeneration();
   const fenceToken = options?.fenceToken ?? fences.captureFetchToken();
   const writeOrderToken =
-    options?.writeToken ??
-    (options?.confirmedMutation ? fences.captureFetchToken() : fenceToken);
+    options?.writeToken ?? (options?.confirmedMutation ? fences.captureFetchToken() : fenceToken);
   const priority: CacheOperationPriority = options?.priority ?? 'normal';
   const now = options?.now ?? new Date().toISOString();
   const maxBytes = resolveMaxBytes(deps, options?.maxBytes);

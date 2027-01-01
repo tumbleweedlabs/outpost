@@ -324,9 +324,8 @@ describe('notes-mutations via stores.notes (#1772, #1773)', () => {
 
     // Online PUT racing with a concurrent delete: pre-dispatch fence token prevents
     // the stale pin toggle from mutating or bypassing the delete fence.
-    const setPinnedSpy = jest.fn(
-      (...args: Parameters<NotesReadThroughStore['setNotesPinned']>) =>
-        notesStore.setNotesPinned(...args),
+    const setPinnedSpy = jest.fn((...args: Parameters<NotesReadThroughStore['setNotesPinned']>) =>
+      notesStore.setNotesPinned(...args),
     );
     const spiedNotesStore: NotesReadThroughStore = {
       ...notesStore,
@@ -349,9 +348,9 @@ describe('notes-mutations via stores.notes (#1772, #1773)', () => {
       queryClient: new QueryClient(),
     };
 
-    await expect(
-      setNotesPinned(onlineCtx, [{ ...note, pinned: true }], false),
-    ).resolves.toEqual({ queued: false });
+    await expect(setNotesPinned(onlineCtx, [{ ...note, pinned: true }], false)).resolves.toEqual({
+      queued: false,
+    });
     expect(setPinnedSpy).toHaveBeenCalledTimes(1);
     expect(await notesStore.readNote('nte_pin')).toBeNull();
     const lastResult = await setPinnedSpy.mock.results[0]!.value;
@@ -641,7 +640,12 @@ describe('notes-mutations via stores.notes (#1772, #1773)', () => {
       notesStore: deleteDuringReadStore,
       queryClient: new QueryClient(),
     };
-    await tagNotes(deleteRaceCtx, [{ ...listItem('nte_tag_del', 'Race Delete'), tags: ['home'] }], ['work'], []);
+    await tagNotes(
+      deleteRaceCtx,
+      [{ ...listItem('nte_tag_del', 'Race Delete'), tags: ['home'] }],
+      ['work'],
+      [],
+    );
     expect(await notesStore.readNote('nte_tag_del')).toBeNull();
     expect(core.fences.sizeForApp('notes')).toBe(1);
 

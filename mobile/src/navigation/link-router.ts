@@ -2934,8 +2934,7 @@ async function lookupNoteOffline(
       message: OFFLINE_UNAVAILABLE_OVERLAY_MESSAGE,
     };
   }
-  const title =
-    cached.title || cached.name.replace(/\.md$/iu, '') || target.label || cached.noteId;
+  const title = cached.title || cached.name.replace(/\.md$/iu, '') || target.label || cached.noteId;
   return {
     kind: 'cached-offline',
     noteId: cached.noteId,

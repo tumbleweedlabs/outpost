@@ -20,10 +20,7 @@ import type { StoreCoreBundle } from '../core/index';
 import { createLinkedAbortSignal } from '../core/reconcile-coordinator';
 import type { FenceToken } from '../core/tombstone-fence';
 import type { StoreSyncChange, StoreWriteSkipReason } from '../core/types';
-import {
-  toNotesRequestError,
-  type NotesStoreApiClientMode,
-} from './notes-fetches';
+import { toNotesRequestError, type NotesStoreApiClientMode } from './notes-fetches';
 import {
   NOTES_DEFAULT_WRITE_LANE,
   dedupeNoteIds,
@@ -37,10 +34,7 @@ import {
   utf8NoteByteLength,
   type NoteOfflineUpsertInput,
 } from './notes-sqlite';
-import {
-  filterWriteEligibleNotes,
-  type NotesWriteOrderTracker,
-} from './notes-write-epoch';
+import { filterWriteEligibleNotes, type NotesWriteOrderTracker } from './notes-write-epoch';
 
 type NoteBatchItem = components['schemas']['NoteBatchItem'];
 type NoteDocument = components['schemas']['NoteDocument'];
@@ -236,9 +230,7 @@ export function extractNoteIdsToRefreshFromSyncChanges(
  * `WarmupCoordinator` remains the sole battery/Low-Power-Mode-aware rebuild
  * trigger.
  */
-export function createNotesHydrationOperations(
-  deps: NotesHydrationDeps,
-): NotesHydrationOperations {
+export function createNotesHydrationOperations(deps: NotesHydrationDeps): NotesHydrationOperations {
   const { core, writeOrder } = deps;
   const defaultMaxBytes = normalizeOfflineNotesMaxBytes(
     deps.maxBytes ?? DEFAULT_OFFLINE_NOTES_MAX_BYTES,
@@ -482,11 +474,7 @@ export function createNotesHydrationOperations(
         fencable404s.length > 0 ? core.fences.fenceIds('notes', fencable404s) : 0;
       const candidateNonFenced = dedupeNoteIds(waveNonFencedMissing);
 
-      if (
-        fencable404s.length > 0 ||
-        candidateNonFenced.length > 0 ||
-        waveDocs.length > 0
-      ) {
+      if (fencable404s.length > 0 || candidateNonFenced.length > 0 || waveDocs.length > 0) {
         const enqueued = await core.queue.enqueue<void>(
           NOTES_DEFAULT_WRITE_LANE,
           async (scope) => {
@@ -727,9 +715,7 @@ export function createNotesHydrationOperations(
             const outcome = await scope.runTransaction(async (tx) => {
               // Batch `missing_ids` merges 404/413/422: evict without fencing and
               // skip any row that has a newer committed write epoch.
-              evictableMissing = dedupedMissing.filter(
-                (id) => !writeOrder.isStale(id, batchToken),
-              );
+              evictableMissing = dedupedMissing.filter((id) => !writeOrder.isStale(id, batchToken));
               hydratedChunkIds = [];
               retainedChunkIds = [];
               evictedChunkIds = [];
@@ -797,11 +783,7 @@ export function createNotesHydrationOperations(
       const chunkSet = new Set(chunk);
       const validTruncated = dedupeNoteIds(returnedTruncated).filter((id) => chunkSet.has(id));
 
-      if (
-        validTruncated.length > 0 &&
-        returnedItems.length === 0 &&
-        returnedMissing.length === 0
-      ) {
+      if (validTruncated.length > 0 && returnedItems.length === 0 && returnedMissing.length === 0) {
         consecutiveNoProgress += 1;
         if (consecutiveNoProgress === 1) {
           // Retry transient truncated-only responses (e.g. concurrent edit during
@@ -913,9 +895,7 @@ export function createNotesHydrationOperations(
     options: HydrateAllNotesOptions | undefined,
     linkedSignal: AbortSignal | undefined,
   ): Promise<NotesHydrateResult> {
-    const effectiveMaxBytes = normalizeOfflineNotesMaxBytes(
-      options?.maxBytes ?? defaultMaxBytes,
-    );
+    const effectiveMaxBytes = normalizeOfflineNotesMaxBytes(options?.maxBytes ?? defaultMaxBytes);
     const expectedGeneration = options?.expectedGeneration ?? core.queue.captureGeneration();
     const listingToken = core.fences.captureFetchToken();
     const apiClient = selectApiClient(deps, options?.client);
@@ -1131,7 +1111,10 @@ export function createNotesHydrationOperations(
               }
               continue;
             }
-            if (effectiveMaxBytes === 0 || (projectedBytes > effectiveMaxBytes && effectiveMaxBytes > 0)) {
+            if (
+              effectiveMaxBytes === 0 ||
+              (projectedBytes > effectiveMaxBytes && effectiveMaxBytes > 0)
+            ) {
               continue;
             }
             plannedFetchIds.push(note.id);
@@ -1235,9 +1218,7 @@ export function createNotesHydrationOperations(
     options: RefreshNoteIdsOptions | undefined,
     linkedSignal: AbortSignal | undefined,
   ): Promise<NotesHydrateResult> {
-    const effectiveMaxBytes = normalizeOfflineNotesMaxBytes(
-      options?.maxBytes ?? defaultMaxBytes,
-    );
+    const effectiveMaxBytes = normalizeOfflineNotesMaxBytes(options?.maxBytes ?? defaultMaxBytes);
     const expectedGeneration = options?.expectedGeneration ?? core.queue.captureGeneration();
     const apiClient = selectApiClient(deps, options?.client);
     const resolveNow = options?.now ?? defaultNow;
@@ -1317,9 +1298,7 @@ export function createNotesHydrationOperations(
 
   async function hydrateAll(options?: HydrateAllNotesOptions): Promise<NotesHydrateResult> {
     const linked = createLinkedAbortSignal(options?.signal, core.teardownSignal);
-    const effectiveMaxBytes = normalizeOfflineNotesMaxBytes(
-      options?.maxBytes ?? defaultMaxBytes,
-    );
+    const effectiveMaxBytes = normalizeOfflineNotesMaxBytes(options?.maxBytes ?? defaultMaxBytes);
     const mode: NoteHydrationMode = shouldUseBatchEndpoint(options?.capabilities)
       ? 'batch'
       : 'single_fallback';
@@ -1350,9 +1329,7 @@ export function createNotesHydrationOperations(
     options?: RefreshNoteIdsOptions,
   ): Promise<NotesHydrateResult> {
     const linked = createLinkedAbortSignal(options?.signal, core.teardownSignal);
-    const effectiveMaxBytes = normalizeOfflineNotesMaxBytes(
-      options?.maxBytes ?? defaultMaxBytes,
-    );
+    const effectiveMaxBytes = normalizeOfflineNotesMaxBytes(options?.maxBytes ?? defaultMaxBytes);
     const mode: NoteHydrationMode = shouldUseBatchEndpoint(options?.capabilities)
       ? 'batch'
       : 'single_fallback';

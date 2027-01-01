@@ -1629,9 +1629,7 @@ describe('createNotesHydratorInvalidationRegistry (#1768)', () => {
     const queuedBatches: { readonly pillar: string; readonly resource_id: string }[][] = [];
     const narrowNotesStore: Pick<NotesReadThroughStore, 'queueSyncChanges'> = {
       queueSyncChanges: (changes) => {
-        queuedBatches.push(
-          changes.map((c) => ({ pillar: c.pillar, resource_id: c.resource_id })),
-        );
+        queuedBatches.push(changes.map((c) => ({ pillar: c.pillar, resource_id: c.resource_id })));
       },
     };
     const registry = createNotesHydratorInvalidationRegistry(narrowNotesStore);

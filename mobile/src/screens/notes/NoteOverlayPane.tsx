@@ -41,7 +41,6 @@ import {
   NOTES_QUERY_KEYS,
   NotesRequestError,
   PINNED_NOTES_SCOPE,
-  fetchNoteFolderTree,
   type NoteFolder,
   type NoteListItem,
 } from './notes-queries';
@@ -224,29 +223,27 @@ export function NoteOverlayPane({
     queryKey: overlayFoldersQueryKey,
     networkMode: 'always',
     refetchOnReconnect: 'always',
-    enabled: live || notesStore !== null,
+    enabled: notesStore !== null,
     staleTime: 30_000,
     queryFn: async ({ signal }) => {
+      if (!notesStore) {
+        return [];
+      }
       if (live && apiClient) {
         try {
-          const tree = notesStore
-            ? (
-                await notesStore.fetchFolderTree({
-                  signal,
-                  backgroundCacheWrite: true,
-                })
-              ).data
-            : await fetchNoteFolderTree(apiClient, signal);
+          const tree = (
+            await notesStore.fetchFolderTree({
+              signal,
+              backgroundCacheWrite: true,
+            })
+          ).data;
           return tree.items ?? [];
         } catch {
           // Fall through to cached snapshot
         }
       }
-      if (notesStore) {
-        const snap = await notesStore.readFolderTreeSnapshot().catch(() => null);
-        return snap?.items ?? [];
-      }
-      return [];
+      const snap = await notesStore.readFolderTreeSnapshot().catch(() => null);
+      return snap?.items ?? [];
     },
   });
 

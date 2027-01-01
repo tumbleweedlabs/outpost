@@ -72,10 +72,7 @@ import {
   type WriteNotesPrefOptions,
   type WriteScratchpadOptions,
 } from './notes-scratchpad-drafts';
-import {
-  normalizeOfflineNotesMaxBytes,
-  type NoteOfflineUpsertInput,
-} from './notes-sqlite';
+import { normalizeOfflineNotesMaxBytes, type NoteOfflineUpsertInput } from './notes-sqlite';
 import {
   createNotesWriteOrderTracker,
   type CreateNotesWriteOrderTrackerOptions,
@@ -160,9 +157,7 @@ export interface NotesReadThroughStore {
   readonly fetchTags: (
     options?: FetchNoteTagsOptions,
   ) => Promise<NotesStoreFetchResult<NotesTagCount[]>>;
-  readonly fetchNote: (
-    options: FetchNoteOptions,
-  ) => Promise<NotesStoreFetchResult<NoteDocument>>;
+  readonly fetchNote: (options: FetchNoteOptions) => Promise<NotesStoreFetchResult<NoteDocument>>;
   readonly fetchScratchpad: (
     options?: FetchScratchpadOptions,
   ) => Promise<NotesStoreFetchResult<ScratchpadDocument>>;
@@ -246,9 +241,7 @@ export interface NotesReadThroughStore {
 export function createNotesReadThroughStore(
   deps: NotesReadThroughStoreDeps,
 ): NotesReadThroughStore {
-  const maxBytes = normalizeOfflineNotesMaxBytes(
-    deps.maxBytes ?? DEFAULT_OFFLINE_NOTES_MAX_BYTES,
-  );
+  const maxBytes = normalizeOfflineNotesMaxBytes(deps.maxBytes ?? DEFAULT_OFFLINE_NOTES_MAX_BYTES);
   const writeOrder = createNotesWriteOrderTracker(deps.writeOrder);
 
   const scratchpadAndDrafts = createNotesScratchpadAndDraftOperations({

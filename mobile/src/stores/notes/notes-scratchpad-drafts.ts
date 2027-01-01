@@ -1,9 +1,6 @@
 import type { NoteDraft } from '@outpost/notes-editor-core/session';
 
-import {
-  SCRATCHPAD_OFFLINE_CACHE_KEY,
-  type ScratchpadDocument,
-} from '../../notes';
+import { SCRATCHPAD_OFFLINE_CACHE_KEY, type ScratchpadDocument } from '../../notes';
 import type { CacheOperationPriority } from '../../storage/cache-db';
 import type { DiskFullGuard } from '../../storage/disk-full';
 import type { StoreCoreBundle } from '../core/index';
@@ -424,10 +421,7 @@ export function createNotesScratchpadAndDraftOperations(
   }
 
   function readRecoveryDraft(noteId: string): Promise<NoteDraft | null> {
-    return readRecoveryDraftFromStore(
-      { cache: core.cache, lookupInMemoryRecoveryDraft },
-      noteId,
-    );
+    return readRecoveryDraftFromStore({ cache: core.cache, lookupInMemoryRecoveryDraft }, noteId);
   }
 
   async function mutateRecoveryDraft(

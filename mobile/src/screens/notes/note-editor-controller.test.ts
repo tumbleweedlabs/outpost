@@ -1126,7 +1126,7 @@ describe('note editor controller', () => {
       });
       let simulateDiskFull = true;
       const dfCache: CacheStore = Object.assign(Object.create(dfRawCache), {
-        withTransaction: <T,>(
+        withTransaction: <T>(
           fn: Parameters<CacheStore['withTransaction']>[0],
           opts?: Parameters<CacheStore['withTransaction']>[1],
         ) => {

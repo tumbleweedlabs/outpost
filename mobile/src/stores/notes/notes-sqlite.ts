@@ -237,11 +237,7 @@ export function parseNoteHeadingsJson(raw: string | null | undefined): NoteHeadi
     }
     const out: NoteHeadingRecord[] = [];
     for (const item of parsed) {
-      if (
-        isPlainRecord(item) &&
-        typeof item.level === 'number' &&
-        typeof item.text === 'string'
-      ) {
+      if (isPlainRecord(item) && typeof item.level === 'number' && typeof item.text === 'string') {
         out.push({ level: item.level, text: item.text });
       }
     }
@@ -350,9 +346,7 @@ export async function readCachedNoteFolderTreeTx(
   return envelope ? envelope.value : null;
 }
 
-export async function readCachedNoteFolderTree(
-  cache: CacheStore,
-): Promise<NoteFolderList | null> {
+export async function readCachedNoteFolderTree(cache: CacheStore): Promise<NoteFolderList | null> {
   const envelope = await readCacheValueEnvelope(
     cache,
     NOTES_FOLDERS_SNAPSHOT_KEY,
@@ -380,9 +374,7 @@ export async function readCachedScratchpadTx(
   return envelope ? envelope.value : null;
 }
 
-export async function readCachedScratchpad(
-  cache: CacheStore,
-): Promise<ScratchpadDocument | null> {
+export async function readCachedScratchpad(cache: CacheStore): Promise<ScratchpadDocument | null> {
   const envelope = await readCacheValueEnvelope(
     cache,
     SCRATCHPAD_OFFLINE_CACHE_KEY,

@@ -673,10 +673,7 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
       },
     }).notes;
 
-    const { view } = await renderOverlay(
-      { apiClient: server.apiClient, notesStore },
-      queryClient,
-    );
+    const { view } = await renderOverlay({ apiClient: server.apiClient, notesStore }, queryClient);
 
     try {
       await fireEvent.press(screen.getByTestId('note-editor-menu'));
@@ -778,10 +775,7 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
       },
     }).notes;
 
-    const { view } = await renderOverlay(
-      { apiClient: server.apiClient, notesStore },
-      queryClient,
-    );
+    const { view } = await renderOverlay({ apiClient: server.apiClient, notesStore }, queryClient);
 
     try {
       await waitFor(() => {

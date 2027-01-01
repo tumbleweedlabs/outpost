@@ -5,11 +5,7 @@ import {
   type components,
 } from '@outpost/api-client';
 
-import {
-  hasCapability,
-  MOBILE_CAPABILITIES,
-  type CapabilitySource,
-} from '../../auth/capabilities';
+import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '../../auth/capabilities';
 import { MOBILE_REQUEST_PRIORITY_HEADER } from '../../core/http';
 import {
   NOTE_FOLDER_LISTING_CONCURRENCY,
@@ -156,9 +152,7 @@ export interface NotesFetchOperations {
   readonly fetchTags: (
     options?: FetchNoteTagsOptions,
   ) => Promise<NotesStoreFetchResult<NotesTagCount[]>>;
-  readonly fetchNote: (
-    options: FetchNoteOptions,
-  ) => Promise<NotesStoreFetchResult<NoteDocument>>;
+  readonly fetchNote: (options: FetchNoteOptions) => Promise<NotesStoreFetchResult<NoteDocument>>;
   readonly fetchScratchpad: (
     options?: FetchScratchpadOptions,
   ) => Promise<NotesStoreFetchResult<ScratchpadDocument>>;
@@ -196,10 +190,7 @@ export function toNotesRequestError(
   result: { readonly error?: unknown; readonly response: Response },
   fallback: string,
 ): NotesRequestError {
-  return new NotesRequestError(
-    result.response.status,
-    notesProblemMessage(result.error, fallback),
-  );
+  return new NotesRequestError(result.response.status, notesProblemMessage(result.error, fallback));
 }
 
 export function unwrapNotesResponse<T>(
@@ -414,7 +405,11 @@ export async function fetchNoteFolderTreeInStore(
   const fenceToken = options.fenceToken ?? fences.captureFetchToken();
   const apiClient = selectApiClient(deps, options.client);
   const treeLimit = normalizePositiveInt(options.treeLimit, NOTE_FOLDER_TREE_LIMIT);
-  const concurrency = normalizePositiveInt(options.concurrency, NOTE_FOLDER_LISTING_CONCURRENCY, 16);
+  const concurrency = normalizePositiveInt(
+    options.concurrency,
+    NOTE_FOLDER_LISTING_CONCURRENCY,
+    16,
+  );
 
   const rootResponse = await apiClient.GET('/api/v1/notes/folders', {
     signal: options.signal,
@@ -443,9 +438,7 @@ export async function fetchNoteFolderTreeInStore(
       const batch = frontier.slice(i, i + concurrency);
       const remainingBudget = Math.max(1, treeLimit - seen.size);
       const levels = await Promise.all(
-        batch.map((id) =>
-          fetchSubfolders(apiClient, id, options.signal, remainingBudget, onSeq),
-        ),
+        batch.map((id) => fetchSubfolders(apiClient, id, options.signal, remainingBudget, onSeq)),
       );
       for (const child of levels.flat()) {
         if (seen.has(child.id) || seen.size >= treeLimit) {
@@ -913,7 +906,6 @@ export function createNotesFetchOperations(deps: NotesFetchDeps): NotesFetchOper
     fetchNotesPage: (options: FetchNotesPageOptions) => fetchNotesPageInStore(deps, options),
     fetchTags: (options?: FetchNoteTagsOptions) => fetchNoteTagsInStore(deps, options),
     fetchNote: (options: FetchNoteOptions) => fetchNoteInStore(deps, options),
-    fetchScratchpad: (options?: FetchScratchpadOptions) =>
-      fetchScratchpadInStore(deps, options),
+    fetchScratchpad: (options?: FetchScratchpadOptions) => fetchScratchpadInStore(deps, options),
   });
 }

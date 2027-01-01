@@ -11,11 +11,7 @@ import {
 import { isDiskFullError, type DiskFullGuard } from '../../storage/disk-full';
 import type { StoreCoreBundle } from '../core/index';
 import { createLinkedAbortSignal } from '../core/reconcile-coordinator';
-import type {
-  NoteList,
-  NotesFetchOperations,
-  NotesStoreApiClientMode,
-} from './notes-fetches';
+import type { NoteList, NotesFetchOperations, NotesStoreApiClientMode } from './notes-fetches';
 import type { NotesHydrationOperations } from './notes-hydration';
 import type { ReadOfflineSummariesOptions } from './notes-reads';
 import { dedupeNoteIds } from './notes-sqlite';
@@ -167,10 +163,8 @@ export async function prefetchNotesBackgroundInStore(
   let hydratedNoteIds: readonly string[] = [];
   let scratchpadRefreshed = false;
 
-  const isStaleGeneration = (): boolean =>
-    deps.core.cache.getRebuildGeneration() !== runGeneration;
-  const isAborted = (): boolean =>
-    Boolean(signal?.aborted) || deps.core.queue.isTearingDown();
+  const isStaleGeneration = (): boolean => deps.core.cache.getRebuildGeneration() !== runGeneration;
+  const isAborted = (): boolean => Boolean(signal?.aborted) || deps.core.queue.isTearingDown();
   const isDiskFull = (): boolean => diskFullGuard.isDiskFull();
   const shouldStop = (): boolean => isAborted() || isStaleGeneration() || isDiskFull();
 
@@ -189,9 +183,7 @@ export async function prefetchNotesBackgroundInStore(
     failedSteps,
   });
 
-  const emitStep = async (
-    event: NotesBackgroundPrefetchStepEvent,
-  ): Promise<EmitStepOutcome> => {
+  const emitStep = async (event: NotesBackgroundPrefetchStepEvent): Promise<EmitStepOutcome> => {
     if (shouldStop()) {
       return isDiskFull() ? 'disk_full' : 'stopped';
     }
@@ -342,10 +334,7 @@ export async function prefetchNotesBackgroundInStore(
           if (scratchpadRes.cacheWrite.skipReason === 'disk_full' || isDiskFull()) {
             return makeResult({ stoppedOnDiskFull: true });
           }
-          if (
-            scratchpadRes.cacheWrite.skipReason === 'stale_generation' ||
-            isStaleGeneration()
-          ) {
+          if (scratchpadRes.cacheWrite.skipReason === 'stale_generation' || isStaleGeneration()) {
             return makeResult({ staleGeneration: true });
           }
           if (shouldStop()) {

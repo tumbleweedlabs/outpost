@@ -299,10 +299,12 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
   let cacheStore: CacheStore;
   let stores: MobileAppStores;
   let teardownStores: () => Promise<void>;
+  let extraTeardowns: (() => Promise<void>)[];
 
   beforeEach(async () => {
     resetLinkRouter();
     resetUnifiedSearchBus();
+    extraTeardowns = [];
     tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-unified-search-w3-'));
     const opened = await openCacheDatabase({
       driver: createNodeSqliteDriver(),
@@ -322,14 +324,24 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     resetLinkRouter();
     resetUnifiedSearchBus();
     jest.restoreAllMocks();
+    for (const fn of extraTeardowns) {
+      await fn();
+    }
     await teardownStores();
     await cacheStore.close();
     await rm(tempDir, { recursive: true, force: true });
   });
 
+  function createStoresForClient(apiClient: OutpostApiClient): MobileAppStores {
+    const built = createRealWave3Stores(cacheStore, apiClient);
+    extraTeardowns.push(built.teardown);
+    return built.stores;
+  }
+
   it('searches Notes with tag and sort chips and Drive with file type and Starred chips, online', async () => {
     const { client, getCalls } = createWave3ApiClient();
-    await renderSearch({ apiClient: client, cacheStore });
+    const clientStores = createStoresForClient(client);
+    await renderSearch({ apiClient: client, cacheStore, stores: clientStores });
 
     // All six App scopes are offered.
     for (const scopeId of ['all', 'email', 'contacts', 'calendar', 'tasks', 'notes', 'drive']) {
@@ -396,15 +408,27 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     ).toBe(true);
   });
 
-  it('offers the Workspace tags in the Notes scope before anything is typed, and a tag alone searches', async () => {
+  it('offers the Workspace tags in the Notes scope via stores.notes.fetchTags before anything is typed, and a tag alone searches', async () => {
     const { client, getCalls } = createWave3ApiClient();
-    await renderSearch({ apiClient: client, cacheStore });
+    const clientStores = createStoresForClient(client);
+    const fetchTagsSpy = jest.fn((...args: Parameters<typeof clientStores.notes.fetchTags>) =>
+      clientStores.notes.fetchTags(...args),
+    );
+    const spiedStores: MobileAppStores = {
+      ...clientStores,
+      notes: Object.freeze({
+        ...clientStores.notes,
+        fetchTags: fetchTagsSpy,
+      }),
+    };
+    await renderSearch({ apiClient: client, cacheStore, stores: spiedStores });
 
     await fireEvent.press(screen.getByTestId('unified-search-scope-notes'));
     await waitFor(() => {
       expect(screen.getByTestId('unified-search-filter-note-tag-travel')).toBeTruthy();
       expect(screen.getByTestId('unified-search-filter-note-tag-home')).toBeTruthy();
     });
+    expect(fetchTagsSpy).toHaveBeenCalledTimes(1);
     await fireEvent.press(screen.getByTestId('unified-search-filter-note-tag-travel'));
     await waitFor(() => {
       expect(screen.getByTestId('unified-search-note-hit-itm_note_kyoto')).toBeTruthy();
@@ -418,6 +442,18 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
           c.query.tag[0] === 'travel',
       ),
     ).toBe(true);
+  });
+
+  it('handles stores === null gracefully in the Notes scope without calling /api/v1/notes/tags', async () => {
+    const { client, getCalls } = createWave3ApiClient();
+    await renderSearch({ apiClient: client, cacheStore: null, stores: null });
+
+    await fireEvent.press(screen.getByTestId('unified-search-scope-notes'));
+    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'boat');
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-note-hit-itm_note_kyoto')).toBeTruthy();
+    });
+    expect(getCalls.some((c) => c.url === '/api/v1/notes/tags')).toBe(false);
   });
 
   it('opens Note and Drive results through the in-app overlay stack and records them as recently opened', async () => {

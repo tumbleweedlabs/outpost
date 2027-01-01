@@ -260,9 +260,7 @@ export function createNoteRecoveryStorage(
       if (!outcome.ok) {
         throw outcome.error instanceof Error
           ? outcome.error
-          : new Error(
-              `Recovery draft ${draft ? 'write' : 'clear'} skipped (${outcome.reason})`,
-            );
+          : new Error(`Recovery draft ${draft ? 'write' : 'clear'} skipped (${outcome.reason})`);
       }
     });
     chain = next.catch(() => undefined);

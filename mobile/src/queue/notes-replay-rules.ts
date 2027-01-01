@@ -14,11 +14,7 @@ import type {
   NoteConflictSnapshot,
   PendingNoteLink,
 } from '../storage/durable-notes-staging';
-import {
-  dedupeNoteIds,
-  isScratchpadDocument,
-  type NotesReadThroughStore,
-} from '../stores/notes';
+import { dedupeNoteIds, isScratchpadDocument, type NotesReadThroughStore } from '../stores/notes';
 import type { PendingChangesEngine } from './engine';
 import { classifyHttpReplayResponse } from './registry';
 import type {
