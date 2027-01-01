@@ -34,6 +34,8 @@ import {
   createCacheScratchpadOfflineCache,
   createScratchpadSession,
   deriveScratchpadNoteTitle,
+  getSharedScratchpadSession,
+  type ScratchpadOfflineCache,
   type ScratchpadSession,
   type ScratchpadSnapshot,
   type ScratchpadTimers,
@@ -876,6 +878,165 @@ describe('ScratchpadSession', () => {
       await env.cleanup();
     }
   });
+
+  it('captures post-land save cache write tokens synchronously before serialized cache work so newer writes are never overwritten (#1768)', async () => {
+    const env = await createStoreBackedHarness();
+    const server = installServer(env.harness, 'Initial text');
+    const baseCache = env.notesStore.createScratchpadOfflineCache();
+
+    let releaseRead: (() => void) | undefined;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let readEntered!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      readEntered = resolve;
+    });
+    let gateNextRead = false;
+    let resolvePostLandWrite!: () => void;
+    const postLandWriteDone = new Promise<void>((resolve) => {
+      resolvePostLandWrite = resolve;
+    });
+    let observeNextWrite = false;
+
+    const delayedCache: ScratchpadOfflineCache = {
+      captureWriteToken: () => baseCache.captureWriteToken(),
+      captureGeneration: () => baseCache.captureGeneration(),
+      read: async () => {
+        if (gateNextRead) {
+          gateNextRead = false;
+          readEntered();
+          await readGate;
+        }
+        return baseCache.read();
+      },
+      write: async (doc, options) => {
+        const shouldNotify = observeNextWrite;
+        if (shouldNotify) observeNextWrite = false;
+        try {
+          await baseCache.write(doc, options);
+        } finally {
+          if (shouldNotify) resolvePostLandWrite();
+        }
+      },
+    };
+
+    const session = createScratchpadSession({
+      engine: env.harness.engine,
+      stagingStore: env.harness.notesStagingStore,
+      transport: server.transport,
+      cache: delayedCache,
+    });
+    try {
+      await session.load();
+      await env.core.queue.drain();
+
+      // Queue a plain Scratchpad save and gate the post-land `serialize()` cache read.
+      session.setContent('Plain landed edit');
+      await session.flush();
+      gateNextRead = true;
+      await env.harness.engine.flush();
+      await until(session, (s) => s.status === 'saved');
+      await readStarted;
+
+      // While the post-land serialized cache check is delayed, a newer write (e.g. append) commits.
+      const newerAppendDoc = {
+        content: 'Plain landed edit\nAppended later',
+        etag: '"s3"',
+        updated_at: '2026-12-20T11:00:00Z',
+      };
+      const writeRes = await env.notesStore.writeScratchpad(newerAppendDoc);
+      expect(writeRes.written).toBe(true);
+
+      // Release the delayed post-land read/write -> it runs `write()` with its stale pre-serialize token,
+      // and stores.notes drops it so newerAppendDoc wins!
+      observeNextWrite = true;
+      releaseRead?.();
+      await postLandWriteDone;
+      await env.core.queue.drain();
+      expect(await env.notesStore.readScratchpad()).toEqual(newerAppendDoc);
+    } finally {
+      releaseRead?.();
+      session.dispose();
+      await env.cleanup();
+    }
+  });
+
+  it('upgrades a shared session from a token-less cache to a token-aware stores.notes cache without downgrading (#1768)', async () => {
+    const env = await createStoreBackedHarness();
+    let releaseGet: (() => void) | undefined;
+    const getGate = new Promise<void>((resolve) => {
+      releaseGet = resolve;
+    });
+    let getStarted!: () => void;
+    const getDispatched = new Promise<void>((resolve) => {
+      getStarted = resolve;
+    });
+    let loadCount = 0;
+
+    const transport: ScratchpadTransport = {
+      load: async () => {
+        loadCount += 1;
+        if (loadCount === 1) {
+          return { content: 'Initial copy', etag: '"s1"', updated_at: '2026-12-20T08:00:00Z' };
+        }
+        getStarted();
+        await getGate;
+        return { content: 'Stale GET after upgrade', etag: '"s1"', updated_at: '2026-12-20T08:01:00Z' };
+      },
+    };
+    const tokenlessCache: ScratchpadOfflineCache = {
+      read: () => env.notesStore.readScratchpad(),
+      write: async (doc) => {
+        await env.notesStore.writeScratchpad(doc);
+      },
+    };
+
+    const shared = getSharedScratchpadSession({
+      engine: env.harness.engine,
+      stagingStore: env.harness.notesStagingStore,
+      transport,
+      cache: tokenlessCache,
+    });
+    try {
+      await shared.load();
+      await env.core.queue.drain();
+
+      // A later caller (e.g. useScratchpadSession) supplies the token-aware stores.notes cache.
+      const sameShared = getSharedScratchpadSession({
+        engine: env.harness.engine,
+        stagingStore: env.harness.notesStagingStore,
+        transport,
+        cache: env.notesStore.createScratchpadOfflineCache(),
+      });
+      expect(sameShared).toBe(shared);
+
+      // A subsequent token-less caller must NOT downgrade the upgraded token-aware cache.
+      getSharedScratchpadSession({
+        engine: env.harness.engine,
+        stagingStore: env.harness.notesStagingStore,
+        transport,
+        cache: tokenlessCache,
+      });
+
+      const refreshing = shared.refresh();
+      await getDispatched;
+      const newerDoc = {
+        content: 'Committed save protected after upgrade',
+        etag: '"s2"',
+        updated_at: '2026-12-20T09:00:00Z',
+      };
+      await env.notesStore.writeScratchpad(newerDoc);
+      releaseGet?.();
+      await refreshing;
+      await env.core.queue.drain();
+      expect(await env.notesStore.readScratchpad()).toEqual(newerDoc);
+    } finally {
+      releaseGet?.();
+      shared.dispose();
+      await env.cleanup();
+    }
+  });
 });
 
 describe('useScratchpadSession', () => {
@@ -1015,11 +1176,13 @@ describe('useScratchpadSession', () => {
         children,
       );
 
+    let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useScratchpadSession>, unknown>>> | null =
+      null;
     try {
-      const hook = await renderHook(() => useScratchpadSession(), { wrapper });
+      hook = await renderHook(() => useScratchpadSession(), { wrapper });
       // Opens immediately from stores.notes cache while the network GET is still gated.
       await waitFor(() =>
-        expect(hook.result.current.snapshot).toMatchObject({
+        expect(hook!.result.current.snapshot).toMatchObject({
           loadState: 'ready',
           content: 'Seeded in stores.notes',
         }),
@@ -1038,15 +1201,17 @@ describe('useScratchpadSession', () => {
         releaseGet?.();
       });
       await waitFor(() =>
-        expect(hook.result.current.snapshot.content).toBe('Stale workspace GET'),
+        expect(hook!.result.current.snapshot.content).toBe('Stale workspace GET'),
       );
       await env.core.queue.drain();
       expect(await env.notesStore.readScratchpad()).toEqual(newerDoc);
-
-      await hook.unmount();
-      hook.result.current.session?.dispose();
     } finally {
       releaseGet?.();
+      const sessionToDispose = hook?.result.current.session ?? null;
+      if (hook) {
+        await hook.unmount();
+      }
+      sessionToDispose?.dispose();
       await env.cleanup();
     }
   });
