@@ -254,20 +254,10 @@ export function NoteOverlayPane({
   // instead of passing a fake placeholder `NoteListItem` stub to `NoteEditorPane`.
   const pinnedQueryKey = useMemo(() => ['notes', 'overlay-pinned', noteId] as const, [noteId]);
 
-  useSeedQueryFromCache<boolean>({
-    enabled: notesStore !== null,
-    queryKey: pinnedQueryKey,
-    queryClient,
-    seedVersion: notesStore,
-    read: async () => {
-      const offline = await notesStore!.readNote(noteId);
-      return offline ? offline.pinned : null;
-    },
-  });
-
   const pinnedQuery = useQuery<boolean>({
     queryKey: pinnedQueryKey,
     networkMode: 'always',
+    refetchOnReconnect: 'always',
     enabled:
       live || notesStore !== null || findPinnedInNotesQueryCache(queryClient, noteId) !== undefined,
     staleTime: 15_000,
@@ -296,8 +286,11 @@ export function NoteOverlayPane({
               signal,
             });
             return (res.data.items ?? []).some((item) => item.id === noteId);
-          } catch {
-            return false;
+          } catch (error) {
+            if (error instanceof NotesRequestError) {
+              return false;
+            }
+            throw error;
           }
         }
         const res = await apiClient.GET('/api/v1/notes', {

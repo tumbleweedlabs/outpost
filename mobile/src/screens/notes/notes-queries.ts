@@ -448,12 +448,17 @@ export function useNotesLibrary({
     },
   });
 
+  const offlineQueryFn = useCallback(
+    async (): Promise<NoteListItem[]> =>
+      notesStore ? (await notesStore.readOfflineSummaries()).map(noteItemFromOffline) : [],
+    [notesStore],
+  );
+
   const offlineQuery = useQuery<NoteListItem[]>({
     queryKey: NOTES_QUERY_KEYS.offline,
     networkMode: 'always',
     enabled: notesStore !== null,
-    queryFn: async () =>
-      notesStore ? (await notesStore.readOfflineSummaries()).map(noteItemFromOffline) : [],
+    queryFn: offlineQueryFn,
   });
 
   const request = useMemo<NotesListRequest>(
@@ -478,9 +483,10 @@ export function useNotesLibrary({
     queryClient,
     seedVersion: notesStore,
     read: async () => {
-      const summaries = await notesStore!.readOfflineSummaries();
-      const summaryById = new Map(summaries.map((summary) => [summary.noteId, summary] as const));
-      const offlineList = summaries.map(noteItemFromOffline);
+      const offlineList = await queryClient.ensureQueryData<NoteListItem[]>({
+        queryKey: NOTES_QUERY_KEYS.offline,
+        queryFn: offlineQueryFn,
+      });
       const filtered = filterNoteItemsForScope(
         offlineList,
         scopeId,
@@ -493,22 +499,20 @@ export function useNotesLibrary({
       if (ordered.length === 0) {
         return null;
       }
-      const items: ListedNote[] = ordered.map((item) => {
-        const raw = summaryById.get(item.id);
-        return {
-          id: item.id,
-          title: item.title,
-          name: item.name,
-          path: item.path,
-          rel_path: item.relPath,
-          parent_id: item.parentId ?? undefined,
-          note_folder_id: item.noteFolderId ?? undefined,
-          pinned: item.pinned,
-          modified_at: item.modifiedAt,
-          preview_markdown: raw ? raw.contentPrefix : item.preview,
-          size_bytes: item.sizeBytes,
-        };
-      });
+      // Cap seeded page 1 at NOTES_PAGE_LIMIT so launch snapshot persistence stays bounded.
+      const items: ListedNote[] = ordered.slice(0, NOTES_PAGE_LIMIT).map((item) => ({
+        id: item.id,
+        title: item.title,
+        name: item.name,
+        path: item.path,
+        rel_path: item.relPath,
+        parent_id: item.parentId ?? undefined,
+        note_folder_id: item.noteFolderId ?? undefined,
+        pinned: item.pinned,
+        modified_at: item.modifiedAt,
+        preview_markdown: item.preview,
+        size_bytes: item.sizeBytes,
+      }));
       return {
         pages: [{ items, has_more: false, next_cursor: null }],
         pageParams: [undefined],
@@ -544,8 +548,11 @@ export function useNotesLibrary({
     queryClient,
     seedVersion: notesStore,
     read: async () => {
-      const summaries = await notesStore!.readOfflineSummaries();
-      return aggregateNoteTags(summaries.map(noteItemFromOffline));
+      const offlineList = await queryClient.ensureQueryData<NoteListItem[]>({
+        queryKey: NOTES_QUERY_KEYS.offline,
+        queryFn: offlineQueryFn,
+      });
+      return aggregateNoteTags(offlineList);
     },
     hasData: (items) => items.length > 0,
   });
@@ -564,7 +571,13 @@ export function useNotesLibrary({
   const offlineItems = offlineQuery.data;
   const liveFailedOffline = liveListQuery.isError && isLikelyNotesNetworkError(liveListQuery.error);
   const useOfflineRows = !live || liveFailedOffline;
-  const hasLiveListData = live && !liveFailedOffline && liveListQuery.data !== undefined;
+  // Seeded cache entries carry `dataUpdatedAt === 0`; only a real server response
+  // (`dataUpdatedAt > 0`) counts as authoritative live list data.
+  const hasLiveListData =
+    live &&
+    !liveFailedOffline &&
+    liveListQuery.data !== undefined &&
+    liveListQuery.dataUpdatedAt > 0;
   const source: 'live' | 'offline' = live && !liveFailedOffline ? 'live' : 'offline';
 
   const offlineScopedRows = useMemo<NoteListItem[]>(() => {
@@ -585,7 +598,8 @@ export function useNotesLibrary({
   // Instant cache-open even when online: while the live list request is still in flight
   // (cold start or switching folder/tag/Recent/Pinned), show cached rows from `cache.db`
   // immediately when this scope has cached items, and reconcile quietly once the server
-  // responds. Undownloaded/empty scopes stay in loading state until the server confirms.
+  // responds. Undownloaded/empty scopes stay in loading state until the server confirms,
+  // and non-network server errors clear the cached preview so the error state surfaces.
   const useCachedWhileLoading =
     !useOfflineRows &&
     !hasLiveListData &&
@@ -601,6 +615,9 @@ export function useNotesLibrary({
     if (useOfflineRows || useCachedWhileLoading) {
       return offlineScopedRows;
     }
+    if (!hasLiveListData) {
+      return [];
+    }
     const tagsById = new Map((offlineItems ?? []).map((item) => [item.id, item.tags] as const));
     // A note that moved across a page boundary between fetches shows once.
     const seen = new Set<string>();
@@ -610,6 +627,7 @@ export function useNotesLibrary({
       .map((note) => noteItemFromListed(note, tagsById));
     return orderNotesForScope(rows, scopeId, serverRecent);
   }, [
+    hasLiveListData,
     liveListQuery.data,
     offlineItems,
     offlineScopedRows,
@@ -650,11 +668,11 @@ export function useNotesLibrary({
   }, [effectiveFolderList, offlineItems, useOfflineRows]);
 
   const tagCounts = useMemo<readonly NotesTagCount[]>(() => {
-    if (live && tagsQuery.data) {
+    if (live && tagsQuery.data && tagsQuery.dataUpdatedAt > 0 && !tagsQuery.isError) {
       return tagsQuery.data;
     }
-    return aggregateNoteTags(offlineItems ?? []);
-  }, [live, offlineItems, tagsQuery.data]);
+    return offlineItems !== undefined ? aggregateNoteTags(offlineItems) : (tagsQuery.data ?? []);
+  }, [live, offlineItems, tagsQuery.data, tagsQuery.dataUpdatedAt, tagsQuery.isError]);
 
   const listError =
     liveListQuery.isError && !liveFailedOffline

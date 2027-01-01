@@ -13,7 +13,9 @@ import { applyInlineNoteTags, extractNoteTagsFromMarkdown } from './note-tags';
 import {
   ALL_NOTES_SCOPE,
   NOTE_FOLDER_LISTING_CONCURRENCY,
+  NOTES_PAGE_LIMIT,
   NOTES_QUERY_KEYS,
+  NotesRequestError,
   PINNED_NOTES_SCOPE,
   RECENT_NOTES_SCOPE,
   RECENTLY_DELETED_SCOPE,
@@ -685,6 +687,7 @@ describe('useNotesLibrary on stores.notes + useSeedQueryFromCache (#1771)', () =
           capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
         }),
       );
+      expect(notesStore.readOfflineSummaries).toHaveBeenCalledTimes(1);
       expect(notesStore.fetchTags).toHaveBeenCalledTimes(1);
       // Direct apiClient.GET is only used for /api/v1/me/preferences, never for notes folders/list/tags.
       const directRoutes = apiClient.GET.mock.calls.map((call) => call[0]);
@@ -965,6 +968,112 @@ describe('useNotesLibrary on stores.notes + useSeedQueryFromCache (#1771)', () =
         expect(latest?.isLoading).toBe(false);
         expect(latest?.notes.map((n) => n.id)).toEqual(['nte_cached_1', 'nte_cached_2']);
         expect(latest?.folders?.map((f) => f.id)).toEqual(['itm_root', 'itm_work', 'itm_ideas']);
+      });
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
+
+  it('caps seeded list page at NOTES_PAGE_LIMIT, surfaces server 500 errors instead of masquerading seeded rows as live, and keeps tags reactive when fetchTags fails', async () => {
+    const qc = newTestQueryClient();
+    const listDef = createDeferred<NotesStoreFetchResult<NoteList>>();
+    const manySummaries = Array.from({ length: NOTES_PAGE_LIMIT + 5 }, (_, idx) => ({
+      noteId: `nte_bulk_${idx}`,
+      title: `Bulk ${idx}`,
+      name: `Bulk ${idx}.md`,
+      path: `Notes/Bulk ${idx}.md`,
+      relPath: `Bulk ${idx}.md`,
+      parentId: 'itm_root',
+      noteFolderId: 'itm_root',
+      pinned: false,
+      tags: idx === 0 ? ['local-tag'] : [],
+      contentPrefix: `Preview ${idx}`,
+      contentBytes: 16,
+      etag: `"e${idx}"`,
+      modifiedAt: '2026-12-20T10:00:00Z',
+      lastOpenedMs: 0,
+    }));
+    let summariesState = manySummaries;
+
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readFolderTreeSnapshot: jest.fn(async () => cachedFolderList),
+        readOfflineSummaries: jest.fn(async () => summariesState),
+        fetchFolderTree: jest.fn(async () => fetchOk(cachedFolderList)),
+        fetchNotesPage: jest.fn(() => listDef.promise),
+        fetchTags: jest.fn(async () => {
+          throw new NotesRequestError(500, 'Tags failed');
+        }),
+      },
+    }).notes;
+
+    const apiClient = createPrefsApiClient();
+    let latest: NotesLibrary | undefined;
+    const Probe = makeProbe((lib) => {
+      latest = lib;
+    });
+
+    const view = await render(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(Probe, {
+          apiClient,
+          notesStore,
+          isOffline: false,
+          scopeId: ALL_NOTES_SCOPE,
+          tags: [],
+          capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
+        }),
+      ),
+    );
+
+    try {
+      const listKey = NOTES_QUERY_KEYS.list({
+        scopeId: ALL_NOTES_SCOPE,
+        tags: [],
+        sort: 'modified',
+        serverRecent: false,
+      });
+
+      await waitFor(() => {
+        expect(latest?.isLoading).toBe(false);
+        expect(latest?.notes).toHaveLength(NOTES_PAGE_LIMIT + 5);
+        const seeded = qc.getQueryData<InfiniteData<NoteList, string | undefined>>(listKey);
+        expect(seeded?.pages[0]?.items).toHaveLength(NOTES_PAGE_LIMIT);
+      });
+
+      // Server 500 on live list must clear the cached preview so the error UI surfaces.
+      await act(async () => {
+        listDef.reject(new NotesRequestError(500, 'Server unavailable'));
+      });
+
+      await waitFor(() => {
+        expect(latest?.error).toBe('Server unavailable');
+        expect(latest?.source).toBe('live');
+        expect(latest?.notes).toEqual([]);
+      });
+
+      // Because fetchTags failed, tags still track local offline summary updates.
+      summariesState = [
+        ...manySummaries,
+        {
+          ...manySummaries[0]!,
+          noteId: 'nte_extra_tag',
+          title: 'Extra',
+          name: 'Extra.md',
+          path: 'Notes/Extra.md',
+          relPath: 'Extra.md',
+          tags: ['added-locally'],
+        },
+      ];
+      await act(async () => {
+        await qc.invalidateQueries({ queryKey: NOTES_QUERY_KEYS.offline });
+      });
+
+      await waitFor(() => {
+        expect(latest?.tags.some((t) => t.tag === 'added-locally')).toBe(true);
       });
     } finally {
       await view.unmount();

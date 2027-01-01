@@ -669,6 +669,7 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
     try {
       await fireEvent.press(screen.getByTestId('note-editor-menu'));
       await waitFor(() => expect(screen.getByTestId('note-actions-sheet-unpin')).toBeTruthy());
+      expect(notesStore.readNote).toHaveBeenCalledTimes(1);
       expect(notesStore.readNote).toHaveBeenCalledWith('nte_plan');
       expect(notesStore.fetchNotesPage).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -711,6 +712,78 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
       await waitFor(() =>
         expect(screen.getByTestId('note-move-sheet-itm_live_folder')).toBeTruthy(),
       );
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
+  });
+
+  it('does not cache false when pinned lookup hits a transient network error and recovers on refetch', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const server = createNoteServer();
+
+    let shouldFail = true;
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readNote: jest.fn(async () => null),
+        fetchNotesPage: jest.fn(async () => {
+          if (shouldFail) {
+            throw new TypeError('Network request failed');
+          }
+          return {
+            data: {
+              items: [
+                {
+                  id: 'nte_plan',
+                  title: 'Launch plan',
+                  name: 'Launch plan.md',
+                  path: 'Notes/Work/Launch plan.md',
+                  rel_path: 'Work/Launch plan.md',
+                  parent_id: 'itm_work',
+                  note_folder_id: 'itm_root',
+                  pinned: true,
+                  size_bytes: PLAN_CONTENT.length,
+                  modified_at: '2026-12-10T10:00:00Z',
+                  preview_markdown: 'Intro',
+                },
+              ],
+              has_more: false,
+              next_cursor: null,
+            },
+            latestSeq: null,
+            cacheWrite: {
+              status: 'none' as const,
+              committed: false,
+              writtenCount: 0,
+              fencedDroppedCount: 0,
+              staleDroppedCount: 0,
+              droppedByFence: false,
+            },
+          };
+        }),
+      },
+    }).notes;
+
+    const { view } = await renderOverlay(
+      { apiClient: server.apiClient, notesStore },
+      queryClient,
+    );
+
+    try {
+      await waitFor(() => {
+        const state = queryClient.getQueryState(['notes', 'overlay-pinned', 'nte_plan']);
+        expect(state?.status).toBe('error');
+      });
+
+      shouldFail = false;
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: ['notes', 'overlay-pinned', 'nte_plan'] });
+      });
+
+      await fireEvent.press(screen.getByTestId('note-editor-menu'));
+      await waitFor(() => expect(screen.getByTestId('note-actions-sheet-unpin')).toBeTruthy());
     } finally {
       await view.unmount();
       queryClient.clear();
