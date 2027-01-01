@@ -27,7 +27,7 @@ function loadMailInvalidation() {
  * `mobile/src/stores/**` so `stores/**` stays strictly free of `sync/` imports
  * while foreground and headless sync reconciliation evict legacy offline tables
  * cleanly and propagate disk-full errors & aborts.
- * Calendar, Tasks, Contacts, and Drive reconcile atomically via their
+ * Calendar, Tasks, Contacts, Drive, and Notes reconcile atomically via their
  * read-through store delegates.
  */
 export function createLiveLegacyBulkReconcilers(): LegacyBulkReconcilerDelegates {

@@ -382,7 +382,7 @@ export async function writeNoteDocumentInStore(
           droppedByFence = true;
           return;
         }
-        if (deps.writeOrder.isStale(noteId, writeOrderToken)) {
+        if (deps.writeOrder.isRowWriteStale(noteId, writeOrderToken)) {
           droppedByStale = true;
           return;
         }
@@ -636,7 +636,7 @@ export async function upsertOfflineNotesInStore(
               pendingFencedDropped += 1;
               continue;
             }
-            if (deps.writeOrder.isStale(id, writeOrderToken)) {
+            if (deps.writeOrder.isRowWriteStale(id, writeOrderToken)) {
               pendingStaleDropped += 1;
               continue;
             }
@@ -890,7 +890,7 @@ export function recordExternalNoteWriteInStore(
   if (ids.length === 0 || !Number.isFinite(writeToken) || writeToken <= 0) {
     return;
   }
-  deps.writeOrder.recordCommitted(ids, writeToken);
+  deps.writeOrder.recordPathRewriteCommitted(ids, writeToken);
 }
 
 function asPlainRecord(value: unknown): Readonly<Record<string, unknown>> | null {
@@ -971,7 +971,7 @@ export async function projectReplayedNoteInStore(
           droppedByFence = true;
           return;
         }
-        if (deps.writeOrder.isStale(noteId, writeOrderToken)) {
+        if (deps.writeOrder.isRowWriteStale(noteId, writeOrderToken)) {
           droppedByStale = true;
           return;
         }
