@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { createOutpostClient } from '@outpost/api-client';
+
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
 import {
@@ -19,6 +21,8 @@ import {
   upsertNotesOfflineText,
   upsertTaskSearchItems,
 } from '../../storage/search-index';
+import { createCalendarReadThroughStore } from '../calendar';
+import { createDiskFullGuard, createStoreCoreBundle } from '../core';
 import { buildFts5MatchQuery, createOfflineSearchStore, type OfflineSearchStore } from './index';
 
 describe('OfflineSearchStore (stores.search)', () => {
@@ -521,6 +525,181 @@ describe('OfflineSearchStore (stores.search)', () => {
         ).toEqual([]);
         expect(await searchStore.searchCalendar('')).toEqual([]);
       } finally {
+        await cache.close();
+      }
+    });
+
+    it('deduplicates repeated cached occurrences for unfiltered searchCalendar while returning the matching occurrence in a date range', async () => {
+      const { cache, searchStore } = await openTestCache('cache-calendar-series-dedupe.db');
+      const teardownController = new AbortController();
+      const teardowns: (() => Promise<void> | void)[] = [];
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+      const core = createStoreCoreBundle({
+        storage: { cache },
+        createDiskFullGuard,
+        teardownSignal: teardownController.signal,
+        registerSessionTeardown: (fn) => {
+          teardowns.push(fn);
+          return () => undefined;
+        },
+      });
+      const calendarStore = createCalendarReadThroughStore({
+        core,
+        apiClient,
+        backgroundApiClient: apiClient,
+      });
+
+      try {
+        const writeRes = await calendarStore.upsertCachedOccurrences(
+          [
+            {
+              id: 'evt_occ_only',
+              calendar_id: 'cal_work',
+              summary: 'Solstice Sync',
+              start: '2026-12-21T16:00:00Z',
+              end: '2026-12-21T16:30:00Z',
+              editable_start: true,
+              recurring: true,
+              recurrence_id: '2026-12-21T16:00:00Z',
+              etag: '"evt_occ_only-1"',
+              occurrence_details: {
+                location: 'Boardroom 4',
+                description: 'Weekly solstice sync',
+                attendees: ['claire@solstice.example'],
+                alarm_offsets: null,
+                availability: 'busy',
+                other_alarms: 0,
+                wall_start: '2026-12-21T16:00:00',
+              },
+            },
+            {
+              id: 'evt_occ_only',
+              calendar_id: 'cal_work',
+              summary: 'Solstice Sync',
+              start: '2026-12-28T16:00:00Z',
+              end: '2026-12-28T16:30:00Z',
+              editable_start: true,
+              recurring: true,
+              recurrence_id: '2026-12-28T16:00:00Z',
+              etag: '"evt_occ_only-1"',
+              occurrence_details: {
+                location: 'Boardroom 4',
+                description: 'Weekly solstice sync',
+                attendees: ['claire@solstice.example'],
+                alarm_offsets: null,
+                availability: 'busy',
+                other_alarms: 0,
+                wall_start: '2026-12-28T16:00:00',
+              },
+            },
+          ],
+          { calendarNameById: new Map([['cal_work', 'Work']]) },
+        );
+        expect(writeRes.ok).toBe(true);
+        expect(writeRes.writtenCount).toBe(2);
+
+        // Multiple cached occurrences with identical text collapse to 1 hit per series.
+        const solsticeNoRange = await searchStore.searchCalendar('solstice');
+        expect(solsticeNoRange.map((h) => h.eventId)).toEqual(['evt_occ_only']);
+
+        // Date-range query selects the Dec 28 occurrence with its exact recurrenceId.
+        const solsticeLateDec = await searchStore.searchCalendar('solstice', {
+          start: '2026-12-27',
+          end: '2026-12-30',
+          timezone: 'UTC',
+        });
+        expect(solsticeLateDec).toHaveLength(1);
+        expect(solsticeLateDec[0]?.eventId).toBe('evt_occ_only');
+        expect(solsticeLateDec[0]?.start).toBe('2026-12-28T16:00:00Z');
+        expect(solsticeLateDec[0]?.recurrenceId).toBe('2026-12-28T16:00:00Z');
+      } finally {
+        teardownController.abort();
+        for (const fn of teardowns) {
+          await Promise.resolve(fn());
+        }
+        await cache.close();
+      }
+    });
+
+    it('matches multi-day all-day events on overlapping middle days and excludes the exclusive end date', async () => {
+      const { cache, searchStore } = await openTestCache('cache-calendar-allday-range.db');
+      const teardownController = new AbortController();
+      const teardowns: (() => Promise<void> | void)[] = [];
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+      const core = createStoreCoreBundle({
+        storage: { cache },
+        createDiskFullGuard,
+        teardownSignal: teardownController.signal,
+        registerSessionTeardown: (fn) => {
+          teardowns.push(fn);
+          return () => undefined;
+        },
+      });
+      const calendarStore = createCalendarReadThroughStore({
+        core,
+        apiClient,
+        backgroundApiClient: apiClient,
+      });
+
+      try {
+        const writeRes = await calendarStore.upsertCachedEventDocuments(
+          [
+            {
+              id: 'evt_retreat',
+              calendar_id: 'cal_personal',
+              summary: 'Alpine Retreat',
+              location: 'Chamonix',
+              description: 'Annual winter cabin stay.',
+              attendees: null,
+              start: '2026-12-24',
+              end: '2026-12-27',
+              wall_start: '2026-12-24',
+              wall_end: '2026-12-27',
+              availability: 'busy',
+              editable_start: true,
+              recurring: false,
+              etag: '"evt_retreat-1"',
+              icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+              alarm_offsets: null,
+              other_alarms: 0,
+              can_counter: false,
+            },
+          ],
+          { calendarNameById: { cal_personal: 'Personal' } },
+        );
+        expect(writeRes.ok).toBe(true);
+        expect(writeRes.writtenCount).toBe(1);
+
+        // Overlaps middle day (Dec 25–26).
+        expect(
+          (
+            await searchStore.searchCalendar('retreat', {
+              start: '2026-12-25',
+              end: '2026-12-26',
+              timezone: 'UTC',
+            })
+          ).map((h) => h.eventId),
+        ).toEqual(['evt_retreat']);
+
+        // Stops before exclusive end date (Dec 27–28).
+        expect(
+          await searchStore.searchCalendar('retreat', {
+            start: '2026-12-27',
+            end: '2026-12-28',
+            timezone: 'UTC',
+          }),
+        ).toEqual([]);
+      } finally {
+        teardownController.abort();
+        for (const fn of teardowns) {
+          await Promise.resolve(fn());
+        }
         await cache.close();
       }
     });

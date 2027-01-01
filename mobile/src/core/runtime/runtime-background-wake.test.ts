@@ -1,3 +1,4 @@
+import { createOutpostClient } from '@outpost/api-client';
 import { hashKey, type QueryClient } from '@tanstack/react-query';
 
 import { MOBILE_CAPABILITIES } from '../../auth/capabilities';
@@ -18,7 +19,12 @@ import { openDurableDatabase } from '../../storage/durable-db';
 import { buildStorageLayout } from '../../storage/paths';
 import { openMobileStorage } from '../../storage/storage';
 import type { SqliteDatabase } from '../../storage/types';
-import { createMobileAppStores } from '../../stores';
+import {
+  createCalendarReadThroughStore,
+  createDiskFullGuard,
+  createMobileAppStores,
+  createStoreCoreBundle,
+} from '../../stores';
 import type { AppPreferencesSnapshot, CreateAppStoresContext, MobileAppStores } from './app-stores';
 import { executeRuntimeBackgroundTask, registerRuntimeBackgroundTask } from './background-wake';
 import type { StartedRuntimeSession } from './create-runtime';
@@ -2723,6 +2729,26 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           dbPath: layout.cacheDbPath,
           driver: baseDriver,
         });
+        const verifyTeardownController = new AbortController();
+        const verifyTeardowns: (() => Promise<void> | void)[] = [];
+        const verifyApiClient = createOutpostClient({
+          baseUrl: BASE_URL,
+          auth: { mode: 'bearer', getAccessToken: async () => 'at_bg_1' },
+        });
+        const verifyCore = createStoreCoreBundle({
+          storage: { cache: verifyCache },
+          createDiskFullGuard,
+          teardownSignal: verifyTeardownController.signal,
+          registerSessionTeardown: (fn) => {
+            verifyTeardowns.push(fn);
+            return () => undefined;
+          },
+        });
+        const verifyCalendarStore = createCalendarReadThroughStore({
+          core: verifyCore,
+          apiClient: verifyApiClient,
+          backgroundApiClient: verifyApiClient,
+        });
         try {
           const rows = await verifyCache.withDatabase((db) =>
             db.getAll<{ readonly task_id: string }>(
@@ -2733,16 +2759,18 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
             'tsk_headless_periodic_1',
             'tsk_headless_push_1',
           ]);
-          const calendarRows = await verifyCache.withDatabase((db) =>
-            db.getAll<{ readonly event_id: string }>(
-              'SELECT event_id FROM calendar_cached_events ORDER BY event_id',
-            ),
-          );
-          expect(calendarRows.map((r) => r.event_id)).toEqual([
+          const periodicCalEvent =
+            await verifyCalendarStore.readEventDetail('evt_headless_periodic_1');
+          const pushCalEvent = await verifyCalendarStore.readEventDetail('evt_headless_push_1');
+          expect([periodicCalEvent?.id, pushCalEvent?.id]).toEqual([
             'evt_headless_periodic_1',
             'evt_headless_push_1',
           ]);
         } finally {
+          verifyTeardownController.abort();
+          for (const fn of verifyTeardowns) {
+            await Promise.resolve(fn());
+          }
           await verifyCache.close();
         }
       } finally {
