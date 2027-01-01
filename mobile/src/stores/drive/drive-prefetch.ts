@@ -34,17 +34,22 @@ import {
 } from './drive-reads';
 import {
   clearDriveFolderTreeDirtyTx,
+  dedupeDriveIds,
   deleteDriveBfsCheckpointTx,
   deleteDriveSearchItemsTx,
   driveCachedViewKey,
+  evictDriveSubtreeInTx,
   isDriveFolderTreeDirty,
   readDriveBfsCheckpoint,
+  readDriveFolderTreeDirtyMarker,
+  readDriveFolderTreeDirtyMarkerTx,
   reconcileDriveBulkTreeTx,
   runDriveFtsTransaction,
   writeCachedDriveTreeMetaTx,
   writeCachedDriveViewSnapshotTx,
   writeDriveBfsCheckpointTx,
   type DriveBfsCheckpoint,
+  type DriveFolderTreeDirtyMarker,
 } from './drive-sqlite';
 import type { DriveWriteOrderTracker } from './drive-write-epoch';
 
@@ -155,16 +160,22 @@ export interface DriveBackgroundPrefetchResult {
   readonly failedSteps: readonly string[];
 }
 
+export interface ActiveDrivePrefetchRunState {
+  readonly deletedDuringRun: Set<string>;
+  readonly deletedFromDelta: Set<string>;
+  readonly liveUpsertedDuringRun: Set<string>;
+}
+
 export interface DrivePrefetchController {
   /** Serializes a prefetch run inside this session-scoped store instance. */
   readonly runSerialized: <T>(
     signal: AbortSignal | undefined,
     onAbortedBeforeStart: () => T,
-    run: (deletedDuringRun: Set<string>) => Promise<T>,
+    run: (runState: ActiveDrivePrefetchRunState) => Promise<T>,
   ) => Promise<T>;
   /** Notifies an active prefetch run of deleted/trashed Drive IDs so they are never resurrected. */
   readonly notifyDriveTombstones: DriveTombstoneHook;
-  /** Notifies an active prefetch run of committed live Drive upserts so mid-run restores clear `deletedDuringRun`. */
+  /** Notifies an active prefetch run of committed live Drive upserts so mid-run restores clear `deletedDuringRun` and `deletedFromDelta`. */
   readonly notifyDriveLiveUpserts: DriveLiveUpsertHook;
 }
 
@@ -186,28 +197,31 @@ export interface DrivePrefetchDeps {
  */
 export function createDrivePrefetchController(): DrivePrefetchController {
   let runTail: Promise<void> = Promise.resolve();
-  let activeDeletedIds: Set<string> | null = null;
+  let activeRunState: ActiveDrivePrefetchRunState | null = null;
 
   const notifyDriveTombstones: DriveTombstoneHook = (deletedIds) => {
-    if (!activeDeletedIds || deletedIds.length === 0) {
+    if (!activeRunState || deletedIds.length === 0) {
       return;
     }
     for (const rawId of deletedIds) {
       const id = rawId.trim();
       if (id) {
-        activeDeletedIds.add(id);
+        activeRunState.deletedDuringRun.add(id);
+        activeRunState.liveUpsertedDuringRun.delete(id);
       }
     }
   };
 
   const notifyDriveLiveUpserts: DriveLiveUpsertHook = (upsertedIds) => {
-    if (!activeDeletedIds || upsertedIds.length === 0) {
+    if (!activeRunState || upsertedIds.length === 0) {
       return;
     }
     for (const rawId of upsertedIds) {
       const id = rawId.trim();
       if (id) {
-        activeDeletedIds.delete(id);
+        activeRunState.deletedDuringRun.delete(id);
+        activeRunState.deletedFromDelta.delete(id);
+        activeRunState.liveUpsertedDuringRun.add(id);
       }
     }
   };
@@ -215,7 +229,7 @@ export function createDrivePrefetchController(): DrivePrefetchController {
   async function runSerialized<T>(
     signal: AbortSignal | undefined,
     onAbortedBeforeStart: () => T,
-    run: (deletedDuringRun: Set<string>) => Promise<T>,
+    run: (runState: ActiveDrivePrefetchRunState) => Promise<T>,
   ): Promise<T> {
     if (signal?.aborted) {
       return onAbortedBeforeStart();
@@ -259,13 +273,17 @@ export function createDrivePrefetchController(): DrivePrefetchController {
       return onAbortedBeforeStart();
     }
 
-    const deletedDuringRun = new Set<string>();
-    activeDeletedIds = deletedDuringRun;
+    const runState: ActiveDrivePrefetchRunState = {
+      deletedDuringRun: new Set<string>(),
+      deletedFromDelta: new Set<string>(),
+      liveUpsertedDuringRun: new Set<string>(),
+    };
+    activeRunState = runState;
     try {
-      return await run(deletedDuringRun);
+      return await run(runState);
     } finally {
-      if (activeDeletedIds === deletedDuringRun) {
-        activeDeletedIds = null;
+      if (activeRunState === runState) {
+        activeRunState = null;
       }
       release();
     }
@@ -296,6 +314,42 @@ function resolveNowIso(now: string | (() => number | string) | undefined): strin
     }
   }
   return new Date().toISOString();
+}
+
+function safeParseDriveItemJson(rawJson: string | null | undefined): DriveItem | null {
+  if (!rawJson) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    if (
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      typeof (parsed as { readonly id?: unknown }).id === 'string'
+    ) {
+      return parsed as DriveItem;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isSameDirtyMarker(
+  current: DriveFolderTreeDirtyMarker | null,
+  captured: DriveFolderTreeDirtyMarker | null,
+): boolean {
+  if (current === null) {
+    return true;
+  }
+  if (captured === null) {
+    return false;
+  }
+  if (current.markerId !== undefined || captured.markerId !== undefined) {
+    return current.markerId === captured.markerId && current.markedAt === captured.markedAt;
+  }
+  return current.markedAt === captured.markedAt;
 }
 
 function selectClient(
@@ -694,13 +748,13 @@ export async function prefetchDriveBackgroundInStore(
     return await deps.prefetchController.runSerialized(
       linked.signal,
       makeAbortedBeforeStart,
-      (deletedDuringRun) =>
+      (runState) =>
         runDriveBackgroundPrefetchSerialized(
           deps,
           options,
           useRecursive,
           linked.signal,
-          deletedDuringRun,
+          runState,
         ),
     );
   } finally {
@@ -713,8 +767,9 @@ async function runDriveBackgroundPrefetchSerialized(
   options: DriveBackgroundPrefetchOptions,
   useRecursive: boolean,
   signal: AbortSignal | undefined,
-  deletedDuringRun: Set<string>,
+  runState: ActiveDrivePrefetchRunState,
 ): Promise<DriveBackgroundPrefetchResult> {
+  const { deletedDuringRun, deletedFromDelta, liveUpsertedDuringRun } = runState;
   const runGeneration = deps.core.queue.captureGeneration();
   const diskFullGuard = options.diskFullGuard ?? deps.core.createDiskFullGuard();
   const clientMode: DriveStoreApiClientMode = options.client ?? 'background';
@@ -795,6 +850,46 @@ async function runDriveBackgroundPrefetchSerialized(
 
   const didFenceCapOverflowForToken = (token: FenceToken): boolean =>
     deps.core.fences.isIdFenced('drive', FENCE_OVERFLOW_PROBE_ID, token);
+
+  /**
+   * Checks whether any non-deleted, non-fenced item from a page that reported
+   * `staleDroppedCount > 0` is actually missing from `drive_cached_items`
+   * (e.g. rejected via `DriveWriteOrderTracker`'s LRU `evictedFloorToken` rather
+   * than superseded by a fresher cached row for the same ID).
+   */
+  const hasMissingStaleDroppedItems = async (
+    rawItems: readonly DriveItem[],
+    pageFenceToken: FenceToken,
+    staleDroppedCount: number,
+  ): Promise<boolean> => {
+    if (staleDroppedCount <= 0 || rawItems.length === 0) {
+      return false;
+    }
+    const candidateIds = dedupeDriveIds(
+      rawItems
+        .filter(
+          (item) =>
+            !deletedDuringRun.has(item.id) &&
+            !deps.core.fences.isIdFenced('drive', item.id, pageFenceToken),
+        )
+        .map((item) => item.id),
+    );
+    if (candidateIds.length === 0) {
+      return false;
+    }
+    const existingCount = await deps.core.cache
+      .withDatabase(async (db) => {
+        const row = await db.getFirst<{ readonly cnt: number }>(
+          `SELECT COUNT(*) AS cnt
+           FROM drive_cached_items
+           WHERE item_id IN (SELECT value FROM json_each(?))`,
+          [JSON.stringify(candidateIds)],
+        );
+        return Number(row?.cnt ?? 0);
+      })
+      .catch(() => 0);
+    return existingCount < candidateIds.length;
+  };
 
   const persistSingleFetchedItem = async (
     entry: FetchedDriveItemWithToken,
@@ -992,8 +1087,9 @@ async function runDriveBackgroundPrefetchSerialized(
       starredCount = finalStarredItems.length;
 
       // Page 0 already persisted page 1's snapshot; when Starred spanned multiple
-      // pages, write the complete aggregated Starred snapshot atomically so offline
-      // reads see all fetched Starred items (and accurate `hasMore` truncation).
+      // pages, write the complete aggregated Starred snapshot atomically, substituting
+      // any fresher `drive_cached_items` rows and dropping items that are no longer
+      // starred or allowed by `showHidden` (matching `fetchListing`).
       if (starredPagesFetched > 1) {
         const snapshotKey = driveCachedViewKey('starred', showHidden);
         const snapshotOutcome = await runDriveFtsTransaction(
@@ -1011,11 +1107,50 @@ async function runDriveBackgroundPrefetchSerialized(
             if (finalStarredItems.length > 0 && safeItems.length === 0) {
               return false;
             }
+
+            const candidateIds = dedupeDriveIds(safeItems.map((item) => item.id));
+            const fresherById = new Map<string, DriveItem>();
+            if (candidateIds.length > 0) {
+              const cachedRows = await tx.getAll<{
+                readonly item_id: string;
+                readonly item_json: string;
+              }>(
+                `SELECT item_id, item_json
+                 FROM drive_cached_items
+                 WHERE item_id IN (SELECT value FROM json_each(?))`,
+                [JSON.stringify(candidateIds)],
+              );
+              for (const row of cachedRows) {
+                const parsed = safeParseDriveItemJson(row.item_json);
+                if (parsed) {
+                  fresherById.set(row.item_id, parsed);
+                }
+              }
+            }
+
+            const dedupedSnapshotItems: DriveItem[] = [];
+            const seenSnapshotIds = new Set<string>();
+            for (const item of safeItems) {
+              const id = item.id.trim();
+              if (!id || seenSnapshotIds.has(id)) {
+                continue;
+              }
+              seenSnapshotIds.add(id);
+              const candidate = fresherById.get(id) ?? item;
+              if (!candidate.starred) {
+                continue;
+              }
+              if (!showHidden && Boolean(candidate.hidden)) {
+                continue;
+              }
+              dedupedSnapshotItems.push(candidate);
+            }
+
             await writeCachedDriveViewSnapshotTx(
               tx,
               'starred',
               showHidden,
-              { items: safeItems, hasMore: starredHasMore },
+              { items: dedupedSnapshotItems, hasMore: starredHasMore },
               nowIso,
             );
             return true;
@@ -1182,8 +1317,12 @@ async function runDriveBackgroundPrefetchSerialized(
   // -------------------------------------------------------------------------
   if (!handledIncrementally && !shouldStop()) {
     const snapshot = new Map<string, DriveItem>();
-    const deletedFromDelta = new Set<string>();
+    deletedFromDelta.clear();
     let sweepCutoffIso = nowIso;
+    let skippedSweepDueToStaleDrop = false;
+    let capturedDirtyMarker: DriveFolderTreeDirtyMarker | null =
+      await readDriveFolderTreeDirtyMarker(deps.core.cache);
+    let deltaReplayCutoffToken: FenceToken = deps.core.fences.captureFetchToken();
 
     if (useRecursive) {
       const pageLimit = options.recursivePageLimit ?? DRIVE_RECURSIVE_DEFAULT_LIMIT;
@@ -1197,6 +1336,7 @@ async function runDriveBackgroundPrefetchSerialized(
       let listingComplete = false;
       let deltaComplete = false;
       let attemptDroppedByOverflow = false;
+      let attemptDroppedByStale = false;
 
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (shouldStop()) {
@@ -1207,6 +1347,8 @@ async function runDriveBackgroundPrefetchSerialized(
         listingComplete = false;
         deltaComplete = false;
         attemptDroppedByOverflow = false;
+        attemptDroppedByStale = false;
+        capturedDirtyMarker = await readDriveFolderTreeDirtyMarker(deps.core.cache);
 
         let cursor: string | null = null;
         let page1Seq: bigint | undefined;
@@ -1269,6 +1411,16 @@ async function runDriveBackgroundPrefetchSerialized(
             ) {
               attemptDroppedByOverflow = true;
             }
+            if (
+              res.cacheWrite.staleDroppedCount > 0 &&
+              (await hasMissingStaleDroppedItems(
+                rawItems,
+                pageFenceToken,
+                res.cacheWrite.staleDroppedCount,
+              ))
+            ) {
+              attemptDroppedByStale = true;
+            }
 
             for (const item of rawItems) {
               if (deletedDuringRun.has(item.id)) {
@@ -1311,6 +1463,7 @@ async function runDriveBackgroundPrefetchSerialized(
         }
 
         try {
+          deltaReplayCutoffToken = deps.core.fences.captureFetchToken();
           const replay = await replayDriveDeltaChanges({
             apiClient,
             core: deps.core,
@@ -1322,8 +1475,11 @@ async function runDriveBackgroundPrefetchSerialized(
           });
           deltaChangesReplayed += replay.changesReplayed;
           for (const id of replay.deletedIds) {
-            deletedFromDelta.add(id);
+            if (!liveUpsertedDuringRun.has(id)) {
+              deletedFromDelta.add(id);
+            }
           }
+          let deltaPersistFailed = false;
           for (const entry of replay.upsertedItems) {
             if (shouldStop()) {
               break;
@@ -1333,6 +1489,7 @@ async function runDriveBackgroundPrefetchSerialized(
               return makeResult(true);
             }
             if (!persisted.ok) {
+              deltaPersistFailed = true;
               break;
             }
             if (persisted.droppedByOverflow) {
@@ -1346,7 +1503,7 @@ async function runDriveBackgroundPrefetchSerialized(
             // Large folder move happened mid-listing; restart listing cleanly once.
             continue;
           }
-          if (replay.complete) {
+          if (replay.complete && !deltaPersistFailed) {
             deltaComplete = true;
           } else if (!shouldStop()) {
             failedSteps.push('drive:delta_replay');
@@ -1366,8 +1523,15 @@ async function runDriveBackgroundPrefetchSerialized(
       if (attemptDroppedByOverflow) {
         skippedSweepDueToFenceDrop = true;
       }
+      if (attemptDroppedByStale) {
+        skippedSweepDueToStaleDrop = true;
+      }
       treeComplete =
-        listingComplete && deltaComplete && !shouldStop() && !skippedSweepDueToFenceDrop;
+        listingComplete &&
+        deltaComplete &&
+        !shouldStop() &&
+        !skippedSweepDueToFenceDrop &&
+        !skippedSweepDueToStaleDrop;
     } else {
       // Older-Instance fallback: resumable capped-concurrency BFS folder listing.
       const concurrency = Math.max(
@@ -1439,9 +1603,13 @@ async function runDriveBackgroundPrefetchSerialized(
           activeWorkers += 1;
           inFlightParents.add(parentId);
           let completedThisFolder = false;
+          let folderFailed = false;
           try {
             let cursor: string | null = null;
             let folderPagesComplete = false;
+            let folderHadMissingStaleDrop = false;
+            let lastFolderPageFenceToken: FenceToken | undefined;
+
             for (let pageIdx = 0; pageIdx < DRIVE_BFS_MAX_PAGES_PER_FOLDER; pageIdx += 1) {
               if (shouldStop()) {
                 bfsComplete = false;
@@ -1449,6 +1617,7 @@ async function runDriveBackgroundPrefetchSerialized(
               }
               // Capture a fresh `fenceToken` strictly before EVERY BFS folder page fetch.
               const pageFenceToken = deps.core.fences.captureFetchToken();
+              lastFolderPageFenceToken = pageFenceToken;
               const res = await fetchDriveListingInStore(fetchDeps, {
                 view: 'folder',
                 folderId: parentId,
@@ -1480,6 +1649,7 @@ async function runDriveBackgroundPrefetchSerialized(
               }
               if (res.cacheWrite.status === 'failed') {
                 bfsComplete = false;
+                folderFailed = true;
                 hadFolderError = true;
                 failedSteps.push(`drive:bfs:${parentId ?? 'root'}`);
                 break;
@@ -1506,6 +1676,17 @@ async function runDriveBackgroundPrefetchSerialized(
                 nonDeletedRawCount > 0
               ) {
                 skippedSweepDueToFenceDrop = true;
+              }
+              if (
+                res.cacheWrite.staleDroppedCount > 0 &&
+                (await hasMissingStaleDroppedItems(
+                  rawItems,
+                  pageFenceToken,
+                  res.cacheWrite.staleDroppedCount,
+                ))
+              ) {
+                folderHadMissingStaleDrop = true;
+                skippedSweepDueToStaleDrop = true;
               }
 
               for (const item of rawItems) {
@@ -1535,7 +1716,13 @@ async function runDriveBackgroundPrefetchSerialized(
                 break;
               }
               if (!res.data.next_cursor || res.data.next_cursor === cursor) {
+                // Malformed or repeated cursor: treat as folder failure so the worker
+                // never spins infinitely re-queuing the same broken folder.
                 folderPagesComplete = false;
+                folderFailed = true;
+                hadFolderError = true;
+                bfsComplete = false;
+                failedSteps.push(`drive:bfs:${parentId ?? 'root'}`);
                 break;
               }
               cursor = res.data.next_cursor;
@@ -1543,8 +1730,15 @@ async function runDriveBackgroundPrefetchSerialized(
 
             if (folderPagesComplete) {
               completedThisFolder = true;
-              if (!skippedSweepDueToFenceDrop && !shouldStop()) {
+              if (
+                !folderHadMissingStaleDrop &&
+                !skippedSweepDueToFenceDrop &&
+                !shouldStop()
+              ) {
                 const listedRes = await markDriveFolderListedInStore(projectionDeps, parentId, {
+                  ...(lastFolderPageFenceToken !== undefined
+                    ? { fenceToken: lastFolderPageFenceToken }
+                    : {}),
                   expectedGeneration: runGeneration,
                   priority: 'background',
                   signal,
@@ -1556,17 +1750,26 @@ async function runDriveBackgroundPrefetchSerialized(
                   return;
                 }
               }
-            } else if (!shouldStop()) {
+            } else if (!folderFailed && !shouldStop()) {
+              // Folder exceeded `DRIVE_BFS_MAX_PAGES_PER_FOLDER`: fail this folder cleanly
+              // without re-queuing it infinitely.
+              folderFailed = true;
+              hadFolderError = true;
               bfsComplete = false;
+              failedSteps.push(`drive:bfs:${parentId ?? 'root'}`);
             }
           } catch (error) {
             if (error instanceof DriveRequestError && error.status === 404 && parentId !== null) {
               // Subfolder was deleted/trashed between discovery and visit.
               completedThisFolder = true;
-              deletedFromDelta.add(parentId);
+              if (!liveUpsertedDuringRun.has(parentId)) {
+                deletedFromDelta.add(parentId);
+              }
               observedIds.delete(parentId);
               for (const removedId of deleteSubtreeFromSnapshot(snapshot, parentId)) {
-                deletedFromDelta.add(removedId);
+                if (!liveUpsertedDuringRun.has(removedId)) {
+                  deletedFromDelta.add(removedId);
+                }
                 observedIds.delete(removedId);
               }
             } else if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
@@ -1574,6 +1777,7 @@ async function runDriveBackgroundPrefetchSerialized(
               return;
             } else if (!shouldStop()) {
               bfsComplete = false;
+              folderFailed = true;
               hadFolderError = true;
               failedSteps.push(`drive:bfs:${parentId ?? 'root'}`);
             }
@@ -1581,6 +1785,7 @@ async function runDriveBackgroundPrefetchSerialized(
             inFlightParents.delete(parentId);
             if (
               !completedThisFolder &&
+              !folderFailed &&
               !hadFolderError &&
               !isStaleGeneration() &&
               !isTeardown() &&
@@ -1614,7 +1819,8 @@ async function runDriveBackgroundPrefetchSerialized(
         (hitFolderCap || isAborted()) &&
         remainingToSave.length > 0 &&
         !hadFolderError &&
-        !skippedSweepDueToFenceDrop
+        !skippedSweepDueToFenceDrop &&
+        !skippedSweepDueToStaleDrop
       ) {
         const checkpointSaved = await writeBfsCheckpointGuarded(
           {
@@ -1637,6 +1843,7 @@ async function runDriveBackgroundPrefetchSerialized(
         }
         if (page1Seq !== undefined) {
           try {
+            deltaReplayCutoffToken = deps.core.fences.captureFetchToken();
             const replay = await replayDriveDeltaChanges({
               apiClient,
               core: deps.core,
@@ -1648,9 +1855,12 @@ async function runDriveBackgroundPrefetchSerialized(
             });
             deltaChangesReplayed += replay.changesReplayed;
             for (const id of replay.deletedIds) {
-              deletedFromDelta.add(id);
+              if (!liveUpsertedDuringRun.has(id)) {
+                deletedFromDelta.add(id);
+              }
               observedIds.delete(id);
             }
+            let deltaPersistFailed = false;
             for (const entry of replay.upsertedItems) {
               if (shouldStop()) {
                 break;
@@ -1661,15 +1871,22 @@ async function runDriveBackgroundPrefetchSerialized(
                 return makeResult(true);
               }
               if (!persisted.ok) {
+                deltaPersistFailed = true;
                 break;
               }
               if (persisted.droppedByOverflow) {
                 skippedSweepDueToFenceDrop = true;
               }
             }
-            if (replay.complete && !shouldStop() && !skippedSweepDueToFenceDrop) {
+            if (
+              replay.complete &&
+              !deltaPersistFailed &&
+              !shouldStop() &&
+              !skippedSweepDueToFenceDrop &&
+              !skippedSweepDueToStaleDrop
+            ) {
               treeComplete = true;
-            } else if (!replay.complete && !shouldStop()) {
+            } else if ((!replay.complete || deltaPersistFailed) && !shouldStop()) {
               failedSteps.push('drive:delta_replay');
               treeComplete = false;
             } else {
@@ -1706,7 +1923,10 @@ async function runDriveBackgroundPrefetchSerialized(
           }
         }
       } else {
-        if (skippedSweepDueToFenceDrop && existingBfsCheckpoint !== null) {
+        if (
+          (skippedSweepDueToFenceDrop || skippedSweepDueToStaleDrop) &&
+          existingBfsCheckpoint !== null
+        ) {
           await writeBfsCheckpointGuarded(null, false);
         }
         treeComplete = false;
@@ -1714,7 +1934,7 @@ async function runDriveBackgroundPrefetchSerialized(
     }
 
     // Reconcile explicit tombstones and run verified-complete sweep ONLY after a
-    // verified complete tree walk + delta replay with zero fence-overflow drops.
+    // verified complete tree walk + delta replay with zero fence-overflow or stale drops.
     if (!shouldStop()) {
       const liveIds = new Set<string>();
       for (const id of snapshot.keys()) {
@@ -1722,58 +1942,95 @@ async function runDriveBackgroundPrefetchSerialized(
           liveIds.add(id);
         }
       }
-
-      // Snapshot mid-run deletes BEFORE evicting `deltaDeleteIds` so `onDriveTombstones`
-      // from `deltaDeleteIds` does not trigger a redundant second eviction transaction.
-      const remainingMidRunDeletes = [...deletedDuringRun];
-
-      const deltaDeleteIds: string[] = [];
-      for (const id of deletedFromDelta) {
-        if (!liveIds.has(id) && !deletedDuringRun.has(id)) {
-          deltaDeleteIds.push(id);
+      for (const id of liveUpsertedDuringRun) {
+        if (!deletedDuringRun.has(id)) {
+          liveIds.add(id);
         }
       }
-      if (deltaDeleteIds.length > 0) {
-        const evictRes = await evictDriveSubtreeInStore(projectionDeps, deltaDeleteIds, {
-          fence: true,
-          expectedGeneration: runGeneration,
-          priority: 'background',
-          signal,
-          diskFullGuard,
-          now: nowIso,
-        });
-        if (evictRes.stoppedReason === 'disk_full' || diskFullGuard.isDiskFull()) {
-          return makeResult(true);
-        }
-        if (evictRes.stoppedReason === 'stale_generation' || shouldStop()) {
+
+      const candidateDeltaDeletes = Array.from(deletedFromDelta).filter(
+        (id) => !liveIds.has(id) && !deletedDuringRun.has(id) && !liveUpsertedDuringRun.has(id),
+      );
+      const candidateMidRunDeletes = Array.from(deletedDuringRun).filter(
+        (id) => !liveUpsertedDuringRun.has(id),
+      );
+
+      if (candidateDeltaDeletes.length > 0 || candidateMidRunDeletes.length > 0) {
+        let fencedDeltaAffectedIds: string[] = [];
+        const evictOutcome = await runDriveFtsTransaction(
+          deps.core,
+          async (tx) => {
+            fencedDeltaAffectedIds = [];
+            // Recheck live-upsert notifications and per-ID write-order staleness
+            // strictly INSIDE the transaction so an item restored & re-cached while
+            // delta replay or queue wait was in flight is NEVER evicted or fenced.
+            const safeDeltaDeletes = candidateDeltaDeletes.filter(
+              (id) =>
+                deletedFromDelta.has(id) &&
+                !liveUpsertedDuringRun.has(id) &&
+                !deps.writeOrder.isStale(id, deltaReplayCutoffToken),
+            );
+            const safeMidRunDeletes = candidateMidRunDeletes.filter(
+              (id) =>
+                deletedDuringRun.has(id) &&
+                !liveUpsertedDuringRun.has(id) &&
+                !deps.writeOrder.isStale(id, deltaReplayCutoffToken),
+            );
+
+            if (safeDeltaDeletes.length > 0) {
+              const evicted = await evictDriveSubtreeInTx(tx, safeDeltaDeletes, { now: nowIso });
+              fencedDeltaAffectedIds = dedupeDriveIds([
+                ...safeDeltaDeletes,
+                ...evicted.affectedDriveIds,
+                ...evicted.affectedNoteIds,
+              ]);
+            }
+            if (safeMidRunDeletes.length > 0) {
+              await evictDriveSubtreeInTx(tx, safeMidRunDeletes, { now: nowIso });
+            }
+          },
+          {
+            expectedGeneration: runGeneration,
+            priority: 'background',
+            signal,
+            diskFullGuard,
+          },
+        );
+        if (!evictOutcome.ok) {
+          if (evictOutcome.reason === 'disk_full' || diskFullGuard.isDiskFull()) {
+            return makeResult(true);
+          }
           return makeResult(false);
         }
-      }
-
-      // Clean any mid-run deleted IDs (that were NOT subsequently restored via
-      // `notifyDriveLiveUpserts`) without raising a brand-new fence epoch.
-      if (remainingMidRunDeletes.length > 0) {
-        const evictMidRun = await evictDriveSubtreeInStore(projectionDeps, remainingMidRunDeletes, {
-          fence: false,
-          expectedGeneration: runGeneration,
-          priority: 'background',
-          signal,
-          diskFullGuard,
-          now: nowIso,
-        });
-        if (evictMidRun.stoppedReason === 'disk_full' || diskFullGuard.isDiskFull()) {
-          return makeResult(true);
-        }
-        if (evictMidRun.stoppedReason === 'stale_generation' || shouldStop()) {
-          return makeResult(false);
+        // Fence evicted delta deletes strictly at `deltaReplayCutoffToken` so
+        // post-replay refetches or restores are never falsely dropped.
+        const toFence = fencedDeltaAffectedIds.filter(
+          (id) =>
+            !liveUpsertedDuringRun.has(id) && !deps.writeOrder.isStale(id, deltaReplayCutoffToken),
+        );
+        if (toFence.length > 0) {
+          deps.core.fences.fenceIds('drive', toFence, { atEpoch: deltaReplayCutoffToken });
+          deps.core.fences.fenceIds('notes', toFence, { atEpoch: deltaReplayCutoffToken });
         }
       }
 
-      if (treeComplete && !skippedSweepDueToFenceDrop && !shouldStop()) {
+      if (
+        treeComplete &&
+        !skippedSweepDueToFenceDrop &&
+        !skippedSweepDueToStaleDrop &&
+        !shouldStop()
+      ) {
         const sweepOutcome = await runDriveFtsTransaction(
           deps.core,
           async (tx) => {
-            const reconcileRes = await reconcileDriveBulkTreeTx(tx, [...liveIds], {
+            // Re-merge any live upserts that arrived while waiting for the sweep tx.
+            const finalLiveIds = new Set(liveIds);
+            for (const id of liveUpsertedDuringRun) {
+              if (!deletedDuringRun.has(id)) {
+                finalLiveIds.add(id);
+              }
+            }
+            const reconcileRes = await reconcileDriveBulkTreeTx(tx, [...finalLiveIds], {
               onlyAtOrBeforeCachedAt: sweepCutoffIso,
             });
             if (reconcileRes.deletedIds.length > 0) {
@@ -1785,11 +2042,16 @@ async function runDriveBackgroundPrefetchSerialized(
                 complete: true,
                 strategy: useRecursive ? 'recursive' : 'bfs',
                 syncedAt: nowIso,
-                itemCount: liveIds.size,
+                itemCount: finalLiveIds.size,
               },
               nowIso,
             );
-            await clearDriveFolderTreeDirtyTx(tx);
+            // Clear `drive:cached:folder-tree-dirty` ONLY when no newer dirty marker
+            // was written after this full-tree walk started.
+            const currentDirtyMarker = await readDriveFolderTreeDirtyMarkerTx(tx);
+            if (isSameDirtyMarker(currentDirtyMarker, capturedDirtyMarker)) {
+              await clearDriveFolderTreeDirtyTx(tx);
+            }
           },
           {
             expectedGeneration: runGeneration,
@@ -1862,14 +2124,21 @@ async function runDriveBackgroundPrefetchSerialized(
       showHidden,
     }).catch(() => null);
     if (cachedRoot?.hasCachedData && !shouldStop()) {
-      if (
-        !(await emitStep({
-          kind: 'root_listing',
-          showHidden,
-          listing: cachedRoot.listing,
-        }))
-      ) {
-        return makeResult(true);
+      try {
+        if (
+          !(await emitStep({
+            kind: 'root_listing',
+            showHidden,
+            listing: cachedRoot.listing,
+          }))
+        ) {
+          return makeResult(true);
+        }
+      } catch (error) {
+        if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
+          return makeResult(true);
+        }
+        deps.onBackgroundError?.(error);
       }
     }
 
@@ -1878,14 +2147,21 @@ async function runDriveBackgroundPrefetchSerialized(
       showHidden,
     }).catch(() => null);
     if (cachedRootFolders?.hasCachedData && !shouldStop()) {
-      if (
-        !(await emitStep({
-          kind: 'root_folders',
-          showHidden,
-          items: cachedRootFolders.items,
-        }))
-      ) {
-        return makeResult(true);
+      try {
+        if (
+          !(await emitStep({
+            kind: 'root_folders',
+            showHidden,
+            items: cachedRootFolders.items,
+          }))
+        ) {
+          return makeResult(true);
+        }
+      } catch (error) {
+        if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
+          return makeResult(true);
+        }
+        deps.onBackgroundError?.(error);
       }
     }
   }

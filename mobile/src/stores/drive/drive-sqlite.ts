@@ -58,6 +58,7 @@ export interface DriveBfsCheckpoint {
 export interface DriveFolderTreeDirtyMarker {
   readonly dirty: true;
   readonly markedAt: string;
+  readonly markerId?: string;
 }
 
 export interface UpsertDriveTxOptions {
@@ -170,6 +171,13 @@ let driveSyncGenerationCounter = 0;
 function nextDriveSyncGeneration(nowIso: string): string {
   driveSyncGenerationCounter += 1;
   return `${nowIso}#${driveSyncGenerationCounter}`;
+}
+
+let driveFolderTreeDirtyCounter = 0;
+
+function nextDriveFolderTreeDirtyId(nowIso: string): string {
+  driveFolderTreeDirtyCounter += 1;
+  return `${nowIso}#${driveFolderTreeDirtyCounter}`;
 }
 
 // -----------------------------------------------------------------------------
@@ -520,22 +528,34 @@ export async function readDriveBfsCheckpoint(
   return envelope ? envelope.value : null;
 }
 
-export async function isDriveFolderTreeDirtyTx(db: SqliteQueryExecutor): Promise<boolean> {
+export async function readDriveFolderTreeDirtyMarkerTx(
+  db: SqliteQueryExecutor,
+): Promise<DriveFolderTreeDirtyMarker | null> {
   const envelope = await readCacheValueEnvelopeTx(
     db,
     DRIVE_FOLDER_TREE_DIRTY_KEY,
     FOLDER_TREE_DIRTY_READ_OPTIONS,
   );
-  return envelope !== null;
+  return envelope ? envelope.value : null;
 }
 
-export async function isDriveFolderTreeDirty(cache: CacheStore): Promise<boolean> {
+export async function readDriveFolderTreeDirtyMarker(
+  cache: CacheStore,
+): Promise<DriveFolderTreeDirtyMarker | null> {
   const envelope = await readCacheValueEnvelope(
     cache,
     DRIVE_FOLDER_TREE_DIRTY_KEY,
     FOLDER_TREE_DIRTY_READ_OPTIONS,
   );
-  return envelope !== null;
+  return envelope ? envelope.value : null;
+}
+
+export async function isDriveFolderTreeDirtyTx(db: SqliteQueryExecutor): Promise<boolean> {
+  return (await readDriveFolderTreeDirtyMarkerTx(db)) !== null;
+}
+
+export async function isDriveFolderTreeDirty(cache: CacheStore): Promise<boolean> {
+  return (await readDriveFolderTreeDirtyMarker(cache)) !== null;
 }
 
 // -----------------------------------------------------------------------------
@@ -675,7 +695,11 @@ export async function markDriveFolderTreeDirtyTx(
   now?: string,
 ): Promise<void> {
   const timestamp = now ?? new Date().toISOString();
-  const marker: DriveFolderTreeDirtyMarker = { dirty: true, markedAt: timestamp };
+  const marker: DriveFolderTreeDirtyMarker = {
+    dirty: true,
+    markedAt: timestamp,
+    markerId: nextDriveFolderTreeDirtyId(timestamp),
+  };
   await writeCacheValueEnvelopeTx(tx, DRIVE_FOLDER_TREE_DIRTY_KEY, marker, { now: timestamp });
 }
 

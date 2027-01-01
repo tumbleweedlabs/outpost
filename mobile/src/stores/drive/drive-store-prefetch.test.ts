@@ -24,6 +24,7 @@ import {
 } from '../core/test-harness';
 import { createOfflineSearchStore } from '../search';
 import {
+  DRIVE_BFS_MAX_PAGES_PER_FOLDER,
   DRIVE_DELTA_REPLAY_MAX_UPSERTS,
   DRIVE_STARRED_MAX_PAGES,
   createDriveReadThroughStore,
@@ -32,6 +33,7 @@ import {
   runDriveFtsTransaction,
   upsertDriveBulkAndSearchItemsTx,
   writeCachedDriveTreeMetaTx,
+  type CreateDriveWriteOrderTrackerOptions,
   type DriveBackgroundPrefetchStepEvent,
   type DriveReadThroughStore,
 } from './index';
@@ -96,6 +98,7 @@ async function createDrivePrefetchHarness(options?: {
   readonly capabilities?: CapabilitySource;
   readonly preferences?: Partial<AppPreferencesSnapshot>;
   readonly coreBundleOptions?: CreateStoreCoreBundleOptions;
+  readonly writeOrder?: CreateDriveWriteOrderTrackerOptions;
   readonly scope?: { readonly instanceUrl?: string; readonly userId?: string };
   readonly wireCoordinatorHooks?: boolean;
 }): Promise<DrivePrefetchHarness> {
@@ -177,6 +180,7 @@ async function createDrivePrefetchHarness(options?: {
     onBackgroundError: (error) => {
       backgroundErrors.push(error);
     },
+    ...(options?.writeOrder ? { writeOrder: options.writeOrder } : {}),
     ...(wireHooks
       ? {
           registerDriveTombstoneHook: (hook) => coordinator.registerDriveTombstoneHook(hook),
@@ -1484,6 +1488,741 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
       expect(evictRes.ok).toBe(true);
       expect(await h.store.readItem('fld_root_sub')).toBeNull();
       expect(await h.store.readItem('fil_pdf')).toBeNull();
+    } finally {
+      await h.env.cleanup();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Critic review regression tests (findings #1–#8)
+  // ---------------------------------------------------------------------------
+
+  it('terminates BFS cleanly without looping on missing cursor, repeated cursor, or >25-page folder (finding #1)', async () => {
+    // Part A: Missing `next_cursor` on root and repeated `next_cursor` on a subfolder.
+    const hCursor = await createDrivePrefetchHarness({ capabilities: ['drive'] });
+    try {
+      const preExisting = makeDriveItem({
+        id: 'fil_bfs_keep',
+        name: 'Keep.txt',
+        path: 'Keep.txt',
+      });
+      await runDriveFtsTransaction(hCursor.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [preExisting], {
+          now: '2026-04-12T08:00:00.000Z',
+        });
+      });
+
+      const fldBadRepeat = makeDriveItem({
+        id: 'fld_repeat',
+        kind: 'folder',
+        name: 'Repeat',
+        path: 'Repeat',
+      });
+      const fldBadMissing = makeDriveItem({
+        id: 'fld_missing',
+        kind: 'folder',
+        name: 'Missing',
+        path: 'Missing',
+      });
+
+      let repeatCalls = 0;
+      let missingCalls = 0;
+
+      hCursor.setHandler((url) => {
+        const view = url.searchParams.get('view');
+        const parentId = url.searchParams.get('parent_id');
+        const cursor = url.searchParams.get('cursor');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'folder') {
+          if (!parentId) {
+            return jsonResponse(makeListing([fldBadRepeat, fldBadMissing]), {
+              headers: { 'X-Outpost-Latest-Seq': '2000' },
+            });
+          }
+          if (parentId === 'fld_repeat') {
+            repeatCalls += 1;
+            // Page 1 returns cursor 'stuck', Page 2 repeats 'stuck'.
+            return jsonResponse(
+              makeListing([], { has_more: true, next_cursor: cursor ?? 'stuck' }),
+            );
+          }
+          if (parentId === 'fld_missing') {
+            missingCalls += 1;
+            return jsonResponse(makeListing([], { has_more: true, next_cursor: null }));
+          }
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const res = await hCursor.store.prefetchBackground({
+        bfsConcurrency: 1,
+        now: '2026-04-12T12:00:00.000Z',
+      });
+      expect(res.strategy).toBe('bfs');
+      expect(res.treeComplete).toBe(false);
+      // Each broken folder was visited once — never re-queued infinitely!
+      expect(repeatCalls).toBe(2);
+      expect(missingCalls).toBe(1);
+      expect(res.failedSteps).toEqual(
+        expect.arrayContaining(['drive:bfs:fld_repeat', 'drive:bfs:fld_missing']),
+      );
+      expect(await readDriveBfsCheckpoint(hCursor.env.core.cache)).toBeNull();
+      expect(await hCursor.store.readTreeMeta()).toBeNull();
+      expect(await hCursor.store.readItem('fil_bfs_keep')).not.toBeNull();
+    } finally {
+      await hCursor.env.cleanup();
+    }
+
+    // Part B: Folder exceeding `DRIVE_BFS_MAX_PAGES_PER_FOLDER` (25 pages) fails cleanly once.
+    const hCap = await createDrivePrefetchHarness({ capabilities: ['drive'] });
+    try {
+      const preExisting = makeDriveItem({
+        id: 'fil_cap_keep',
+        name: 'CapKeep.txt',
+        path: 'CapKeep.txt',
+      });
+      await runDriveFtsTransaction(hCap.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [preExisting], {
+          now: '2026-04-12T08:00:00.000Z',
+        });
+      });
+
+      let rootPageCalls = 0;
+      hCap.setHandler((url) => {
+        const view = url.searchParams.get('view');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'folder') {
+          rootPageCalls += 1;
+          return jsonResponse(
+            makeListing(
+              [
+                makeDriveItem({
+                  id: `fil_pg_${rootPageCalls}`,
+                  name: `Pg${rootPageCalls}.txt`,
+                  path: `Pg${rootPageCalls}.txt`,
+                }),
+              ],
+              { has_more: true, next_cursor: `cur_${rootPageCalls}` },
+            ),
+            { headers: { 'X-Outpost-Latest-Seq': '2100' } },
+          );
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const res = await hCap.store.prefetchBackground({
+        bfsConcurrency: 1,
+        now: '2026-04-12T12:00:00.000Z',
+      });
+      expect(rootPageCalls).toBe(DRIVE_BFS_MAX_PAGES_PER_FOLDER);
+      expect(res.treeComplete).toBe(false);
+      expect(res.failedSteps).toContain('drive:bfs:root');
+      expect(await readDriveBfsCheckpoint(hCap.env.core.cache)).toBeNull();
+      expect(await hCap.store.readTreeMeta()).toBeNull();
+      expect(await hCap.store.readItem('fil_cap_keep')).not.toBeNull();
+    } finally {
+      await hCap.env.cleanup();
+    }
+  });
+
+  it('marks delta replay incomplete and skips sweep when a non-disk-full SQLite error fails delta-replay persistence on both recursive and BFS paths (finding #2)', async () => {
+    for (const mode of ['recursive', 'bfs'] as const) {
+      const h = await createDrivePrefetchHarness({
+        capabilities:
+          mode === 'recursive' ? ['drive', MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST] : ['drive'],
+      });
+      try {
+        const preExisting = makeDriveItem({
+          id: `fil_stale_${mode}`,
+          name: 'Stale.txt',
+          path: 'Stale.txt',
+        });
+        const liveItem = makeDriveItem({
+          id: `fil_live_${mode}`,
+          name: 'Live.txt',
+          path: 'Live.txt',
+        });
+        const deltaItem = makeDriveItem({
+          id: `fil_delta_${mode}`,
+          name: 'Delta.txt',
+          path: 'Delta.txt',
+        });
+
+        await runDriveFtsTransaction(h.env.core, async (tx) => {
+          await upsertDriveBulkAndSearchItemsTx(tx, [preExisting], {
+            now: '2026-04-12T08:00:00.000Z',
+          });
+        });
+
+        h.setHandler((url) => {
+          const view = url.searchParams.get('view');
+          const recursive = url.searchParams.get('recursive');
+          if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+            return jsonResponse(makeListing([]));
+          }
+          if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+            return jsonResponse(makeListing([]));
+          }
+          if (
+            url.pathname === '/api/v1/drive/items' &&
+            (recursive === 'true' || view === 'folder')
+          ) {
+            return jsonResponse(makeListing([liveItem]), {
+              headers: { 'X-Outpost-Latest-Seq': '2200' },
+            });
+          }
+          if (url.pathname === '/api/v1/sync/changes') {
+            return jsonResponse({
+              items: [
+                {
+                  seq: 2201,
+                  pillar: 'drive',
+                  resource_type: 'item',
+                  resource_id: deltaItem.id,
+                  op: 'upsert',
+                },
+              ],
+              has_more: false,
+            });
+          }
+          if (url.pathname === `/api/v1/drive/items/${deltaItem.id}`) {
+            // Fail the next SQLite transaction (the delta-replay upsert) with SQLITE_BUSY!
+            h.env.sqlite.failNextTransaction(new Error('SQLITE_BUSY: database is locked'));
+            return jsonResponse(deltaItem);
+          }
+          if (url.pathname === '/api/v1/drive/tags') {
+            return jsonResponse({ items: [] });
+          }
+          return jsonResponse({ detail: 'not found' }, { status: 404 });
+        });
+
+        const res = await h.store.prefetchBackground({
+          now: '2026-04-12T12:00:00.000Z',
+        });
+        expect(res.strategy).toBe(mode);
+        expect(res.stoppedOnDiskFull).toBe(false);
+        expect(res.treeComplete).toBe(false);
+        expect(res.failedSteps).toContain('drive:delta_replay');
+        expect(await h.store.readTreeMeta()).toBeNull();
+        expect(await h.store.readItem(preExisting.id)).not.toBeNull();
+      } finally {
+        await h.env.cleanup();
+      }
+    }
+  });
+
+  it('never evicts or fences an item restored & re-cached while delta replay is in flight (finding #3)', async () => {
+    const h = await createDrivePrefetchHarness();
+    try {
+      const restoredItem = makeDriveItem({
+        id: 'fil_restored_during_delta',
+        name: 'Restored.txt',
+        path: 'Restored.txt',
+        size_bytes: 777,
+      });
+      const otherDeltaItem = makeDriveItem({
+        id: 'fil_other_delta',
+        name: 'Other.txt',
+        path: 'Other.txt',
+      });
+
+      const deltaGetEntered = createDeferred<void>();
+      const deltaGetGate = createDeferred<void>();
+
+      h.setHandler(async (url) => {
+        const view = url.searchParams.get('view');
+        const recursive = url.searchParams.get('recursive');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
+          return jsonResponse(makeListing([restoredItem]), {
+            headers: { 'X-Outpost-Latest-Seq': '2300' },
+          });
+        }
+        if (url.pathname === '/api/v1/sync/changes') {
+          // Server reports an older delete for `fil_restored_during_delta` + an upsert for `fil_other_delta`.
+          return jsonResponse({
+            items: [
+              {
+                seq: 2301,
+                pillar: 'drive',
+                resource_type: 'item',
+                resource_id: restoredItem.id,
+                op: 'delete',
+              },
+              {
+                seq: 2302,
+                pillar: 'drive',
+                resource_type: 'item',
+                resource_id: otherDeltaItem.id,
+                op: 'upsert',
+              },
+            ],
+            has_more: false,
+          });
+        }
+        if (url.pathname === `/api/v1/drive/items/${otherDeltaItem.id}`) {
+          deltaGetEntered.resolve();
+          await deltaGetGate.promise;
+          return jsonResponse(otherDeltaItem);
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const prefetchPromise = h.store.prefetchBackground({
+        now: '2026-04-12T12:00:00.000Z',
+      });
+
+      // Wait until delta replay has already queued `fil_restored_during_delta` as a delta delete
+      // and is paused fetching `fil_other_delta`.
+      await deltaGetEntered.promise;
+
+      // Now restore `fil_restored_during_delta` via live sync upsert AND re-cache its restored row!
+      await h.coordinator.reconcileSyncChanges([
+        {
+          seq: 2303,
+          pillar: 'drive',
+          resource_type: 'item',
+          resource_id: restoredItem.id,
+          op: 'upsert',
+        },
+      ]);
+      const restoreToken = h.store.captureFenceToken();
+      await h.store.upsertCachedItems([restoredItem], {
+        fenceToken: restoreToken,
+        now: '2026-04-12T12:01:00.000Z',
+      });
+
+      deltaGetGate.resolve();
+      const res = await prefetchPromise;
+
+      expect(res.treeComplete).toBe(true);
+      // Restored item MUST survive run-end eviction and sweep, and MUST NOT be fenced for post-restore tokens!
+      expect((await h.store.readItem(restoredItem.id))?.size_bytes).toBe(777);
+      expect(h.env.core.fences.isIdFenced('drive', restoredItem.id, restoreToken)).toBe(false);
+    } finally {
+      await h.env.cleanup();
+    }
+  });
+
+  it('does not mark BFS folder listed or tree complete when items are dropped as stale via write-order LRU evictedFloorToken (finding #4)', async () => {
+    const h = await createDrivePrefetchHarness({
+      capabilities: ['drive'], // BFS path
+      writeOrder: { maxEntries: 4 },
+    });
+    try {
+      const preExisting = makeDriveItem({
+        id: 'fil_wo_preexisting',
+        name: 'PreExisting.txt',
+        path: 'PreExisting.txt',
+      });
+      const fldSub = makeDriveItem({
+        id: 'fld_wo_sub',
+        kind: 'folder',
+        name: 'WoSub',
+        path: 'WoSub',
+      });
+      const filInSub = makeDriveItem({
+        id: 'fil_wo_in_sub',
+        parent_id: 'fld_wo_sub',
+        name: 'MissingIfStale.txt',
+        path: 'WoSub/MissingIfStale.txt',
+      });
+
+      await runDriveFtsTransaction(h.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [preExisting], {
+          now: '2026-04-12T08:00:00.000Z',
+        });
+      });
+
+      const subEntered = createDeferred<void>();
+      const subGate = createDeferred<void>();
+
+      h.setHandler(async (url) => {
+        const view = url.searchParams.get('view');
+        const parentId = url.searchParams.get('parent_id');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'folder') {
+          if (!parentId) {
+            return jsonResponse(makeListing([fldSub]), {
+              headers: { 'X-Outpost-Latest-Seq': '2400' },
+            });
+          }
+          if (parentId === 'fld_wo_sub') {
+            subEntered.resolve();
+            await subGate.promise;
+            return jsonResponse(makeListing([filInSub]));
+          }
+        }
+        if (url.pathname === '/api/v1/sync/changes') {
+          return jsonResponse({ items: [], has_more: false });
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const runPromise = h.store.prefetchBackground({
+        bfsConcurrency: 1,
+        now: '2026-04-12T12:00:00.000Z',
+      });
+
+      await subEntered.promise;
+      // Commit 6 unrelated writes while `fld_wo_sub` is in flight so `writeOrder` (cap 4)
+      // advances `evictedFloorToken` strictly past `fld_wo_sub`'s pre-fetch `pageFenceToken`!
+      for (let i = 0; i < 6; i += 1) {
+        const token = h.store.captureFenceToken();
+        await h.store.upsertCachedItems(
+          [
+            makeDriveItem({
+              id: `fil_unrelated_wo_${i}`,
+              name: `Unrelated${i}.txt`,
+              path: `Unrelated${i}.txt`,
+            }),
+          ],
+          { fenceToken: token, now: '2026-04-12T12:01:00.000Z' },
+        );
+      }
+
+      subGate.resolve();
+      const res = await runPromise;
+
+      expect(res.strategy).toBe('bfs');
+      expect(await h.store.readItem('fil_wo_in_sub')).toBeNull();
+      // Folder MUST NOT be marked listed (would falsely claim "This folder is empty")!
+      expect(await h.store.isFolderListed('fld_wo_sub')).toBe(false);
+      // Tree MUST NOT be marked complete and pre-existing rows MUST NOT be swept!
+      expect(res.treeComplete).toBe(false);
+      expect(await h.store.readTreeMeta()).toBeNull();
+      expect(await h.store.readItem('fil_wo_preexisting')).not.toBeNull();
+    } finally {
+      await h.env.cleanup();
+    }
+  });
+
+  it('preserves a newer drive:cached:folder-tree-dirty marker written while a full-tree walk is in flight (finding #5)', async () => {
+    const h = await createDrivePrefetchHarness();
+    try {
+      const folder = makeDriveItem({
+        id: 'fld_move_race',
+        kind: 'folder',
+        name: 'MoveRace',
+        path: 'MoveRace',
+      });
+      await runDriveFtsTransaction(h.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [folder], {
+          now: '2026-04-12T10:00:00.000Z',
+        });
+      });
+
+      const deltaEntered = createDeferred<void>();
+      const deltaGate = createDeferred<void>();
+
+      h.setHandler(async (url) => {
+        const view = url.searchParams.get('view');
+        const recursive = url.searchParams.get('recursive');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
+          return jsonResponse(makeListing([folder]), {
+            headers: { 'X-Outpost-Latest-Seq': '2500' },
+          });
+        }
+        if (url.pathname === '/api/v1/sync/changes') {
+          deltaEntered.resolve();
+          await deltaGate.promise;
+          return jsonResponse({ items: [], has_more: false });
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const runPromise = h.store.prefetchBackground({
+        now: '2026-04-12T12:00:00.000Z',
+      });
+      await deltaEntered.promise;
+
+      // Sync receives a folder rename/move while delta replay is in flight -> sets a NEW dirty marker.
+      await h.coordinator.reconcileSyncChanges([
+        {
+          seq: 2501,
+          pillar: 'drive',
+          resource_type: 'item',
+          resource_id: 'fld_move_race',
+          etag: '"etag-newer-rename"',
+          op: 'upsert',
+        },
+      ]);
+      expect(await isDriveFolderTreeDirty(h.env.core.cache)).toBe(true);
+
+      deltaGate.resolve();
+      const res = await runPromise;
+      expect(res.treeComplete).toBe(true);
+      // Sweep MUST NOT clear the newer `folder-tree-dirty` marker written after the walk started!
+      expect(await isDriveFolderTreeDirty(h.env.core.cache)).toBe(true);
+    } finally {
+      await h.env.cleanup();
+    }
+  });
+
+  it('substitutes fresher drive_cached_items rows and drops unstarred items in multi-page Starred snapshots (finding #6)', async () => {
+    const h = await createDrivePrefetchHarness();
+    try {
+      const starA = makeDriveItem({
+        id: 'fil_star_a',
+        name: 'OldA.pdf',
+        path: 'OldA.pdf',
+        starred: true,
+      });
+      const starB = makeDriveItem({
+        id: 'fil_star_b',
+        name: 'OldB.pdf',
+        path: 'OldB.pdf',
+        starred: true,
+      });
+      const starC = makeDriveItem({
+        id: 'fil_star_c',
+        name: 'StarC.pdf',
+        path: 'StarC.pdf',
+        starred: true,
+      });
+
+      const page2Entered = createDeferred<void>();
+      const page2Gate = createDeferred<void>();
+
+      h.setHandler(async (url) => {
+        const view = url.searchParams.get('view');
+        const cursor = url.searchParams.get('cursor');
+        const recursive = url.searchParams.get('recursive');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          if (!cursor) {
+            return jsonResponse(
+              makeListing([starA, starB], { has_more: true, next_cursor: 'star_p2' }),
+            );
+          }
+          page2Entered.resolve();
+          await page2Gate.promise;
+          return jsonResponse(makeListing([starC]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
+          return jsonResponse(
+            makeListing([
+              { ...starA, name: 'UnstarredA.pdf', path: 'UnstarredA.pdf', starred: false },
+              { ...starB, name: 'RenamedB.pdf', path: 'RenamedB.pdf', starred: true },
+              starC,
+            ]),
+            { headers: { 'X-Outpost-Latest-Seq': '2600' } },
+          );
+        }
+        if (url.pathname === '/api/v1/sync/changes') {
+          return jsonResponse({ items: [], has_more: false });
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const runPromise = h.store.prefetchBackground({
+        now: '2026-04-12T12:00:00.000Z',
+      });
+
+      await page2Entered.promise;
+
+      // Between Starred page 1 and page 2, `fil_star_a` is renamed & unstarred and `fil_star_b` is renamed.
+      await h.store.upsertCachedItems(
+        [
+          { ...starA, name: 'UnstarredA.pdf', path: 'UnstarredA.pdf', starred: false },
+          { ...starB, name: 'RenamedB.pdf', path: 'RenamedB.pdf', starred: true },
+        ],
+        { now: '2026-04-12T12:00:05.000Z' },
+      );
+
+      page2Gate.resolve();
+      const res = await runPromise;
+      expect(res.treeComplete).toBe(true);
+
+      const starredListing = await h.store.readListing({
+        view: 'starred',
+        folderId: null,
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect((starredListing.listing.items ?? []).map((i) => ({ id: i.id, name: i.name }))).toEqual(
+        [
+          { id: 'fil_star_b', name: 'RenamedB.pdf' },
+          { id: 'fil_star_c', name: 'StarC.pdf' },
+        ],
+      );
+    } finally {
+      await h.env.cleanup();
+    }
+  });
+
+  it('catches non-disk-full errors thrown by onStep during root_listing/root_folders without rejecting prefetchBackground (finding #7)', async () => {
+    const h = await createDrivePrefetchHarness();
+    try {
+      const folder = makeDriveItem({
+        id: 'fld_root_step',
+        kind: 'folder',
+        name: 'RootStep',
+        path: 'RootStep',
+      });
+
+      h.setHandler((url) => {
+        const view = url.searchParams.get('view');
+        const recursive = url.searchParams.get('recursive');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
+          return jsonResponse(makeListing([folder]), {
+            headers: { 'X-Outpost-Latest-Seq': '2700' },
+          });
+        }
+        if (url.pathname === '/api/v1/sync/changes') {
+          return jsonResponse({ items: [], has_more: false });
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const emittedKinds: string[] = [];
+      const res = await h.store.prefetchBackground({
+        now: '2026-04-12T12:00:00.000Z',
+        onStep: (event) => {
+          emittedKinds.push(event.kind);
+          if (event.kind === 'root_listing' || event.kind === 'root_folders') {
+            throw new Error(`snapshot bridge error on ${event.kind}`);
+          }
+        },
+      });
+
+      expect(res.treeComplete).toBe(true);
+      expect(res.stoppedOnDiskFull).toBe(false);
+      expect(emittedKinds).toEqual(['recent', 'starred', 'tags', 'root_listing', 'root_folders']);
+      expect(h.backgroundErrors).toHaveLength(2);
+    } finally {
+      await h.env.cleanup();
+    }
+  });
+
+  it('halts cleanly without sweeping or setting treeMeta.complete when caller AbortController aborts an active run mid-walk (finding #8)', async () => {
+    const h = await createDrivePrefetchHarness();
+    try {
+      const preExisting = makeDriveItem({
+        id: 'fil_abort_keep',
+        name: 'AbortKeep.txt',
+        path: 'AbortKeep.txt',
+      });
+      const page1Item = makeDriveItem({
+        id: 'fil_abort_p1',
+        name: 'AbortP1.txt',
+        path: 'AbortP1.txt',
+      });
+
+      await runDriveFtsTransaction(h.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [preExisting], {
+          now: '2026-04-12T08:00:00.000Z',
+        });
+      });
+
+      const page2Entered = createDeferred<void>();
+
+      h.setHandler((url, init) => {
+        const view = url.searchParams.get('view');
+        const recursive = url.searchParams.get('recursive');
+        const cursor = url.searchParams.get('cursor');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
+          if (!cursor) {
+            return jsonResponse(
+              makeListing([page1Item], { has_more: true, next_cursor: 'p2' }),
+              { headers: { 'X-Outpost-Latest-Seq': '2800' } },
+            );
+          }
+          page2Entered.resolve();
+          return new Promise<Response>((_, reject) => {
+            if (init?.signal?.aborted) {
+              reject(new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            init?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true },
+            );
+          });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const controller = new AbortController();
+      const runPromise = h.store.prefetchBackground({
+        signal: controller.signal,
+        now: '2026-04-12T12:00:00.000Z',
+      });
+
+      await page2Entered.promise;
+      controller.abort();
+
+      const res = await runPromise;
+      expect(res.aborted).toBe(true);
+      expect(res.treeComplete).toBe(false);
+      expect(res.failedSteps).toEqual([]);
+      // Page 1 progress persisted incrementally, pre-existing row NOT swept, and treeMeta NOT complete!
+      expect(await h.store.readItem('fil_abort_p1')).not.toBeNull();
+      expect(await h.store.readItem('fil_abort_keep')).not.toBeNull();
+      expect(await h.store.readTreeMeta()).toBeNull();
     } finally {
       await h.env.cleanup();
     }
