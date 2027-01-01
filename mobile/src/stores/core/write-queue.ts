@@ -82,6 +82,15 @@ export interface StoreWriteChunkedBaseOptions<TItem> extends StoreWriteBaseOptio
     chunk: readonly TItem[],
     meta: StoreWriteChunkMeta,
   ) => Promise<void>;
+  /**
+   * Optional callback invoked immediately after a chunk transaction commits
+   * (and strictly before the next chunk starts). Never invoked when a chunk is
+   * skipped, throws, or rolls back on commit.
+   */
+  readonly onChunkCommitted?: (
+    chunk: readonly TItem[],
+    meta: StoreWriteChunkMeta,
+  ) => void | Promise<void>;
 }
 
 export interface StoreWriteChunkedOptions<TItem> extends StoreWriteChunkedBaseOptions<TItem> {
@@ -605,6 +614,7 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
 
           chunksCommitted += 1;
           processedCount += chunk.length;
+          await chunkOptions.onChunkCommitted?.(chunk, meta);
         }
 
         return {
