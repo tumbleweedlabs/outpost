@@ -3,6 +3,7 @@ import {
   createStoreCoreBundle,
   createSyncReconcileCoordinator,
   type CreateStoreCoreBundleOptions,
+  type DriveLiveUpsertHook,
   type DriveTombstoneHook,
   type LegacyBulkReconcilerDelegates,
   type SyncReconcileStoreDelegates,
@@ -40,6 +41,8 @@ export interface CreateMobileAppStoresOptions {
   readonly legacyBulkReconcilers?: LegacyBulkReconcilerDelegates;
   /** Optional static Drive in-flight full-tree prefetch tombstone hook (Spec 14). */
   readonly onDriveTombstones?: DriveTombstoneHook;
+  /** Optional static Drive in-flight full-tree prefetch live-upsert hook (Spec 14). */
+  readonly onDriveLiveUpserts?: DriveLiveUpsertHook;
   /** Optional observer for non-disk-full background cache write failures. */
   readonly onBackgroundError?: (error: unknown) => void;
   /** Pre-wired optional per-App read-through store instances (Specs 12–16). */
@@ -88,6 +91,7 @@ export function createMobileAppStores(
     },
     legacyBulkReconcilers: options?.legacyBulkReconcilers,
     onDriveTombstones: options?.onDriveTombstones,
+    onDriveLiveUpserts: options?.onDriveLiveUpserts,
   });
 
   const appStores = options?.appStores;

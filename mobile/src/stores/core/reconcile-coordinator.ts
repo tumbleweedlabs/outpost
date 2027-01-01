@@ -15,6 +15,13 @@ export const SYNC_RECONCILE_LANE_KEY = 'sync:reconcile';
 export type DriveTombstoneHook = (deletedIds: readonly string[]) => void;
 
 /**
+ * Callback notified immediately after a Phase 1 chunk commits live Drive `item` /
+ * `drive_item` upserts so an in-flight Drive full-tree prefetch run (Spec 14)
+ * clears mid-run restores from its `deletedDuringRun` set.
+ */
+export type DriveLiveUpsertHook = (upsertedIds: readonly string[]) => void;
+
+/**
  * Token returned by synchronous `markSyncTombstones(changes)` capturing the
  * fence epoch and already-notified Drive IDs. Pass via `options.tombstoneMark`
  * to `reconcileSyncChanges` when calling with a copied/sliced changes array
@@ -65,8 +72,10 @@ export interface StoreSyncReconcileDelegateContext {
     resourceId: string,
   ) => Promise<DriveAndNoteSubtreeEvictionResult>;
   /**
-   * Notifies registered Drive in-flight full-tree prefetch tombstone hooks (Spec 14).
-   * The coordinator already notifies direct Drive delete/trash IDs (deduplicated against
+   * Buffers Drive tombstone IDs for the current chunk and notifies registered Drive
+   * in-flight full-tree prefetch tombstone hooks (Spec 14) immediately after the chunk
+   * transaction commits (never firing or marking IDs notified if the chunk rolls back).
+   * The coordinator already buffers direct Drive delete/trash IDs (deduplicated against
    * `markSyncTombstones`), so delegates only need to call this for newly discovered
    * subtree descendant IDs (duplicate direct IDs are automatically deduplicated).
    */
@@ -213,6 +222,8 @@ export interface CreateSyncReconcileCoordinatorOptions {
   readonly legacyBulkReconcilers?: LegacyBulkReconcilerDelegates;
   /** Optional static Drive in-flight full-tree prefetch tombstone hook (Spec 14). */
   readonly onDriveTombstones?: DriveTombstoneHook;
+  /** Optional static Drive in-flight full-tree prefetch live-upsert hook (Spec 14). */
+  readonly onDriveLiveUpserts?: DriveLiveUpsertHook;
 }
 
 export interface SyncReconcileCoordinator {
@@ -242,9 +253,18 @@ export interface SyncReconcileCoordinator {
    */
   registerDriveTombstoneHook(hook: DriveTombstoneHook): () => void;
   /**
-   * Narrow internal seam (Spec 15) returning the subset of `ids` already indexed in
-   * `drive_search_items` as folders or non-Markdown files so Notes delta hydration
-   * skips non-Note Drive uploads without importing Drive's store or raw SQL.
+   * Registers an in-flight Drive full-tree prefetch live-upsert hook (Spec 14),
+   * invoked strictly after each Phase 1 chunk commits live Drive `item`/`drive_item`
+   * upserts so mid-run restores clear active prefetch `deletedDuringRun` entries.
+   * Returns an unsubscribe function to detach the hook when the prefetch ends.
+   */
+  registerDriveLiveUpsertHook(hook: DriveLiveUpsertHook): () => void;
+  /**
+   * Narrow internal seam (Specs 14–15) returning the subset of `ids` already cached
+   * in `drive_cached_items` or `drive_search_items` (bulk taking precedence on conflict)
+   * as folders or non-Markdown files so Notes delta hydration skips non-Note Drive
+   * uploads without importing Drive's store or raw SQL. Files with an empty/unknown
+   * extension are never classified as non-Note.
    */
   lookupKnownNonNoteDriveIds(ids: readonly string[]): Promise<ReadonlySet<string>>;
 }
@@ -383,6 +403,41 @@ function canonicalizeResourceType(pillar: StoreAppId, resourceType: string, id: 
 
 function escapeSqlLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+function normalizeParentId(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeDriveFolderPath(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim().replace(/\/+$/u, '');
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function deriveParentPathFromChildPath(raw: string | null | undefined): string | null {
+  const normalized = normalizeDriveFolderPath(raw);
+  if (!normalized) {
+    return null;
+  }
+  const lastSlash = normalized.lastIndexOf('/');
+  if (lastSlash <= 0) {
+    return null;
+  }
+  return normalized.slice(0, lastSlash);
+}
+
+function isPathUnderFolder(candidatePath: string, folderPath: string): boolean {
+  return candidatePath === folderPath || candidatePath.startsWith(`${folderPath}/`);
+}
+
+function isDirectChildPath(candidatePath: string, folderPath: string): boolean {
+  const prefix = `${folderPath}/`;
+  if (!candidatePath.startsWith(prefix)) {
+    return false;
+  }
+  const remainder = candidatePath.slice(prefix.length);
+  return remainder.length > 0 && !remainder.includes('/');
 }
 
 function parseJsonStringArray(raw: string | null | undefined): string[] {
@@ -591,11 +646,13 @@ async function removeContactGroupTx(tx: SqliteTransaction, groupId: string): Pro
 /**
  * Shared Drive ↔ Notes folder-path subtree lookup and atomic cascade eviction.
  *
- * Looks up the folder path BEFORE evicting either `drive_search_items` or
- * `notes_offline_text` (falling back to a direct child row when the folder
- * itself was not indexed in `drive_search_items`), deletes `recent_opened_items`
- * strictly before evicting `drive_search_items` and `notes_offline_text`, and
- * returns all affected Drive and Note IDs for tombstone hooks and fencing.
+ * Looks up the folder path across `drive_cached_items`, `drive_search_items`, and
+ * direct children in `notes_offline_text`, `drive_search_items`, or `drive_cached_items`
+ * BEFORE evicting either `drive_search_items` or `notes_offline_text`, unions both
+ * Drive tables into `affectedDriveIds` and `recent_opened_items` cascade deletes
+ * (strictly before row deletion), excludes any path-prefix match whose known
+ * `parent_id` chain no longer passes through the deleted folder, and runs a
+ * multi-level `parent_id` BFS across both Drive tables when no folder path exists.
  */
 export async function evictDriveAndNoteSubtreeInTx(
   tx: SqliteTransaction,
@@ -613,129 +670,566 @@ export async function evictDriveAndNoteSubtreeInTx(
     };
   }
 
-  const folderRow = await tx.getFirst<{ kind: string; path: string }>(
+  const bulkFolderRow = await tx.getFirst<{ readonly kind: string; readonly path: string }>(
+    'SELECT kind, path FROM drive_cached_items WHERE item_id = ?',
+    [trimmedId],
+  );
+  const searchFolderRow = await tx.getFirst<{ readonly kind: string; readonly path: string }>(
     'SELECT kind, path FROM drive_search_items WHERE item_id = ?',
     [trimmedId],
   );
-  let folderPath: string | null =
-    folderRow && folderRow.kind === 'folder' && folderRow.path
-      ? folderRow.path.replace(/\/+$/u, '')
-      : null;
 
-  // Fallback when the folder row itself was not cached in `drive_search_items`:
-  // derive its path from any direct child in `notes_offline_text` or `drive_search_items`
-  // so nested subfolder descendants are evicted cleanly too.
-  if (!folderPath && (!folderRow || folderRow.kind === 'folder')) {
-    const childNote = await tx.getFirst<{ path: string }>(
-      'SELECT path FROM notes_offline_text WHERE parent_id = ? LIMIT 1',
+  const mayBeFolder = bulkFolderRow
+    ? bulkFolderRow.kind === 'folder'
+    : searchFolderRow
+      ? searchFolderRow.kind === 'folder'
+      : true;
+
+  let folderPath: string | null = null;
+  if (mayBeFolder) {
+    if (bulkFolderRow?.kind === 'folder') {
+      folderPath = normalizeDriveFolderPath(bulkFolderRow.path);
+    }
+    if (!folderPath && searchFolderRow?.kind === 'folder') {
+      folderPath = normalizeDriveFolderPath(searchFolderRow.path);
+    }
+  }
+
+  // Helper to ensure a child-derived candidate folder path is not already owned by
+  // a different cached folder (or contradicted by direct children belonging to another
+  // folder ID), preventing a moved-in child with a stale old path from hijacking an
+  // unrelated folder's subtree.
+  const isChildDerivedPathOwnedByOtherFolder = async (candidatePath: string): Promise<boolean> => {
+    const bulkOwner = await tx.getFirst<{ readonly item_id: string }>(
+      `SELECT item_id FROM drive_cached_items
+       WHERE kind = 'folder' AND item_id <> ? AND RTRIM(path, '/') = ?
+       LIMIT 1`,
+      [trimmedId, candidatePath],
+    );
+    if (bulkOwner) {
+      return true;
+    }
+    const searchOwner = await tx.getFirst<{ readonly item_id: string }>(
+      `SELECT item_id FROM drive_search_items
+       WHERE kind = 'folder' AND item_id <> ? AND RTRIM(path, '/') = ?
+       LIMIT 1`,
+      [trimmedId, candidatePath],
+    );
+    if (searchOwner) {
+      return true;
+    }
+
+    const candidatePrefix = `${escapeSqlLikePattern(candidatePath)}/%`;
+    const bulkSiblings = await tx.getAll<{
+      readonly parent_id: string;
+      readonly path: string;
+    }>(
+      `SELECT parent_id, path FROM drive_cached_items
+       WHERE path LIKE ? ESCAPE '\\'`,
+      [candidatePrefix],
+    );
+    for (const row of bulkSiblings) {
+      const normalized = normalizeDriveFolderPath(row.path);
+      if (!normalized || !isDirectChildPath(normalized, candidatePath)) {
+        continue;
+      }
+      const p = normalizeParentId(row.parent_id);
+      if (p !== null && p !== trimmedId) {
+        return true;
+      }
+    }
+
+    const searchSiblings = await tx.getAll<{
+      readonly item_id: string;
+      readonly parent_id: string | null;
+      readonly path: string;
+    }>(
+      `SELECT item_id, parent_id, path FROM drive_search_items
+       WHERE path LIKE ? ESCAPE '\\'`,
+      [candidatePrefix],
+    );
+    for (const row of searchSiblings) {
+      const normalized = normalizeDriveFolderPath(row.path);
+      if (!normalized || !isDirectChildPath(normalized, candidatePath)) {
+        continue;
+      }
+      const p = normalizeParentId(row.parent_id);
+      if (p !== null && p !== trimmedId) {
+        return true;
+      }
+    }
+
+    const noteSiblings = await tx.getAll<{
+      readonly parent_id: string | null;
+      readonly path: string;
+    }>(
+      `SELECT parent_id, path FROM notes_offline_text
+       WHERE path LIKE ? ESCAPE '\\'`,
+      [candidatePrefix],
+    );
+    for (const row of noteSiblings) {
+      const normalized = normalizeDriveFolderPath(row.path);
+      if (!normalized || !isDirectChildPath(normalized, candidatePath)) {
+        continue;
+      }
+      const p = normalizeParentId(row.parent_id);
+      if (p !== null && p !== trimmedId) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  // Fallback when the folder row itself was not cached with a path: derive its path
+  // from any direct child in `drive_cached_items`, `notes_offline_text`, or
+  // `drive_search_items` so nested subfolder descendants are evicted cleanly too.
+  if (!folderPath && mayBeFolder) {
+    const bulkChildren = await tx.getAll<{ readonly path: string }>(
+      "SELECT path FROM drive_cached_items WHERE parent_id = ? AND path <> ''",
       [trimmedId],
     );
-    const childDrive = !childNote
-      ? await tx.getFirst<{ path: string }>(
-          'SELECT path FROM drive_search_items WHERE parent_id = ? LIMIT 1',
-          [trimmedId],
-        )
-      : null;
-    const sampleChildPath = childNote?.path ?? childDrive?.path ?? '';
-    const lastSlash = sampleChildPath.lastIndexOf('/');
-    if (lastSlash > 0) {
-      folderPath = sampleChildPath.slice(0, lastSlash);
+    for (const child of bulkChildren) {
+      const candidate = deriveParentPathFromChildPath(child.path);
+      if (candidate && !(await isChildDerivedPathOwnedByOtherFolder(candidate))) {
+        folderPath = candidate;
+        break;
+      }
     }
+  }
+  if (!folderPath && mayBeFolder) {
+    const noteChildren = await tx.getAll<{
+      readonly note_id: string;
+      readonly path: string;
+    }>("SELECT note_id, path FROM notes_offline_text WHERE parent_id = ? AND path <> ''", [
+      trimmedId,
+    ]);
+    for (const child of noteChildren) {
+      const bulkSelf = await tx.getFirst<{ readonly parent_id: string }>(
+        'SELECT parent_id FROM drive_cached_items WHERE item_id = ?',
+        [child.note_id],
+      );
+      if (bulkSelf && normalizeParentId(bulkSelf.parent_id) !== trimmedId) {
+        continue;
+      }
+      const candidate = deriveParentPathFromChildPath(child.path);
+      if (candidate && !(await isChildDerivedPathOwnedByOtherFolder(candidate))) {
+        folderPath = candidate;
+        break;
+      }
+    }
+  }
+  if (!folderPath && mayBeFolder) {
+    const searchChildren = await tx.getAll<{
+      readonly item_id: string;
+      readonly path: string;
+    }>("SELECT item_id, path FROM drive_search_items WHERE parent_id = ? AND path <> ''", [
+      trimmedId,
+    ]);
+    for (const child of searchChildren) {
+      const bulkSelf = await tx.getFirst<{ readonly parent_id: string }>(
+        'SELECT parent_id FROM drive_cached_items WHERE item_id = ?',
+        [child.item_id],
+      );
+      if (bulkSelf && normalizeParentId(bulkSelf.parent_id) !== trimmedId) {
+        continue;
+      }
+      const candidate = deriveParentPathFromChildPath(child.path);
+      if (candidate && !(await isChildDerivedPathOwnedByOtherFolder(candidate))) {
+        folderPath = candidate;
+        break;
+      }
+    }
+  }
+
+  const bfsDriveIds = new Set<string>([trimmedId]);
+  let frontier: string[] = [trimmedId];
+
+  while (frontier.length > 0) {
+    const frontierSet = new Set(frontier);
+    const frontierJson = JSON.stringify(frontier);
+
+    const bulkChildren = await tx.getAll<{ readonly item_id: string }>(
+      `SELECT item_id FROM drive_cached_items
+       WHERE parent_id IN (SELECT value FROM json_each(?))`,
+      [frontierJson],
+    );
+    const searchChildren = await tx.getAll<{ readonly item_id: string }>(
+      `SELECT item_id FROM drive_search_items
+       WHERE parent_id IN (SELECT value FROM json_each(?))`,
+      [frontierJson],
+    );
+
+    const bulkChildIds = new Set<string>();
+    const nextFrontier: string[] = [];
+
+    for (const row of bulkChildren) {
+      const childId = row.item_id.trim();
+      if (!childId) {
+        continue;
+      }
+      bulkChildIds.add(childId);
+      if (!bfsDriveIds.has(childId)) {
+        bfsDriveIds.add(childId);
+        nextFrontier.push(childId);
+      }
+    }
+
+    const searchOnlyIds = dedupeNonEmptyStrings(
+      searchChildren
+        .map((row) => row.item_id)
+        .filter((id) => !bulkChildIds.has(id) && !bfsDriveIds.has(id)),
+    );
+
+    if (searchOnlyIds.length > 0) {
+      const bulkOverrideRows = await tx.getAll<{
+        readonly item_id: string;
+        readonly parent_id: string;
+      }>(
+        `SELECT item_id, parent_id FROM drive_cached_items
+         WHERE item_id IN (SELECT value FROM json_each(?))`,
+        [JSON.stringify(searchOnlyIds)],
+      );
+      const bulkOverrideById = new Map<string, string | null>();
+      for (const row of bulkOverrideRows) {
+        bulkOverrideById.set(row.item_id, normalizeParentId(row.parent_id));
+      }
+
+      for (const childId of searchOnlyIds) {
+        const bulkParent = bulkOverrideById.get(childId);
+        // If `drive_cached_items` has a row whose parent (including Drive root `null`)
+        // is outside the current BFS frontier, bulk takes precedence (the item moved away).
+        if (bulkParent !== undefined && (bulkParent === null || !frontierSet.has(bulkParent))) {
+          continue;
+        }
+        if (!bfsDriveIds.has(childId)) {
+          bfsDriveIds.add(childId);
+          nextFrontier.push(childId);
+        }
+      }
+    }
+
+    frontier = nextFrontier;
   }
 
   const folderPathPrefix = folderPath ? `${escapeSqlLikePattern(folderPath)}/%` : null;
 
-  const affectedDriveRows = folderPathPrefix
-    ? await tx.getAll<{ item_id: string }>(
-        `SELECT item_id FROM drive_search_items
-         WHERE item_id = ? OR parent_id = ? OR path LIKE ? ESCAPE '\\'`,
-        [trimmedId, trimmedId, folderPathPrefix],
-      )
-    : await tx.getAll<{ item_id: string }>(
-        'SELECT item_id FROM drive_search_items WHERE item_id = ? OR parent_id = ?',
-        [trimmedId, trimmedId],
-      );
+  interface CachedDriveNode {
+    readonly found: boolean;
+    readonly parentId: string | null;
+    readonly path: string;
+  }
 
-  const affectedNoteRows = folderPathPrefix
-    ? await tx.getAll<{ note_id: string }>(
-        `SELECT note_id FROM notes_offline_text
-         WHERE note_id = ? OR parent_id = ? OR note_folder_id = ? OR path LIKE ? ESCAPE '\\'`,
-        [trimmedId, trimmedId, trimmedId, folderPathPrefix],
-      )
-    : await tx.getAll<{ note_id: string }>(
-        'SELECT note_id FROM notes_offline_text WHERE note_id = ? OR parent_id = ? OR note_folder_id = ?',
-        [trimmedId, trimmedId, trimmedId],
-      );
+  const driveNodeCache = new Map<string, CachedDriveNode>();
+  const resolveDriveNode = async (id: string): Promise<CachedDriveNode> => {
+    const cached = driveNodeCache.get(id);
+    if (cached) {
+      return cached;
+    }
+    const bulkRow = await tx.getFirst<{ readonly parent_id: string; readonly path: string }>(
+      'SELECT parent_id, path FROM drive_cached_items WHERE item_id = ?',
+      [id],
+    );
+    if (bulkRow) {
+      const node: CachedDriveNode = {
+        found: true,
+        parentId: normalizeParentId(bulkRow.parent_id),
+        path: normalizeDriveFolderPath(bulkRow.path) ?? '',
+      };
+      driveNodeCache.set(id, node);
+      return node;
+    }
+    const searchRow = await tx.getFirst<{
+      readonly parent_id: string | null;
+      readonly path: string;
+    }>('SELECT parent_id, path FROM drive_search_items WHERE item_id = ?', [id]);
+    if (searchRow) {
+      const node: CachedDriveNode = {
+        found: true,
+        parentId: normalizeParentId(searchRow.parent_id),
+        path: normalizeDriveFolderPath(searchRow.path) ?? '',
+      };
+      driveNodeCache.set(id, node);
+      return node;
+    }
+    const missing: CachedDriveNode = { found: false, parentId: null, path: '' };
+    driveNodeCache.set(id, missing);
+    return missing;
+  };
 
-  const affectedDriveIds = dedupeNonEmptyStrings([
-    trimmedId,
-    ...affectedDriveRows.map((row) => row.item_id),
-  ]);
-  const affectedNoteIds = dedupeNonEmptyStrings(affectedNoteRows.map((row) => row.note_id));
+  /**
+   * Walks known `parent_id` pointers across `drive_cached_items` and `drive_search_items`
+   * to verify whether a path-prefix (or stale `note_folder_id`) match is still inside the
+   * deleted folder. Returns `false` if the known chain terminates at Drive root, loops
+   * without hitting `bfsDriveIds`, reaches a cached folder outside `targetFolderPath`, or
+   * contradicts a direct-child path of `targetFolderPath`.
+   */
+  const isCandidateStillUnderDeletedFolder = async (
+    candidateId: string,
+    initialParentId: string | null,
+    initialPath: string,
+    targetFolderPath: string | null,
+  ): Promise<boolean> => {
+    const visited = new Set<string>([candidateId]);
+    let currentParentId = initialParentId;
+    let currentPath = normalizeDriveFolderPath(initialPath) ?? '';
+
+    while (true) {
+      if (currentParentId !== null && bfsDriveIds.has(currentParentId)) {
+        return true;
+      }
+      if (currentParentId === null) {
+        return false;
+      }
+      if (visited.has(currentParentId)) {
+        return false;
+      }
+      visited.add(currentParentId);
+
+      const parentNode = await resolveDriveNode(currentParentId);
+      if (!parentNode.found) {
+        if (targetFolderPath) {
+          if (currentPath !== '' && !isPathUnderFolder(currentPath, targetFolderPath)) {
+            return false;
+          }
+          if (isDirectChildPath(currentPath, targetFolderPath)) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      currentParentId = parentNode.parentId;
+      currentPath = parentNode.path;
+    }
+  };
+
+  const affectedDriveSet = new Set<string>(bfsDriveIds);
+  if (folderPath && folderPathPrefix) {
+    const bulkPrefixRows = await tx.getAll<{
+      readonly item_id: string;
+      readonly parent_id: string;
+      readonly path: string;
+    }>(
+      `SELECT item_id, parent_id, path FROM drive_cached_items
+       WHERE path LIKE ? ESCAPE '\\'`,
+      [folderPathPrefix],
+    );
+    const searchPrefixRows = await tx.getAll<{
+      readonly item_id: string;
+      readonly parent_id: string | null;
+      readonly path: string;
+    }>(
+      `SELECT item_id, parent_id, path FROM drive_search_items
+       WHERE path LIKE ? ESCAPE '\\'`,
+      [folderPathPrefix],
+    );
+
+    // Seed node cache and merge path-prefix candidates with bulk taking precedence over search.
+    const prefixCandidates = new Map<
+      string,
+      { readonly parentId: string | null; readonly path: string }
+    >();
+    for (const row of bulkPrefixRows) {
+      const parentId = normalizeParentId(row.parent_id);
+      const normalizedPath = normalizeDriveFolderPath(row.path) ?? '';
+      driveNodeCache.set(row.item_id, { found: true, parentId, path: normalizedPath });
+      if (!affectedDriveSet.has(row.item_id)) {
+        prefixCandidates.set(row.item_id, { parentId, path: normalizedPath });
+      }
+    }
+    for (const row of searchPrefixRows) {
+      if (affectedDriveSet.has(row.item_id) || prefixCandidates.has(row.item_id)) {
+        continue;
+      }
+      const existingBulk = await resolveDriveNode(row.item_id);
+      if (existingBulk.found) {
+        prefixCandidates.set(row.item_id, {
+          parentId: existingBulk.parentId,
+          path: existingBulk.path || normalizeDriveFolderPath(row.path) || '',
+        });
+      } else {
+        const parentId = normalizeParentId(row.parent_id);
+        const normalizedPath = normalizeDriveFolderPath(row.path) ?? '';
+        driveNodeCache.set(row.item_id, { found: true, parentId, path: normalizedPath });
+        prefixCandidates.set(row.item_id, { parentId, path: normalizedPath });
+      }
+    }
+
+    for (const [candidateId, candidate] of prefixCandidates.entries()) {
+      if (
+        await isCandidateStillUnderDeletedFolder(
+          candidateId,
+          candidate.parentId,
+          candidate.path,
+          folderPath,
+        )
+      ) {
+        affectedDriveSet.add(candidateId);
+      }
+    }
+  }
+
+  const bfsIdsJson = JSON.stringify([...bfsDriveIds]);
+  const bfsNoteRows = await tx.getAll<{
+    readonly note_id: string;
+    readonly parent_id: string | null;
+    readonly note_folder_id: string | null;
+    readonly path: string;
+  }>(
+    `SELECT note_id, parent_id, note_folder_id, path FROM notes_offline_text
+     WHERE note_id IN (SELECT value FROM json_each(?))
+        OR parent_id IN (SELECT value FROM json_each(?))
+        OR note_folder_id IN (SELECT value FROM json_each(?))`,
+    [bfsIdsJson, bfsIdsJson, bfsIdsJson],
+  );
+  const affectedNoteSet = new Set<string>();
+  const checkedNoteIds = new Set<string>();
+
+  for (const row of bfsNoteRows) {
+    checkedNoteIds.add(row.note_id);
+    if (bfsDriveIds.has(row.note_id)) {
+      affectedNoteSet.add(row.note_id);
+      continue;
+    }
+    const bulkSelf = await tx.getFirst<{ readonly parent_id: string }>(
+      'SELECT parent_id FROM drive_cached_items WHERE item_id = ?',
+      [row.note_id],
+    );
+    const bulkSelfParent = bulkSelf ? normalizeParentId(bulkSelf.parent_id) : undefined;
+    if (
+      bulkSelfParent !== undefined &&
+      (bulkSelfParent === null || !bfsDriveIds.has(bulkSelfParent))
+    ) {
+      if (
+        bulkSelfParent !== null &&
+        (await isCandidateStillUnderDeletedFolder(row.note_id, bulkSelfParent, row.path, folderPath))
+      ) {
+        affectedNoteSet.add(row.note_id);
+      }
+      continue;
+    }
+    const noteParentId = normalizeParentId(row.parent_id);
+    if (noteParentId === null) {
+      // Matched via `note_folder_id IN bfsDriveIds` with no `parent_id` override.
+      affectedNoteSet.add(row.note_id);
+      continue;
+    }
+    if (bfsDriveIds.has(noteParentId)) {
+      affectedNoteSet.add(row.note_id);
+      continue;
+    }
+    // Matched via `note_folder_id IN bfsDriveIds` while `parent_id` points elsewhere:
+    // verify the known `parent_id` chain still passes through the deleted folder.
+    if (
+      await isCandidateStillUnderDeletedFolder(row.note_id, noteParentId, row.path, folderPath)
+    ) {
+      affectedNoteSet.add(row.note_id);
+    }
+  }
+
+  if (folderPath && folderPathPrefix) {
+    const notePrefixRows = await tx.getAll<{
+      readonly note_id: string;
+      readonly parent_id: string | null;
+      readonly note_folder_id: string | null;
+      readonly path: string;
+    }>(
+      `SELECT note_id, parent_id, note_folder_id, path FROM notes_offline_text
+       WHERE path LIKE ? ESCAPE '\\'`,
+      [folderPathPrefix],
+    );
+    for (const row of notePrefixRows) {
+      if (affectedNoteSet.has(row.note_id) || checkedNoteIds.has(row.note_id)) {
+        continue;
+      }
+      const bulkSelf = await tx.getFirst<{ readonly parent_id: string }>(
+        'SELECT parent_id FROM drive_cached_items WHERE item_id = ?',
+        [row.note_id],
+      );
+      if (bulkSelf) {
+        const bulkParentId = normalizeParentId(bulkSelf.parent_id);
+        if (
+          await isCandidateStillUnderDeletedFolder(row.note_id, bulkParentId, row.path, folderPath)
+        ) {
+          affectedNoteSet.add(row.note_id);
+        }
+        continue;
+      }
+      const noteParentId = normalizeParentId(row.parent_id);
+      const noteFolderId = normalizeParentId(row.note_folder_id);
+      const knownNoteParent = noteParentId ?? noteFolderId;
+      if (knownNoteParent === null) {
+        const searchSelf = await tx.getFirst<{ readonly parent_id: string | null }>(
+          'SELECT parent_id FROM drive_search_items WHERE item_id = ?',
+          [row.note_id],
+        );
+        if (!searchSelf) {
+          // Note has no parent recorded anywhere (`parent_id` null, `note_folder_id` null,
+          // and no Drive bulk/search row): treat ancestry as unknown so verified folder-path
+          // eviction matches base behavior rather than falsely assuming Drive root.
+          affectedNoteSet.add(row.note_id);
+          continue;
+        }
+        if (
+          await isCandidateStillUnderDeletedFolder(
+            row.note_id,
+            normalizeParentId(searchSelf.parent_id),
+            row.path,
+            folderPath,
+          )
+        ) {
+          affectedNoteSet.add(row.note_id);
+        }
+        continue;
+      }
+      if (
+        await isCandidateStillUnderDeletedFolder(row.note_id, knownNoteParent, row.path, folderPath)
+      ) {
+        affectedNoteSet.add(row.note_id);
+      }
+    }
+  }
+
+  const affectedDriveIds = dedupeNonEmptyStrings([trimmedId, ...affectedDriveSet]);
+  const affectedNoteIds = dedupeNonEmptyStrings([...affectedNoteSet]);
 
   let recentItemsRemoved = 0;
   let driveEvicted = 0;
   let notesEvicted = 0;
 
-  if (folderPathPrefix) {
-    const recDrive = await tx.run(
-      `DELETE FROM recent_opened_items
-       WHERE pillar = 'drive'
-         AND (item_id = ? OR item_id IN (
-           SELECT item_id FROM drive_search_items
-           WHERE parent_id = ? OR path LIKE ? ESCAPE '\\'
-         ))`,
-      [trimmedId, trimmedId, folderPathPrefix],
-    );
-    recentItemsRemoved += recDrive.changes;
+  const affectedDriveIdsJson = JSON.stringify(affectedDriveIds);
+  const recDrive = await tx.run(
+    `DELETE FROM recent_opened_items
+     WHERE pillar = 'drive'
+       AND item_id IN (SELECT value FROM json_each(?))`,
+    [affectedDriveIdsJson],
+  );
+  recentItemsRemoved += recDrive.changes;
 
-    const recNotes = await tx.run(
-      `DELETE FROM recent_opened_items
-       WHERE pillar = 'notes'
-         AND (item_id = ? OR item_id IN (
-           SELECT note_id FROM notes_offline_text
-           WHERE parent_id = ? OR note_folder_id = ? OR path LIKE ? ESCAPE '\\'
-         ))`,
-      [trimmedId, trimmedId, trimmedId, folderPathPrefix],
-    );
-    recentItemsRemoved += recNotes.changes;
+  const recentNoteIds = dedupeNonEmptyStrings([...affectedDriveIds, ...affectedNoteIds]);
+  const recNotes = await tx.run(
+    `DELETE FROM recent_opened_items
+     WHERE pillar = 'notes'
+       AND item_id IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(recentNoteIds)],
+  );
+  recentItemsRemoved += recNotes.changes;
 
-    const delDrive = await tx.run(
-      `DELETE FROM drive_search_items
-       WHERE item_id = ? OR parent_id = ? OR path LIKE ? ESCAPE '\\'`,
-      [trimmedId, trimmedId, folderPathPrefix],
-    );
-    driveEvicted += delDrive.changes;
+  const delDrive = await tx.run(
+    `DELETE FROM drive_search_items
+     WHERE item_id IN (SELECT value FROM json_each(?))`,
+    [affectedDriveIdsJson],
+  );
+  driveEvicted += delDrive.changes;
 
-    const delNotes = await tx.run(
-      `DELETE FROM notes_offline_text
-       WHERE note_id = ? OR parent_id = ? OR note_folder_id = ? OR path LIKE ? ESCAPE '\\'`,
-      [trimmedId, trimmedId, trimmedId, folderPathPrefix],
-    );
-    notesEvicted += delNotes.changes;
-  } else {
-    const rec = await tx.run(
-      `DELETE FROM recent_opened_items
-       WHERE pillar IN ('drive', 'notes')
-         AND (item_id = ?
-           OR item_id IN (SELECT item_id FROM drive_search_items WHERE parent_id = ?)
-           OR item_id IN (SELECT note_id FROM notes_offline_text WHERE parent_id = ? OR note_folder_id = ?))`,
-      [trimmedId, trimmedId, trimmedId, trimmedId],
-    );
-    recentItemsRemoved += rec.changes;
-
-    const delDrive = await tx.run(
-      'DELETE FROM drive_search_items WHERE item_id = ? OR parent_id = ?',
-      [trimmedId, trimmedId],
-    );
-    driveEvicted += delDrive.changes;
-
-    const delNotes = await tx.run(
-      'DELETE FROM notes_offline_text WHERE note_id = ? OR parent_id = ? OR note_folder_id = ?',
-      [trimmedId, trimmedId, trimmedId],
-    );
-    notesEvicted += delNotes.changes;
-  }
+  const noteIdsToDelete = dedupeNonEmptyStrings([trimmedId, ...affectedNoteIds]);
+  const delNotes = await tx.run(
+    `DELETE FROM notes_offline_text
+     WHERE note_id IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(noteIdsToDelete)],
+  );
+  notesEvicted += delNotes.changes;
 
   return {
     driveEvicted,
@@ -747,10 +1241,53 @@ export async function evictDriveAndNoteSubtreeInTx(
   };
 }
 
+function extractDriveExtensionFromName(name: string): string {
+  const trimmed = name.trim();
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot <= 0 || lastDot === trimmed.length - 1) {
+    return '';
+  }
+  return trimmed.slice(lastDot + 1).toLowerCase();
+}
+
+function isNonNoteBulkDriveRow(row: {
+  readonly kind: string;
+  readonly name: string;
+  readonly path: string;
+}): boolean {
+  if (row.kind !== 'file') {
+    return true;
+  }
+  const trimmedName = row.name.trim();
+  const baseName =
+    trimmedName ||
+    (row.path
+      .trim()
+      .replace(/\/+$/u, '')
+      .split('/')
+      .pop() ??
+      '');
+  const ext = extractDriveExtensionFromName(baseName);
+  return ext !== '' && ext !== 'md';
+}
+
+function isNonNoteSearchDriveRow(row: {
+  readonly kind: string;
+  readonly extension: string;
+}): boolean {
+  if (row.kind !== 'file') {
+    return true;
+  }
+  const ext = row.extension.trim().replace(/^\.+/u, '').toLowerCase();
+  return ext !== '' && ext !== 'md';
+}
+
 /**
- * Narrow internal seam (Spec 15) returning the subset of `ids` already indexed
- * in `drive_search_items` as folders or non-Markdown files so Notes delta
- * hydration skips non-Note Drive uploads without importing Drive's store.
+ * Narrow internal seam (Specs 14–15) returning the subset of `ids` already cached
+ * in `drive_cached_items` or `drive_search_items` (bulk taking precedence on conflict)
+ * as folders or non-Markdown files so Notes delta hydration skips non-Note Drive
+ * uploads without importing Drive's store. Files with an empty/unknown extension
+ * are never classified as non-Note.
  */
 export async function lookupKnownNonNoteDriveIds(
   cache: CacheStore,
@@ -760,15 +1297,51 @@ export async function lookupKnownNonNoteDriveIds(
   if (normalized.length === 0) {
     return new Set<string>();
   }
+  const idsJson = JSON.stringify(normalized);
   return cache.withDatabase(async (db) => {
-    const rows = await db.getAll<{ item_id: string }>(
-      `SELECT item_id
-       FROM drive_search_items
-       WHERE item_id IN (SELECT value FROM json_each(?))
-         AND (kind <> 'file' OR (extension <> '' AND LOWER(extension) <> 'md'))`,
-      [JSON.stringify(normalized)],
+    const bulkRows = await db.getAll<{
+      readonly item_id: string;
+      readonly kind: string;
+      readonly name: string;
+      readonly path: string;
+    }>(
+      `SELECT item_id, kind, name, path
+       FROM drive_cached_items
+       WHERE item_id IN (SELECT value FROM json_each(?))`,
+      [idsJson],
     );
-    return new Set(rows.map((row) => row.item_id));
+
+    const resolvedByBulk = new Set<string>();
+    const nonNoteIds = new Set<string>();
+
+    for (const row of bulkRows) {
+      resolvedByBulk.add(row.item_id);
+      if (isNonNoteBulkDriveRow(row)) {
+        nonNoteIds.add(row.item_id);
+      }
+    }
+
+    const searchRows = await db.getAll<{
+      readonly item_id: string;
+      readonly kind: string;
+      readonly extension: string;
+    }>(
+      `SELECT item_id, kind, extension
+       FROM drive_search_items
+       WHERE item_id IN (SELECT value FROM json_each(?))`,
+      [idsJson],
+    );
+
+    for (const row of searchRows) {
+      if (resolvedByBulk.has(row.item_id)) {
+        continue;
+      }
+      if (isNonNoteSearchDriveRow(row)) {
+        nonNoteIds.add(row.item_id);
+      }
+    }
+
+    return nonNoteIds;
   });
 }
 
@@ -934,6 +1507,10 @@ export function createSyncReconcileCoordinator(
   if (options.onDriveTombstones) {
     driveTombstoneHooks.add(options.onDriveTombstones);
   }
+  const driveLiveUpsertHooks = new Set<DriveLiveUpsertHook>();
+  if (options.onDriveLiveUpserts) {
+    driveLiveUpsertHooks.add(options.onDriveLiveUpserts);
+  }
 
   /**
    * Tracks `changes` batches whose tombstones were already synchronously marked
@@ -952,7 +1529,28 @@ export function createSyncReconcileCoordinator(
       return;
     }
     for (const hook of [...driveTombstoneHooks]) {
-      hook(deduped);
+      try {
+        hook(deduped);
+      } catch {
+        // Isolate observer callback failures so remaining hooks and chunks still run.
+      }
+    }
+  }
+
+  function notifyDriveLiveUpserts(ids: readonly string[]): void {
+    if (driveLiveUpsertHooks.size === 0) {
+      return;
+    }
+    const deduped = dedupeNonEmptyStrings(ids);
+    if (deduped.length === 0) {
+      return;
+    }
+    for (const hook of [...driveLiveUpsertHooks]) {
+      try {
+        hook(deduped);
+      } catch {
+        // Isolate observer callback failures so remaining hooks and chunks still run.
+      }
     }
   }
 
@@ -1301,6 +1899,31 @@ export function createSyncReconcileCoordinator(
         }
       } else if (isDriveItemResourceType(resourceType) && op === 'upsert') {
         // Omitted `parent_id` means Workspace root; compare against `COALESCE(parent_id, '')`.
+        // Update `drive_cached_items.parent_id` and `item_json.parent_id` in place while
+        // preserving `path` so a subsequent same-batch or cross-batch delete of the old
+        // parent excludes the moved item via ancestry verification.
+        const bulkRow = await tx.getFirst<{
+          readonly parent_id: string;
+          readonly item_json: string;
+        }>('SELECT parent_id, item_json FROM drive_cached_items WHERE item_id = ?', [resourceId]);
+        if (bulkRow && (bulkRow.parent_id ?? '').trim() !== parentId) {
+          let nextItemJson = bulkRow.item_json;
+          try {
+            const parsed: unknown = JSON.parse(bulkRow.item_json);
+            if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              nextItemJson = JSON.stringify({
+                ...(parsed as Record<string, unknown>),
+                parent_id: parentId || null,
+              });
+            }
+          } catch {
+            // Preserve raw item_json when malformed.
+          }
+          await tx.run(
+            'UPDATE drive_cached_items SET parent_id = ?, item_json = ? WHERE item_id = ?',
+            [parentId, nextItemJson, resourceId],
+          );
+        }
         const delDriveMove = await tx.run(
           "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(parent_id, '') <> ?",
           [resourceId, parentId],
@@ -1431,6 +2054,31 @@ export function createSyncReconcileCoordinator(
         const committedChunkDeltas: ChunkTotals[] = [];
         let processedBeforeChunk = 0;
 
+        type PendingChunkDriveNotification =
+          | { readonly kind: 'tombstone'; readonly ids: readonly string[] }
+          | { readonly kind: 'live_upsert'; readonly ids: string[] };
+        let pendingChunkNotifications: PendingChunkDriveNotification[] = [];
+
+        const bufferDriveTombstones = (ids: readonly string[]): void => {
+          const deduped = dedupeNonEmptyStrings(ids);
+          if (deduped.length > 0) {
+            pendingChunkNotifications.push({ kind: 'tombstone', ids: deduped });
+          }
+        };
+
+        const bufferDriveLiveUpsert = (id: string): void => {
+          const trimmed = id.trim();
+          if (!trimmed) {
+            return;
+          }
+          const last = pendingChunkNotifications[pendingChunkNotifications.length - 1];
+          if (last && last.kind === 'live_upsert') {
+            last.ids.push(trimmed);
+          } else {
+            pendingChunkNotifications.push({ kind: 'live_upsert', ids: [trimmed] });
+          }
+        };
+
         const chunkedResult = await scope.runChunked({
           priority: 'background',
           useFtsLane: true,
@@ -1439,6 +2087,7 @@ export function createSyncReconcileCoordinator(
           writeChunk: async (tx, chunk) => {
             const chunkStartIdx = processedBeforeChunk;
             const chunkTotals = createEmptyChunkTotals();
+            pendingChunkNotifications = [];
 
             for (let localIdx = 0; localIdx < chunk.length; localIdx += 1) {
               const change = chunk[localIdx]!;
@@ -1452,21 +2101,22 @@ export function createSyncReconcileCoordinator(
                 return lastIdx !== undefined && lastIdx > globalIdx;
               };
 
+              const resourceId = change.resource_id.trim();
+              const resourceType = change.resource_type.trim().toLowerCase();
+              const op = change.op.trim().toLowerCase();
+
               const storeDelegate = storeDelegates?.[pillar];
               if (storeDelegate) {
                 // Ensure direct Drive delete/trash tombstones notify registered Drive
-                // tombstone hooks consistently even when a Drive store delegate owns eviction.
-                if (pillar === 'drive') {
-                  const resourceId = change.resource_id.trim();
-                  const resourceType = change.resource_type.trim().toLowerCase();
-                  const op = change.op.trim().toLowerCase();
-                  if (
-                    resourceId &&
-                    isDriveDirectTombstone(resourceType, op) &&
-                    !hasLaterLiveUpsert('drive', resourceId)
-                  ) {
-                    notifyDriveTombstonesOnce([resourceId]);
-                  }
+                // tombstone hooks consistently after chunk commit even when a Drive
+                // store delegate owns eviction.
+                if (
+                  pillar === 'drive' &&
+                  resourceId &&
+                  isDriveDirectTombstone(resourceType, op) &&
+                  !hasLaterLiveUpsert('drive', resourceId)
+                ) {
+                  bufferDriveTombstones([resourceId]);
                 }
                 const delegateContext: StoreSyncReconcileDelegateContext = {
                   tx,
@@ -1474,7 +2124,7 @@ export function createSyncReconcileCoordinator(
                   markEpoch,
                   hasLaterLiveUpsert,
                   evictDriveAndNoteSubtree: evictDriveAndNoteSubtreeInTx,
-                  notifyDriveTombstones: notifyDriveTombstonesOnce,
+                  notifyDriveTombstones: bufferDriveTombstones,
                 };
                 const delegateRes = await storeDelegate(change, delegateContext);
                 addDelegateResultToChunkTotals(pillar, chunkTotals, delegateRes);
@@ -1486,13 +2136,44 @@ export function createSyncReconcileCoordinator(
                   chunkTotals,
                   markEpoch,
                   hasLaterLiveUpsert,
-                  notifyDriveTombstonesOnce,
+                  bufferDriveTombstones,
                 );
+              }
+
+              if (
+                pillar === 'drive' &&
+                resourceId &&
+                op === 'upsert' &&
+                isDriveItemResourceType(resourceType)
+              ) {
+                bufferDriveLiveUpsert(resourceId);
               }
             }
 
             processedBeforeChunk += chunk.length;
             committedChunkDeltas.push(chunkTotals);
+          },
+          onChunkCommitted: () => {
+            const notifications = pendingChunkNotifications;
+            pendingChunkNotifications = [];
+            for (const entry of notifications) {
+              if (entry.kind === 'tombstone') {
+                notifyDriveTombstonesOnce(entry.ids);
+              } else {
+                // Skip emitting live-upsert notifications for any ID that was fenced at or
+                // after this batch's `markEpoch` (e.g. a newer overlapping delete batch),
+                // so a stale queued upsert never clears a newer delete from `deletedDuringRun`.
+                const liveUpserts = dedupeNonEmptyStrings(entry.ids).filter(
+                  (id) => !fences.isIdFenced('drive', id, markEpoch),
+                );
+                if (liveUpserts.length > 0) {
+                  for (const id of liveUpserts) {
+                    notifiedDriveIdsInRun.delete(id);
+                  }
+                  notifyDriveLiveUpserts(liveUpserts);
+                }
+              }
+            }
           },
         });
 
@@ -1708,10 +2389,18 @@ export function createSyncReconcileCoordinator(
     };
   }
 
+  function registerDriveLiveUpsertHook(hook: DriveLiveUpsertHook): () => void {
+    driveLiveUpsertHooks.add(hook);
+    return () => {
+      driveLiveUpsertHooks.delete(hook);
+    };
+  }
+
   return {
     markSyncTombstones,
     reconcileSyncChanges,
     registerDriveTombstoneHook,
+    registerDriveLiveUpsertHook,
     lookupKnownNonNoteDriveIds: (ids) => lookupKnownNonNoteDriveIds(cache, ids),
   };
 }
