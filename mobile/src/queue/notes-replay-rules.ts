@@ -7,19 +7,18 @@ import {
   hasCapability,
   type CapabilitySource,
 } from '../auth/capabilities';
-import {
-  DEFAULT_OFFLINE_NOTES_MAX_BYTES,
-  SCRATCHPAD_OFFLINE_CACHE_KEY,
-  extractNoteTagsFromMarkdown,
-} from '../notes';
-import type { CacheStore } from '../storage/cache-db';
+import { SCRATCHPAD_OFFLINE_CACHE_KEY } from '../notes';
 import type { DurableStore, PendingChangeRecord } from '../storage/durable-db';
 import type {
   DurableNotesStagingStore,
   NoteConflictSnapshot,
   PendingNoteLink,
 } from '../storage/durable-notes-staging';
-import { getOfflineNoteText, upsertNotesOfflineText } from '../storage/search-index';
+import {
+  dedupeNoteIds,
+  isScratchpadDocument,
+  type NotesReadThroughStore,
+} from '../stores/notes';
 import type { PendingChangesEngine } from './engine';
 import { classifyHttpReplayResponse } from './registry';
 import type {
@@ -242,8 +241,13 @@ export interface ScratchpadAppendPayload {
 export interface NoteReplayRulesDeps {
   readonly stagingStore: DurableNotesStagingStore;
   readonly durableStore: DurableStore;
-  /** Optional `cache.db` store so replayed Note & Scratchpad saves write straight through to local cache. */
-  readonly cacheStore?: CacheStore | null;
+  /**
+   * Optional Notes read-through store (`stores.notes`) so replayed Note &
+   * Scratchpad mutations project through the shared store core (tombstone
+   * fences, write-order epochs, rebuild generation, and 500 MiB LRU cap).
+   * Omitted or `null` on headless background wakes where `cache.db` stays unopened.
+   */
+  readonly notesStore?: NotesReadThroughStore | null;
   /** Optional capability source used to gate `notes.scratchpad.append` on older servers (ADR-0037). */
   readonly getCapabilities?: () => CapabilitySource;
 }
@@ -278,74 +282,6 @@ function notifyScratchpadMergedSave(event: ScratchpadMergedSaveEvent): void {
 
 /** Canonical `cache_values` key for the last server-confirmed Scratchpad copy. */
 export { SCRATCHPAD_OFFLINE_CACHE_KEY };
-
-async function writeNoteThroughToCache(
-  cacheStore: CacheStore | null | undefined,
-  serverId: string,
-  content: string,
-  etag: string | null,
-  raw: unknown,
-  fallbackNowIso: string,
-  options: { readonly updateVersionFromResponse?: boolean } = {},
-): Promise<void> {
-  if (!cacheStore) {
-    return;
-  }
-  try {
-    const existing = await getOfflineNoteText(cacheStore, serverId).catch(() => null);
-    const obj = asRecord(raw);
-    const title = (typeof obj?.title === 'string' && obj.title.trim()) || existing?.title || '';
-    const name = (typeof obj?.name === 'string' && obj.name.trim()) || existing?.name || '';
-    const path = (typeof obj?.path === 'string' && obj.path.trim()) || existing?.path || '';
-    if (!existing && (!title || !name || !path)) {
-      return;
-    }
-    const relPath = typeof obj?.rel_path === 'string' ? obj.rel_path : (existing?.relPath ?? '');
-    const parentId =
-      typeof obj?.parent_id === 'string' ? obj.parent_id : (existing?.parentId ?? null);
-    const noteFolderId =
-      typeof obj?.note_folder_id === 'string'
-        ? obj.note_folder_id
-        : (existing?.noteFolderId ?? null);
-    const inNoteFolder =
-      typeof obj?.in_note_folder === 'boolean'
-        ? obj.in_note_folder
-        : (existing?.inNoteFolder ?? true);
-    const updateVersion = options.updateVersionFromResponse !== false;
-    const modifiedAt = updateVersion
-      ? (typeof obj?.modified_at === 'string' && obj.modified_at.trim()) ||
-        existing?.modifiedAt ||
-        fallbackNowIso
-      : existing?.modifiedAt || fallbackNowIso;
-    const nextEtag = updateVersion ? (etag ?? existing?.etag ?? '') : (existing?.etag ?? '');
-    const tags = extractNoteTagsFromMarkdown(content);
-    await upsertNotesOfflineText(
-      cacheStore,
-      [
-        {
-          noteId: serverId,
-          title,
-          name,
-          path,
-          relPath,
-          parentId,
-          noteFolderId,
-          inNoteFolder,
-          pinned: existing?.pinned ?? false,
-          tags,
-          headings: existing?.headings ?? [],
-          content,
-          etag: nextEtag,
-          modifiedAt,
-          ...(existing?.lastOpenedMs ? { lastOpenedMs: existing.lastOpenedMs } : {}),
-        },
-      ],
-      { maxBytes: DEFAULT_OFFLINE_NOTES_MAX_BYTES },
-    );
-  } catch {
-    // Best-effort cache write-through never fails queue replay.
-  }
-}
 
 // -----------------------------------------------------------------------------
 // HTTP helpers
@@ -496,7 +432,15 @@ export function registerNoteReplayRules(
   registry: PendingChangesRegistry,
   deps: NoteReplayRulesDeps,
 ): () => void {
-  const { stagingStore, durableStore, cacheStore } = deps;
+  const { stagingStore, durableStore, notesStore } = deps;
+
+  const captureStoreContext = () =>
+    notesStore
+      ? {
+          fenceToken: notesStore.captureFenceToken(),
+          expectedGeneration: notesStore.captureGeneration(),
+        }
+      : null;
 
   /**
    * Shared `412`-aware content save for Notes and the Scratchpad. `fetchLatest`
@@ -688,6 +632,11 @@ export function registerNoteReplayRules(
         }
         const existing = await stagingStore.getLink(localNoteId);
         if (existing?.serverId) {
+          if (notesStore) {
+            await notesStore
+              .fetchNote({ noteId: existing.serverId, writeThrough: true })
+              .catch(() => undefined);
+          }
           return {
             kind: 'succeeded',
             data: { id: existing.serverId, etag: existing.etag },
@@ -711,6 +660,7 @@ export function registerNoteReplayRules(
         if (payload.parentId?.trim()) {
           body.parent_id = payload.parentId.trim();
         }
+        const storeCtx = captureStoreContext();
         const response = await ctx.sendRequest('/api/v1/notes', {
           method: 'POST',
           includeIdempotencyKey: true,
@@ -738,14 +688,31 @@ export function registerNoteReplayRules(
           etag: etagTrusted ? created.etag : null,
           etagTrusted,
         });
-        await writeNoteThroughToCache(
-          cacheStore,
-          created.id,
-          created.content ?? payload.content,
-          created.etag,
-          created.raw,
-          new Date(ctx.nowMs()).toISOString(),
-        );
+        if (notesStore) {
+          if (dispatchedBefore) {
+            await notesStore
+              .fetchNote({ noteId: created.id, writeThrough: true })
+              .catch(() => undefined);
+          } else if (storeCtx) {
+            const nowIso = new Date(ctx.nowMs()).toISOString();
+            await notesStore
+              .projectReplayedNote(
+                {
+                  noteId: created.id,
+                  content: created.content ?? payload.content,
+                  etag: created.etag,
+                  raw: created.raw,
+                  fallbackNowIso: nowIso,
+                },
+                {
+                  fenceToken: storeCtx.fenceToken,
+                  expectedGeneration: storeCtx.expectedGeneration,
+                  now: nowIso,
+                },
+              )
+              .catch(() => undefined);
+          }
+        }
         return outcome;
       },
     } satisfies PendingActionReplayRule<NoteCreatePayload> as PendingActionReplayRule<unknown>,
@@ -773,6 +740,7 @@ export function registerNoteReplayRules(
           return noteNotCreatedOutcome('Saving this note');
         }
         const serverId = target.serverId;
+        const storeCtx = captureStoreContext();
         return saveContent(ctx as PendingReplayContext<NoteSavePayload | ScratchpadSavePayload>, {
           path: `/api/v1/notes/${encodeURIComponent(serverId)}`,
           initialEtag: knownEtag(ctx.record, target.link),
@@ -791,14 +759,25 @@ export function registerNoteReplayRules(
             } else {
               await rememberEtag(stagingStore, target, savedNote.etag);
             }
-            await writeNoteThroughToCache(
-              cacheStore,
-              serverId,
-              savedContent,
-              savedNote.etag,
-              savedNote.raw,
-              new Date(ctx.nowMs()).toISOString(),
-            );
+            if (notesStore && storeCtx) {
+              const nowIso = new Date(ctx.nowMs()).toISOString();
+              await notesStore
+                .projectReplayedNote(
+                  {
+                    noteId: serverId,
+                    content: savedContent,
+                    etag: savedNote.etag,
+                    raw: savedNote.raw,
+                    fallbackNowIso: nowIso,
+                  },
+                  {
+                    fenceToken: storeCtx.fenceToken,
+                    expectedGeneration: storeCtx.expectedGeneration,
+                    now: nowIso,
+                  },
+                )
+                .catch(() => undefined);
+            }
           },
           saveConflict: async (server) => {
             await stagingStore.saveConflict({
@@ -856,6 +835,7 @@ export function registerNoteReplayRules(
           return noteNotCreatedOutcome('Renaming this note');
         }
         const serverId = target.serverId;
+        const storeCtx = captureStoreContext();
         const notFoundMessage = 'This note was deleted on the server, so it can’t be renamed.';
         const renamedElsewhere = (note: ServerNoteSnapshot): PendingReplayOutcome => ({
           kind: 'conflict',
@@ -880,11 +860,28 @@ export function registerNoteReplayRules(
           if (latest.kind === 'failed') {
             return { done: latest.outcome };
           }
-          if (latest.note.content !== null) {
-            lastFetchedBody = latest.note.content;
-          }
+          lastFetchedBody = latest.note.content;
           if (sameNoteTitle(latest.note.title, title)) {
             await rememberEtag(stagingStore, target, latest.note.etag);
+            if (notesStore && storeCtx) {
+              const nowIso = new Date(ctx.nowMs()).toISOString();
+              await notesStore
+                .projectReplayedNote(
+                  {
+                    noteId: serverId,
+                    content: latest.note.content,
+                    etag: latest.note.etag,
+                    raw: latest.note.raw,
+                    fallbackNowIso: nowIso,
+                  },
+                  {
+                    fenceToken: storeCtx.fenceToken,
+                    expectedGeneration: storeCtx.expectedGeneration,
+                    now: nowIso,
+                  },
+                )
+                .catch(() => undefined);
+            }
             return {
               done: {
                 kind: 'succeeded',
@@ -934,28 +931,25 @@ export function registerNoteReplayRules(
           if (outcome.kind === 'succeeded') {
             const renamed = extractNoteSnapshot(outcome.data, outcome.etag);
             await rememberEtag(stagingStore, target, renamed.etag);
-            if (cacheStore) {
-              const existing = await getOfflineNoteText(cacheStore, serverId).catch(() => null);
-              // Only stamp the new ETag / modified_at onto `notes_offline_text` when we
-              // have the exact body matching the renamed version (either returned by PATCH,
-              // freshly read on 412 retry, or proven unchanged via matching `If-Match`).
-              const bodyMatchesVersion =
-                renamed.content !== null ||
-                lastFetchedBody !== null ||
-                (existing !== null && Boolean(usedEtag) && existing.etag === usedEtag);
-              const contentToWrite =
-                renamed.content ?? lastFetchedBody ?? existing?.content ?? null;
-              if (contentToWrite !== null) {
-                await writeNoteThroughToCache(
-                  cacheStore,
-                  serverId,
-                  contentToWrite,
-                  renamed.etag,
-                  renamed.raw,
-                  new Date(ctx.nowMs()).toISOString(),
-                  { updateVersionFromResponse: bodyMatchesVersion },
-                );
-              }
+            if (notesStore && storeCtx) {
+              const nowIso = new Date(ctx.nowMs()).toISOString();
+              await notesStore
+                .projectReplayedNote(
+                  {
+                    noteId: serverId,
+                    content: renamed.content ?? lastFetchedBody,
+                    etag: renamed.etag,
+                    raw: renamed.raw,
+                    ifMatchUsed: usedEtag,
+                    fallbackNowIso: nowIso,
+                  },
+                  {
+                    fenceToken: storeCtx.fenceToken,
+                    expectedGeneration: storeCtx.expectedGeneration,
+                    now: nowIso,
+                  },
+                )
+                .catch(() => undefined);
             }
             return outcome;
           }
@@ -1005,8 +999,10 @@ export function registerNoteReplayRules(
         if (!target.serverId) {
           return noteNotCreatedOutcome('Pinning this note');
         }
+        const serverId = target.serverId;
+        const storeCtx = captureStoreContext();
         const response = await ctx.sendRequest(
-          `/api/v1/notes/${encodeURIComponent(target.serverId)}/pin`,
+          `/api/v1/notes/${encodeURIComponent(serverId)}/pin`,
           {
             method: 'PUT',
             includeIdempotencyKey: false,
@@ -1016,13 +1012,25 @@ export function registerNoteReplayRules(
         );
         if (NOT_FOUND_STATUSES.has(response.status)) {
           await response.body?.cancel().catch(() => undefined);
+          if (notesStore) {
+            await notesStore.evictNotes([serverId], { fence: true }).catch(() => undefined);
+          }
           return {
             kind: 'succeeded',
             statusCode: response.status,
             data: { alreadyDeleted: true },
           };
         }
-        return classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
+        const outcome = await classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
+        if (outcome.kind === 'succeeded' && notesStore && storeCtx) {
+          await notesStore
+            .setNotesPinned([serverId], payload.pinned, {
+              fenceToken: storeCtx.fenceToken,
+              expectedGeneration: storeCtx.expectedGeneration,
+            })
+            .catch(() => undefined);
+        }
+        return outcome;
       },
     } satisfies PendingActionReplayRule<NotePinPayload> as PendingActionReplayRule<unknown>,
 
@@ -1040,6 +1048,12 @@ export function registerNoteReplayRules(
           ctx.record.payload ?? ({ confirmedActiveShareCount: 0 } as NoteDeletePayload);
         const target = await resolveNoteTarget(stagingStore, payload);
         const cleanup = async () => {
+          if (notesStore) {
+            const idsToEvict = dedupeNoteIds([target.linkKey, target.serverId]);
+            if (idsToEvict.length > 0) {
+              await notesStore.evictNotes(idsToEvict, { fence: true }).catch(() => undefined);
+            }
+          }
           if (target.linkKey) {
             await stagingStore.deleteLink(target.linkKey);
           }
@@ -1215,6 +1229,7 @@ export function registerNoteReplayRules(
             message: 'notes.scratchpad.save needs string content.',
           };
         }
+        const storeCtx = captureStoreContext();
         return saveContent(ctx as PendingReplayContext<NoteSavePayload | ScratchpadSavePayload>, {
           path: '/api/v1/notes/scratchpad',
           initialEtag: ctx.record.ifMatch?.trim() || null,
@@ -1225,13 +1240,19 @@ export function registerNoteReplayRules(
               typeof rawObj?.updated_at === 'string'
                 ? rawObj.updated_at
                 : new Date(ctx.nowMs()).toISOString();
-            if (cacheStore) {
-              await cacheStore
-                .setValue(SCRATCHPAD_OFFLINE_CACHE_KEY, {
-                  content: savedContent,
-                  etag: savedNote.etag ?? '',
-                  updated_at: updatedAt,
-                })
+            if (notesStore && storeCtx) {
+              await notesStore
+                .writeScratchpad(
+                  {
+                    content: savedContent,
+                    etag: savedNote.etag ?? '',
+                    updated_at: updatedAt,
+                  },
+                  {
+                    expectedGeneration: storeCtx.expectedGeneration,
+                    now: new Date(ctx.nowMs()).toISOString(),
+                  },
+                )
                 .catch(() => undefined);
             }
             if (wasMerged) {
@@ -1312,6 +1333,7 @@ export function registerNoteReplayRules(
           }
         }
 
+        const storeCtx = captureStoreContext();
         const response = await ctx.sendRequest('/api/v1/notes/scratchpad/append', {
           method: 'POST',
           includeIdempotencyKey: true,
@@ -1326,7 +1348,36 @@ export function registerNoteReplayRules(
             message: formatCapabilityGateMessage(MOBILE_CAPABILITIES.SCRATCHPAD_APPEND),
           };
         }
-        return classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
+        const outcome = await classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
+        if (outcome.kind === 'succeeded' && notesStore) {
+          if (ctx.record.attemptCount > 0) {
+            await notesStore.fetchScratchpad().catch(() => undefined);
+          } else if (isScratchpadDocument(outcome.data)) {
+            const rawObj = asRecord(outcome.data);
+            const etag =
+              (typeof outcome.data.etag === 'string' && outcome.data.etag.trim()) ||
+              (typeof outcome.etag === 'string' && outcome.etag.trim()) ||
+              '';
+            const updatedAt =
+              typeof rawObj?.updated_at === 'string' && rawObj.updated_at.trim()
+                ? rawObj.updated_at
+                : undefined;
+            await notesStore
+              .writeScratchpad(
+                {
+                  content: outcome.data.content,
+                  etag,
+                  ...(updatedAt ? { updated_at: updatedAt } : {}),
+                },
+                {
+                  ...(storeCtx ? { expectedGeneration: storeCtx.expectedGeneration } : {}),
+                  now: new Date(ctx.nowMs()).toISOString(),
+                },
+              )
+              .catch(() => undefined);
+          }
+        }
+        return outcome;
       },
     } satisfies PendingActionReplayRule<ScratchpadAppendPayload> as PendingActionReplayRule<unknown>,
   ];

@@ -671,8 +671,8 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       // -----------------------------------------------------------------------
       // Stage 3: Pending Changes (staging stores -> replay rules including Spec 4
-      // `cacheStore: storage.cache` and Spec 14 `driveStore: stores.drive` for
-      // Drive -> PendingChangesEngine.start())
+      // `cacheStore: storage.cache`, Spec 14 `driveStore: stores.drive`, and
+      // Spec 15 `notesStore: stores.notes` -> PendingChangesEngine.start())
       // -----------------------------------------------------------------------
       const handleTerminalRejection = (event: TerminalWipeEvent): void => {
         if (ctx.authStore.getState().status !== 'signed_in') {
@@ -802,7 +802,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       unregisterNoteRules = registerNoteReplayRules(queueRegistry, {
         stagingStore: notesStagingStore,
         durableStore: storage.durable,
-        cacheStore: storage.cache,
+        notesStore: stores.notes,
         getCapabilities: () => ctx.getCapabilities(),
       });
 
