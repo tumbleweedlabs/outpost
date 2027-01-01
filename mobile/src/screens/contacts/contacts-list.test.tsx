@@ -11,14 +11,21 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth';
 import * as neutralContacts from '@/contacts';
+import { DEFAULT_APP_PREFERENCES } from '@/core/runtime/app-stores';
 import { resetComposerBus, takePendingComposerRequest } from '@/navigation';
 import {
   createPendingChangesEngine,
   createPendingChangesRegistry,
   registerContactsReplayRules,
 } from '@/queue';
-import { openCacheDatabase, openDurableDatabase, searchContactsOffline } from '@/storage';
+import {
+  createDiskFullGuard,
+  openCacheDatabase,
+  openDurableDatabase,
+  searchContactsOffline,
+} from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider, type ModePreference, type SurfaceStyle } from '@/theme';
 
@@ -31,8 +38,6 @@ import {
   ADDRESS_BOOK_COLOR_PRESETS,
   ALPHABET_LETTERS,
   buildWebCalendarContactsSettingsUrl,
-  CONTACTS_CACHED_ADDRESS_BOOKS_KEY,
-  CONTACTS_CACHED_GROUPS_KEY,
   CONTACTS_PAGE_SIZE,
   contactsQueryKeys,
   evaluateBulkSelectionGuards,
@@ -41,9 +46,6 @@ import {
   getContactsSyncIssues,
   isSyncedAddressBook,
   MIXED_BOOK_GROUP_DISABLED_REASON,
-  readCachedAddressBooksFromDb,
-  readCachedContactGroupsFromDb,
-  readCachedContactsIndexFromDb,
   resolveDefaultContactsScope,
   type AddressBook,
   type ContactIndexSection,
@@ -106,110 +108,6 @@ describe('Contacts directory domain logic (contacts-queries)', () => {
     expect(resolveDefaultContactsScope).toBe(neutralContacts.resolveDefaultContactsScope);
     expect(formatContactDisplayName).toBe(neutralContacts.formatContactDisplayName);
     expect(getContactBucketLetter).toBe(neutralContacts.getContactBucketLetter);
-  });
-
-  it('decodes both shared { data, cachedAt } envelopes and legacy shapes in legacy Contacts DB readers (#1729)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-contacts-envelope-'));
-    const { store: cache } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-    try {
-      const book1 = makeBook({ id: 'ab_personal', name: 'Personal' });
-      const book2 = makeBook({ id: 'ab_work', name: 'Work' });
-      const grp1: GroupSummary = {
-        id: 'grp_1',
-        address_book_id: 'ab_personal',
-        name: 'Family',
-        member_count: 1,
-        etag: '"g1"',
-      };
-
-      // Address Books: canonical envelope, legacy wrapped, legacy unboxed, and corrupt envelope.
-      await cache.setValue(CONTACTS_CACHED_ADDRESS_BOOKS_KEY, {
-        data: [book1, book2],
-        cachedAt: '2026-12-20T00:00:00.000Z',
-      });
-      expect((await readCachedAddressBooksFromDb(cache)).map((b) => b.id)).toEqual([
-        'ab_personal',
-        'ab_work',
-      ]);
-
-      await cache.setValue(CONTACTS_CACHED_ADDRESS_BOOKS_KEY, {
-        books: [book1],
-        cachedAt: '2026-12-20T00:00:00.000Z',
-      });
-      expect((await readCachedAddressBooksFromDb(cache)).map((b) => b.id)).toEqual(['ab_personal']);
-
-      await cache.setValue(CONTACTS_CACHED_ADDRESS_BOOKS_KEY, [book2]);
-      expect((await readCachedAddressBooksFromDb(cache)).map((b) => b.id)).toEqual(['ab_work']);
-
-      await cache.setValue(CONTACTS_CACHED_ADDRESS_BOOKS_KEY, {
-        data: 'not-an-array',
-        cachedAt: '2026-12-20T00:00:00.000Z',
-      });
-      expect(await readCachedAddressBooksFromDb(cache)).toEqual([]);
-
-      // Contact Groups: canonical envelope, legacy wrapped, legacy unboxed, and corrupt envelope.
-      await cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
-        data: { ab_personal: [grp1] },
-        cachedAt: '2026-12-20T00:00:00.000Z',
-      });
-      expect(await readCachedContactGroupsFromDb(cache, [book1, book2])).toEqual({
-        ab_personal: [grp1],
-        ab_work: [],
-      });
-
-      await cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
-        groupsByBook: { ab_personal: [grp1] },
-        cachedAt: '2026-12-20T00:00:00.000Z',
-      });
-      expect(await readCachedContactGroupsFromDb(cache, [book1])).toEqual({
-        ab_personal: [grp1],
-      });
-
-      await cache.setValue(CONTACTS_CACHED_GROUPS_KEY, { ab_personal: [grp1] });
-      expect(await readCachedContactGroupsFromDb(cache, [book1])).toEqual({
-        ab_personal: [grp1],
-      });
-
-      await cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
-        data: null,
-        cachedAt: '2026-12-20T00:00:00.000Z',
-      });
-      expect(await readCachedContactGroupsFromDb(cache)).toEqual({});
-
-      // Contacts Index: canonical envelope vs legacy unboxed.
-      const envelopeIndex = {
-        total_count: 3,
-        sections: [{ letter: 'A', count: 3, offset: 0, start_cursor: 'srv:A' }],
-      };
-      await cache.setValue('contacts:cached:index:ab_personal:first:', {
-        data: envelopeIndex,
-        cachedAt: '2026-12-20T00:00:00.000Z',
-      });
-      expect(
-        await readCachedContactsIndexFromDb(cache, {
-          scope: { kind: 'book', bookId: 'ab_personal' },
-          sort: 'first',
-        }),
-      ).toEqual(envelopeIndex);
-
-      const legacyIndex = {
-        total_count: 1,
-        sections: [{ letter: 'B', count: 1, offset: 0, start_cursor: 'srv:B' }],
-      };
-      await cache.setValue('contacts:cached:index:ab_personal:last:', legacyIndex);
-      expect(
-        await readCachedContactsIndexFromDb(cache, {
-          scope: { kind: 'book', bookId: 'ab_personal' },
-          sort: 'last',
-        }),
-      ).toEqual(legacyIndex);
-    } finally {
-      await cache.close();
-      await rm(dir, { recursive: true, force: true });
-    }
   });
 
   it('defaults to unified All Contacts when 2+ books exist and unified_contacts is supported, falling back cleanly otherwise', () => {
@@ -1373,6 +1271,29 @@ describe('ContactsScreen end-to-end directory integration', () => {
       dbPath: path.join(tempDir, 'cache.db'),
       driver,
     });
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient: server.apiClient,
+      backgroundApiClient: server.apiClient,
+      getCapabilities: () => [
+        MOBILE_CAPABILITIES.UNIFIED_CONTACTS,
+        MOBILE_CAPABILITIES.ADDRESS_BOOK_COLORS,
+      ],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
 
     const view = await render(
       <SafeAreaProvider initialMetrics={metrics}>
@@ -1386,6 +1307,7 @@ describe('ContactsScreen end-to-end directory integration', () => {
               ]}
               instanceUrl="https://outpost.example.test"
               cacheStore={cacheStore}
+              contactsStore={stores.contacts}
             />
           </ThemeProvider>
         </QueryClientProvider>
@@ -1453,6 +1375,9 @@ describe('ContactsScreen end-to-end directory integration', () => {
     } finally {
       await view.unmount();
       queryClient.clear();
+      for (const fn of teardownCallbacks) {
+        await fn();
+      }
       await cacheStore.close();
     }
   });
