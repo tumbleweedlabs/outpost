@@ -147,7 +147,7 @@ export interface ContactsScreenProps {
   readonly capabilities?: CapabilitySource;
   /** Optional Instance base URL override (defaults to signed-in session `instanceUrl`). */
   readonly instanceUrl?: string | null;
-  /** Optional SQLite CacheStore override for recent-opened recording and legacy mutations (defaults to `ActiveWorkspace.storage.cache`). */
+  /** Optional SQLite CacheStore override for recent-opened recording and cross-App handoff sheets (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Optional Contacts read-through store override (defaults to `activeWorkspace?.stores?.contacts ?? null`). */
   readonly contactsStore?: ContactsReadThroughStore | null;
@@ -882,7 +882,7 @@ export function ContactsScreen({
       setMutationBusy(true);
       setDrawerError(null);
       try {
-        await deleteAddressBook(apiClient, bookId, cacheStore);
+        await deleteAddressBook(apiClient, bookId, contactsStore);
         if (selectedContact?.address_book_id === bookId) {
           setDetailOpen(false);
           setSelectedContactId(null);
@@ -932,7 +932,7 @@ export function ContactsScreen({
     [
       apiClient,
       booksById,
-      cacheStore,
+      contactsStore,
       getLiveConnection,
       hasAddressBookTrash,
       queryClient,
@@ -986,7 +986,7 @@ export function ContactsScreen({
       setMutationBusy(true);
       setDrawerError(null);
       try {
-        await deleteContactGroup(apiClient, group.id, group.etag);
+        await deleteContactGroup(apiClient, group.id, group.etag, contactsStore);
         await invalidateContactsQueries(queryClient);
       } catch (err) {
         setDrawerError(getErrorMessage(err));
@@ -994,7 +994,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, queryClient],
+    [apiClient, contactsStore, queryClient],
   );
 
   const handleEmailGroup = useCallback(
@@ -1299,12 +1299,27 @@ export function ContactsScreen({
       }
       setMutationBusy(true);
       setDrawerError(null);
+      let anyMoved = false;
       try {
-        await runBulkCopyOrMove(apiClient, 'move', selectedContactObjects, destinationBookId);
+        await runBulkCopyOrMove(
+          apiClient,
+          'move',
+          selectedContactObjects,
+          destinationBookId,
+          contactsStore,
+          {
+            onChunkCompleted: () => {
+              anyMoved = true;
+            },
+          },
+        );
         setSelectionMode(false);
         setSelectedIds(new Set());
         await invalidateContactsQueries(queryClient);
       } catch (err) {
+        if (anyMoved) {
+          await invalidateContactsQueries(queryClient);
+        }
         const message = getErrorMessage(err);
         setDrawerError(message);
         showToast({ message, tone: 'error' });
@@ -1312,7 +1327,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient, selectedContactObjects],
+    [apiClient, contactsStore, isOffline, queryClient, selectedContactObjects],
   );
 
   const handleBulkAddToGroup = useCallback(
@@ -1322,16 +1337,26 @@ export function ContactsScreen({
       }
       setMutationBusy(true);
       setDrawerError(null);
+      let anyAdded = false;
       try {
         await runBulkAddToGroup(
           apiClient,
           group,
           selectedContactObjects.map((c) => c.id),
+          contactsStore,
+          {
+            onChunkAdded: () => {
+              anyAdded = true;
+            },
+          },
         );
         setSelectionMode(false);
         setSelectedIds(new Set());
         await invalidateContactsQueries(queryClient);
       } catch (err) {
+        if (anyAdded) {
+          await invalidateContactsQueries(queryClient);
+        }
         const message = getErrorMessage(err);
         setDrawerError(message);
         showToast({ message, tone: 'error' });
@@ -1339,7 +1364,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient, selectedContactObjects],
+    [apiClient, contactsStore, isOffline, queryClient, selectedContactObjects],
   );
 
   const commitBulkDeleteTargets = useCallback(
@@ -1545,6 +1570,7 @@ export function ContactsScreen({
           detail.address_book_id,
           { id: detail.id, etag },
           destinationBookId,
+          contactsStore,
         );
         await invalidateContactsQueries(queryClient);
       } catch (err) {
@@ -1553,7 +1579,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient],
+    [apiClient, contactsStore, isOffline, queryClient],
   );
 
   const handleRestoreTrashItem = useCallback(

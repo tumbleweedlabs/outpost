@@ -11,6 +11,11 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth';
 import * as neutralContacts from '@/contacts';
+import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type MobileAppStores,
+} from '@/core';
 import { DEFAULT_APP_PREFERENCES } from '@/core/runtime/app-stores';
 import { resetComposerBus, takePendingComposerRequest } from '@/navigation';
 import {
@@ -42,6 +47,8 @@ import {
   buildWebCalendarContactsSettingsUrl,
   CONTACTS_PAGE_SIZE,
   contactsQueryKeys,
+  deleteAddressBook,
+  deleteContactGroup,
   evaluateBulkSelectionGuards,
   formatContactDisplayName,
   getContactBucketLetter,
@@ -49,6 +56,8 @@ import {
   isSyncedAddressBook,
   MIXED_BOOK_GROUP_DISABLED_REASON,
   resolveDefaultContactsScope,
+  runBulkAddToGroup,
+  runBulkCopyOrMove,
   type AddressBook,
   type ContactIndexSection,
   type ContactSummary,
@@ -2371,6 +2380,719 @@ describe('ContactsScreen end-to-end directory integration', () => {
       expect(screen.queryByTestId('contacts-bulk-bar-select-all')).toBeNull();
     } finally {
       await view.unmount();
+    }
+  });
+
+  it('projects bulk add-to-group, Contact Group delete, bulk move, and Address Book delete atomically through stores.contacts before post-mutation refetch', async () => {
+    resetToastStore();
+    const metrics = mockViewport(1180, 820);
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-contacts-list-mutations-'));
+    const driver = createNodeSqliteDriver();
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver,
+    });
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+
+    let books: AddressBook[] = [
+      makeBook({ id: 'ab_personal', name: 'Personal', writable: true, contact_count: 2 }),
+      makeBook({ id: 'ab_team', name: 'Team', writable: true, color: '#10b981', contact_count: 0 }),
+    ];
+    let contactsList: ContactSummary[] = [
+      makeContact({
+        id: 'cnt_ada',
+        address_book_id: 'ab_personal',
+        display_name: 'Ada Lovelace',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        email: 'ada@example.com',
+        etag: '"etag-ada"',
+      }),
+      makeContact({
+        id: 'cnt_bob',
+        address_book_id: 'ab_personal',
+        display_name: 'Bob Smith',
+        first_name: 'Bob',
+        last_name: 'Smith',
+        email: 'bob@example.com',
+        etag: '"etag-bob"',
+      }),
+    ];
+    const groupsByBook: Record<string, GroupSummary[]> = {
+      ab_personal: [
+        {
+          id: 'grp_family',
+          address_book_id: 'ab_personal',
+          name: 'Family',
+          etag: '"grp-family-v1"',
+          member_count: 0,
+        },
+        {
+          id: 'grp_vip',
+          address_book_id: 'ab_personal',
+          name: 'VIP',
+          etag: '"grp-vip-v1"',
+          member_count: 0,
+        },
+      ],
+      ab_team: [
+        {
+          id: 'grp_team_core',
+          address_book_id: 'ab_team',
+          name: 'Core',
+          etag: '"grp-core-v1"',
+          member_count: 0,
+        },
+      ],
+    };
+
+    let holdRefetches = false;
+    const heldResolvers: (() => void)[] = [];
+    const waitIfHeld = async () => {
+      if (!holdRefetches) return;
+      await new Promise<void>((resolve) => {
+        heldResolvers.push(resolve);
+      });
+    };
+    const releaseRefetches = () => {
+      holdRefetches = false;
+      while (heldResolvers.length > 0) {
+        heldResolvers.shift()?.();
+      }
+    };
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url);
+      const method = req.method.toUpperCase();
+      const rawBody = method !== 'GET' ? await req.text() : '';
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : undefined;
+
+      if (method === 'GET') {
+        await waitIfHeld();
+      }
+
+      if (method === 'GET' && url.pathname === '/api/v1/address-books') {
+        return new Response(JSON.stringify({ items: books, has_more: false, next_cursor: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const groupsMatch = /^\/api\/v1\/address-books\/([^/]+)\/groups$/.exec(url.pathname);
+      if (method === 'GET' && groupsMatch) {
+        return new Response(
+          JSON.stringify({
+            items: groupsByBook[groupsMatch[1]!] ?? [],
+            has_more: false,
+            next_cursor: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/contacts' ||
+          /^\/api\/v1\/address-books\/[^/]+\/contacts$/.test(url.pathname))
+      ) {
+        return new Response(
+          JSON.stringify({ items: contactsList, has_more: false, next_cursor: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/contacts/index' ||
+          /^\/api\/v1\/address-books\/[^/]+\/contacts\/index$/.test(url.pathname))
+      ) {
+        return new Response(
+          JSON.stringify({
+            total_count: 999,
+            sections: [
+              { letter: 'A', count: contactsList.length, offset: 0, start_cursor: 'cur_A' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/sync/connections' ||
+          url.pathname === '/api/v1/contacts/trash' ||
+          url.pathname === '/api/v1/mail/accounts' ||
+          url.pathname === '/api/v1/tasks')
+      ) {
+        return new Response(
+          JSON.stringify({ items: [], retention_days: 30, has_more: false, next_cursor: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/mail/vips') {
+        return new Response(JSON.stringify({ items: [], resolved_emails: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (method === 'GET' && /^\/api\/v1\/contacts\/[^/]+\/groups$/.test(url.pathname)) {
+        return new Response(
+          JSON.stringify({ items: [], inline_categories: [], has_more: false, next_cursor: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      const contactDetailMatch = /^\/api\/v1\/contacts\/([^/]+)$/.exec(url.pathname);
+      if (method === 'GET' && contactDetailMatch) {
+        const found = contactsList.find((c) => c.id === contactDetailMatch[1]);
+        if (!found) {
+          return new Response(JSON.stringify({ title: 'Not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ ...found, details: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: found.etag },
+        });
+      }
+
+      // PATCH /api/v1/contact-groups/{id}
+      const groupMatch = /^\/api\/v1\/contact-groups\/([^/]+)$/.exec(url.pathname);
+      if (method === 'PATCH' && groupMatch) {
+        const groupId = groupMatch[1]!;
+        const owningBookId =
+          Object.entries(groupsByBook).find(([, list]) =>
+            list.some((g) => g.id === groupId),
+          )?.[0] ?? 'ab_personal';
+        return new Response(
+          JSON.stringify({
+            id: groupId,
+            address_book_id: owningBookId,
+            name: 'Group',
+            etag: '"grp-v2"',
+            vcard: 'BEGIN:VCARD\nEND:VCARD',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"grp-v2"' } },
+        );
+      }
+
+      // DELETE /api/v1/contact-groups/{id}
+      if (method === 'DELETE' && groupMatch) {
+        const groupId = groupMatch[1]!;
+        for (const [bId, list] of Object.entries(groupsByBook)) {
+          groupsByBook[bId] = list.filter((g) => g.id !== groupId);
+        }
+        return new Response(null, { status: 204 });
+      }
+
+      // POST /api/v1/address-books/{id}/contacts/bulk
+      const bulkMatch = /^\/api\/v1\/address-books\/([^/]+)\/contacts\/bulk$/.exec(url.pathname);
+      if (method === 'POST' && bulkMatch) {
+        const action = String(body?.action ?? '');
+        const destBookId = String(body?.destination_book_id ?? '');
+        const items = (body?.contacts as { id: string }[] | undefined) ?? [];
+        if (action === 'move' && destBookId) {
+          const movedSet = new Set(items.map((item) => item.id));
+          contactsList = contactsList.map((c) =>
+            movedSet.has(c.id) ? { ...c, address_book_id: destBookId } : c,
+          );
+        }
+        return new Response(JSON.stringify({ count: items.length }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      // DELETE /api/v1/address-books/{id}
+      const bookDeleteMatch = /^\/api\/v1\/address-books\/([^/]+)$/.exec(url.pathname);
+      if (method === 'DELETE' && bookDeleteMatch) {
+        const delBookId = bookDeleteMatch[1]!;
+        books = books.filter((b) => b.id !== delBookId);
+        contactsList = contactsList.filter((c) => c.address_book_id !== delBookId);
+        delete groupsByBook[delBookId];
+        return new Response(null, { status: 204 });
+      }
+
+      return new Response(JSON.stringify({ title: `Not found: ${method} ${url.pathname}` }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+      auth: { mode: 'bearer', getAccessToken: async () => 'test-token' },
+    });
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'test-token',
+        fetchImpl: fakeFetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient },
+      activeWorkspace: {
+        storage: {
+          cache: cacheStore,
+          layout: { automaticCacheDir: path.join(dir, 'automatic-cache') },
+        } as never,
+        stores: stores as unknown as MobileAppStores,
+      },
+    });
+
+    const view = await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <SafeAreaProvider initialMetrics={metrics}>
+          <QueryClientProvider client={queryClient}>
+            <ThemeProvider initialMode="light">
+              <ContactsScreen
+                apiClient={apiClient}
+                capabilities={[MOBILE_CAPABILITIES.UNIFIED_CONTACTS]}
+                instanceUrl="https://outpost.example.test"
+              />
+              <ToastHost reduceMotion />
+            </ThemeProvider>
+          </QueryClientProvider>
+        </SafeAreaProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    try {
+      await waitFor(async () => {
+        expect(screen.getByTestId('contact-row-cnt_ada')).toBeTruthy();
+        expect(screen.getByTestId('drawer-group-grp_family')).toBeTruthy();
+        expect(await stores.contacts.readContact('cnt_ada')).not.toBeNull();
+        expect(await stores.contacts.readContact('cnt_bob')).not.toBeNull();
+      });
+
+      // Seed a distinctive stale group index so we prove projection invalidates it.
+      await stores.contacts.fetchIndex({
+        scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+        sort: 'first',
+      });
+      expect(
+        (
+          await stores.contacts.readIndex({
+            scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+            sort: 'first',
+          })
+        ).total_count,
+      ).toBe(999);
+
+      // 1) Bulk Add to Group (grp_family) -> updates bulk + FTS5 + invalidates group index BEFORE refetch resolves.
+      holdRefetches = true;
+      await fireEvent.press(screen.getByTestId('contacts-select-mode-toggle'));
+      await fireEvent.press(screen.getByTestId('contact-row-cnt_ada'));
+      await fireEvent.press(screen.getByTestId('contact-row-cnt_bob'));
+      await fireEvent.press(screen.getByTestId('contacts-bulk-bar-overflow-trigger'));
+      await fireEvent.press(screen.getByTestId('contacts-bulk-add-to-group'));
+      await fireEvent.press(screen.getByTestId('contacts-bulk-picker-group-grp_family'));
+
+      await waitFor(async () => {
+        const ada = await stores.contacts.readContact('cnt_ada');
+        const bob = await stores.contacts.readContact('cnt_bob');
+        expect(ada?.groupIds).toEqual(['grp_family']);
+        expect(bob?.groupIds).toEqual(['grp_family']);
+      });
+      const familyHits = await stores.search.searchContacts('Ada', { groupId: 'grp_family' });
+      expect(familyHits.map((h) => h.contactId)).toEqual(['cnt_ada']);
+      const groupIndexAfterAdd = await stores.contacts.readIndex({
+        scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+        sort: 'first',
+      });
+      expect(groupIndexAfterAdd.total_count).toBe(2);
+      await act(async () => {
+        releaseRefetches();
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('contacts-bulk-bar')).toBeNull();
+      });
+
+      // Also add grp_vip to cnt_ada so we can verify bulk move clears existing groups.
+      await stores.contacts.projectGroupMembership('grp_vip', ['cnt_ada'], 'add', {
+        addressBookId: 'ab_personal',
+      });
+
+      // Seed stale index for grp_family again before deleting grp_family.
+      await stores.contacts.fetchIndex({
+        scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+        sort: 'first',
+      });
+      expect(
+        (
+          await stores.contacts.readIndex({
+            scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+            sort: 'first',
+          })
+        ).total_count,
+      ).toBe(999);
+
+      // 2) Delete Contact Group (grp_family) -> strips from bulk + FTS5, prunes cached groups, invalidates group index BEFORE refetch resolves.
+      holdRefetches = true;
+      await fireEvent.press(screen.getByTestId('drawer-group-actions-grp_family'));
+      await fireEvent.press(screen.getByTestId('drawer-group-delete-grp_family'));
+      await fireEvent.press(screen.getByTestId('drawer-group-save-button'));
+
+      await waitFor(async () => {
+        const ada = await stores.contacts.readContact('cnt_ada');
+        const bob = await stores.contacts.readContact('cnt_bob');
+        expect(ada?.groupIds).toEqual(['grp_vip']);
+        expect(bob?.groupIds).toEqual([]);
+      });
+      expect(await stores.search.searchContacts('Ada', { groupId: 'grp_family' })).toEqual([]);
+      expect((await stores.search.searchContacts('Ada', { groupId: 'grp_vip' })).length).toBe(1);
+      const cachedGroupsAfterDelete = await stores.contacts.readGroups(books);
+      expect(cachedGroupsAfterDelete.ab_personal?.some((g) => g.id === 'grp_family')).toBe(false);
+      expect(
+        (
+          await stores.contacts.readIndex({
+            scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+            sort: 'first',
+          })
+        ).total_count,
+      ).toBe(0);
+      await act(async () => {
+        releaseRefetches();
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('drawer-group-grp_family')).toBeNull();
+      });
+
+      // Seed stale all/book index before bulk move.
+      await stores.contacts.fetchIndex({ scope: { kind: 'all' }, sort: 'first' });
+      expect(
+        (await stores.contacts.readIndex({ scope: { kind: 'all' }, sort: 'first' })).total_count,
+      ).toBe(999);
+
+      // 3) Bulk Move (cnt_ada + cnt_bob -> ab_team) -> updates address_book_id, clears group_ids_json across bulk + FTS5, invalidates stale index BEFORE refetch resolves.
+      holdRefetches = true;
+      await fireEvent.press(screen.getByTestId('contacts-select-mode-toggle'));
+      await fireEvent.press(screen.getByTestId('contact-row-cnt_ada'));
+      await fireEvent.press(screen.getByTestId('contact-row-cnt_bob'));
+      await fireEvent.press(screen.getByTestId('contacts-bulk-bar-overflow-trigger'));
+      await fireEvent.press(screen.getByTestId('contacts-bulk-move'));
+      await fireEvent.press(screen.getByTestId('contacts-bulk-picker-book-ab_team'));
+
+      await waitFor(async () => {
+        const ada = await stores.contacts.readContact('cnt_ada');
+        const bob = await stores.contacts.readContact('cnt_bob');
+        expect(ada?.addressBookId).toBe('ab_team');
+        expect(ada?.summary.address_book_id).toBe('ab_team');
+        expect(ada?.groupIds).toEqual([]);
+        expect(bob?.addressBookId).toBe('ab_team');
+        expect(bob?.groupIds).toEqual([]);
+      });
+      expect(
+        (await stores.search.searchContacts('Ada', { addressBookId: 'ab_team' })).map(
+          (h) => h.contactId,
+        ),
+      ).toEqual(['cnt_ada']);
+      expect(await stores.search.searchContacts('Ada', { addressBookId: 'ab_personal' })).toEqual(
+        [],
+      );
+      expect(await stores.search.searchContacts('Ada', { groupId: 'grp_vip' })).toEqual([]);
+      expect(
+        (await stores.contacts.readIndex({ scope: { kind: 'all' }, sort: 'first' })).total_count,
+      ).toBe(2);
+      await act(async () => {
+        releaseRefetches();
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('contacts-bulk-bar')).toBeNull();
+      });
+
+      // Record recent_opened_items for cnt_ada (now in ab_team) and seed stale ab_team index before deleting ab_team.
+      await recordRecentOpenedItem(cacheStore, {
+        pillar: 'contacts',
+        itemId: 'cnt_ada',
+        title: 'Ada Lovelace',
+        route: '/contacts/cnt_ada',
+      });
+      await stores.contacts.fetchIndex({
+        scope: { kind: 'book', bookId: 'ab_team' },
+        sort: 'first',
+      });
+      expect(
+        (
+          await stores.contacts.readIndex({
+            scope: { kind: 'book', bookId: 'ab_team' },
+            sort: 'first',
+          })
+        ).total_count,
+      ).toBe(999);
+
+      // 4) Delete Address Book (ab_team) -> evicts bulk + FTS5 + recent_opened_items + cached books/groups/index BEFORE refetch resolves.
+      holdRefetches = true;
+      await fireEvent.press(screen.getByTestId('drawer-book-actions-ab_team'));
+      await fireEvent.press(screen.getByTestId('drawer-book-delete-ab_team'));
+      await fireEvent.press(screen.getByTestId('drawer-book-delete-confirm-confirm'));
+
+      await waitFor(async () => {
+        expect(await stores.contacts.readContact('cnt_ada')).toBeNull();
+        expect(await stores.contacts.readContact('cnt_bob')).toBeNull();
+      });
+      expect(await stores.search.searchContacts('Ada')).toEqual([]);
+      expect(await stores.search.searchContacts('Bob')).toEqual([]);
+      expect(await listRecentOpenedItems(cacheStore, { pillar: 'contacts' })).toEqual([]);
+      const cachedBooksAfterDelete = await stores.contacts.readAddressBooks();
+      expect(cachedBooksAfterDelete.some((b) => b.id === 'ab_team')).toBe(false);
+      const cachedGroupsAfterBookDelete = await stores.contacts.readGroups();
+      expect(cachedGroupsAfterBookDelete.ab_team).toBeUndefined();
+      expect(
+        (
+          await stores.contacts.readIndex({
+            scope: { kind: 'book', bookId: 'ab_team' },
+            sort: 'first',
+          })
+        ).total_count,
+      ).toBe(0);
+      await act(async () => {
+        releaseRefetches();
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('drawer-book-ab_team')).toBeNull();
+      });
+    } finally {
+      releaseRefetches();
+      await view.unmount();
+      for (const fn of [...teardownCallbacks].reverse()) {
+        await fn();
+      }
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
+      queryClient.clear();
+      resetToastStore();
+    }
+  });
+
+  it('projects already-succeeded chunks on partial multi-chunk bulk move/add-to-group and respects pre-request fence tokens', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-contacts-bulk-chunks-'));
+    const driver = createNodeSqliteDriver();
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver,
+    });
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+
+    let bulkMoveCallCount = 0;
+    let groupPatchCallCount = 0;
+    let onMoveRequestEntered: (() => Promise<void>) | null = null;
+    const seenGroupIfMatches: string[] = [];
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url);
+      const method = req.method.toUpperCase();
+      const rawBody = method !== 'GET' ? await req.text() : '';
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : undefined;
+
+      if (
+        method === 'POST' &&
+        /^\/api\/v1\/address-books\/([^/]+)\/contacts\/bulk$/.test(url.pathname)
+      ) {
+        bulkMoveCallCount += 1;
+        if (onMoveRequestEntered) {
+          const hook = onMoveRequestEntered;
+          onMoveRequestEntered = null;
+          await hook();
+        }
+        const items = (body?.contacts as { id: string }[] | undefined) ?? [];
+        if (url.pathname === '/api/v1/address-books/ab_fail/contacts/bulk') {
+          return new Response(JSON.stringify({ title: 'Precondition Failed' }), {
+            status: 412,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ count: items.length }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (method === 'PATCH' && url.pathname === '/api/v1/contact-groups/grp_big') {
+        groupPatchCallCount += 1;
+        seenGroupIfMatches.push(req.headers.get('if-match') ?? '');
+        if (groupPatchCallCount === 2) {
+          return new Response(JSON.stringify({ title: 'Conflict' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'grp_big',
+            address_book_id: 'ab_ok',
+            name: 'Big Group',
+            etag: '"grp-big-v2"',
+            vcard: 'BEGIN:VCARD\nEND:VCARD',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"grp-big-v2"' } },
+        );
+      }
+
+      if (method === 'DELETE' && url.pathname === '/api/v1/address-books/ab_del') {
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'DELETE' && url.pathname === '/api/v1/contact-groups/grp_del') {
+        return new Response(null, { status: 204 });
+      }
+
+      return new Response(JSON.stringify({ title: 'Not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+      auth: { mode: 'bearer', getAccessToken: async () => 'test-token' },
+    });
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'test-token',
+        fetchImpl: fakeFetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+
+    try {
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_ok',
+          address_book_id: 'ab_ok',
+          display_name: 'Alice Ok',
+          first_name: 'Alice',
+          last_name: 'Ok',
+          organization: '',
+          email: 'alice@example.com',
+          etag: '"e1"',
+          details: [],
+        },
+        '"e1"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_fail',
+          address_book_id: 'ab_fail',
+          display_name: 'Frank Fail',
+          first_name: 'Frank',
+          last_name: 'Fail',
+          organization: '',
+          email: 'frank@example.com',
+          etag: '"e2"',
+          details: [],
+        },
+        '"e2"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_fenced',
+          address_book_id: 'ab_ok',
+          display_name: 'Fenced Contact',
+          first_name: 'Fenced',
+          last_name: 'Contact',
+          organization: '',
+          email: 'fenced@example.com',
+          etag: '"e3"',
+          details: [],
+        },
+        '"e3"',
+      );
+
+      // 1) Multi-book bulk move where book 1 succeeds and book 2 fails -> book 1 is still projected in finally!
+      await expect(
+        runBulkCopyOrMove(
+          apiClient,
+          'move',
+          [
+            makeContact({ id: 'cnt_ok', address_book_id: 'ab_ok', etag: '"e1"' }),
+            makeContact({ id: 'cnt_fail', address_book_id: 'ab_fail', etag: '"e2"' }),
+          ],
+          'ab_dest',
+          stores.contacts,
+        ),
+      ).rejects.toThrow();
+
+      expect(bulkMoveCallCount).toBe(2);
+      expect((await stores.contacts.readContact('cnt_ok'))?.addressBookId).toBe('ab_dest');
+      expect((await stores.contacts.readContact('cnt_fail'))?.addressBookId).toBe('ab_fail');
+
+      // 2) Copy stays online-only and does NOT project a move on the source contact.
+      await runBulkCopyOrMove(
+        apiClient,
+        'copy',
+        [makeContact({ id: 'cnt_ok', address_book_id: 'ab_dest', etag: '"e1"' })],
+        'ab_other',
+        stores.contacts,
+      );
+      expect((await stores.contacts.readContact('cnt_ok'))?.addressBookId).toBe('ab_dest');
+
+      // 3) Pre-request fetchToken prevents in-flight move from projecting into a destination book deleted mid-flight.
+      onMoveRequestEntered = async () => {
+        await deleteAddressBook(apiClient, 'ab_del', stores.contacts);
+      };
+      await runBulkCopyOrMove(
+        apiClient,
+        'move',
+        [makeContact({ id: 'cnt_fenced', address_book_id: 'ab_ok', etag: '"e3"' })],
+        'ab_del',
+        stores.contacts,
+      );
+      expect((await stores.contacts.readContact('cnt_fenced'))?.addressBookId).toBe('ab_ok');
+
+      // 4) Multi-chunk (>200) runBulkAddToGroup chains ETag across chunks and projects chunk 1 on chunk 2 failure.
+      const ids = ['cnt_fenced', ...Array.from({ length: 204 }, (_, i) => `cnt_extra_${i}`)];
+      await expect(
+        runBulkAddToGroup(
+          apiClient,
+          { id: 'grp_big', etag: '"grp-big-v1"', address_book_id: 'ab_ok' },
+          ids,
+          stores.contacts,
+        ),
+      ).rejects.toThrow();
+      expect(seenGroupIfMatches).toEqual(['"grp-big-v1"', '"grp-big-v2"']);
+      expect((await stores.contacts.readContact('cnt_fenced'))?.groupIds).toEqual(['grp_big']);
+
+      // 5) deleteContactGroup removes group cleanly via stores.contacts.
+      await stores.contacts.projectGroupMembership('grp_del', ['cnt_fenced'], 'add', {
+        addressBookId: 'ab_ok',
+      });
+      await deleteContactGroup(apiClient, 'grp_del', '"grp-del-v1"', stores.contacts);
+      expect((await stores.contacts.readContact('cnt_fenced'))?.groupIds).toEqual(['grp_big']);
+    } finally {
+      for (const fn of [...teardownCallbacks].reverse()) {
+        await fn();
+      }
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });
