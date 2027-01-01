@@ -1009,6 +1009,8 @@ export async function fetchOccurrencesRangeInStore(
                 fences,
                 fenceToken,
                 calendarNameById: options.calendarNameById,
+                occurrenceSweepWatermarks: deps.occurrenceSweepWatermarks,
+                expectedGeneration,
               });
               for (const eventId of step.committedEventIds) {
                 committedEventIds.add(eventId);
@@ -1041,6 +1043,12 @@ export async function fetchOccurrencesRangeInStore(
           if (!sweepOutcome.ok) {
             return { committed: false, skipReason: sweepOutcome.reason };
           }
+          deps.occurrenceSweepWatermarks.recordCompletedSweep(
+            sweepBounds.startMs,
+            sweepBounds.endMs,
+            sweepWatermark,
+            expectedGeneration,
+          );
         }
 
         for (const eventId of committedEventIds) {

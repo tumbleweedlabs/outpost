@@ -18,6 +18,7 @@ import {
   SQL_IN_CHUNK_LIMIT,
   toPreparedCalendarOccurrenceRow,
   ZONED_TIMESTAMP_SUFFIX_RE,
+  type OccurrenceSweepWatermarkTracker,
   type PreparedCalendarOccurrenceRow,
 } from './calendar-sql-core';
 
@@ -35,6 +36,10 @@ export interface UpsertCalendarOccurrencesCombinedTxOptions {
   readonly fences: TombstoneFenceRegistry;
   readonly fenceToken: FenceToken;
   readonly calendarNameById?: CalendarNameLookup;
+  /** Optional sweep watermark tracker preventing slow older fetches from resurrecting swept events. */
+  readonly occurrenceSweepWatermarks?: OccurrenceSweepWatermarkTracker;
+  /** Rebuild generation associated with `occurrenceSweepWatermarks`. */
+  readonly expectedGeneration?: number;
 }
 
 export interface UpsertCalendarOccurrencesCombinedTxResult {
@@ -382,6 +387,21 @@ export async function upsertCalendarOccurrencesCombinedTx(
       continue;
     }
 
+    if (
+      options.occurrenceSweepWatermarks &&
+      options.expectedGeneration !== undefined &&
+      options.occurrenceSweepWatermarks.isIntervalSweptAfter(
+        prepared.startMs,
+        prepared.endMs,
+        options.cachedAt,
+        options.expectedGeneration,
+      )
+    ) {
+      // A strictly newer fetch already completed an authoritative sweep covering
+      // this occurrence's interval — skip to avoid resurrecting deleted events.
+      continue;
+    }
+
     const incomingEtag = prepared.etag?.trim() || null;
 
     // 1. `calendar_cached_occurrences` (freshness-guarded + stale-etag pruning)
@@ -398,7 +418,7 @@ export async function upsertCalendarOccurrencesCombinedTx(
       if (incomingEtag) {
         await tx.run(
           `DELETE FROM calendar_cached_occurrences
-           WHERE event_id = ? AND COALESCE(etag, '') <> ? AND cached_at <= ?`,
+           WHERE event_id = ? AND COALESCE(etag, '') <> ? AND cached_at < ?`,
           [prepared.eventId, incomingEtag, options.cachedAt],
         );
       }
@@ -485,7 +505,7 @@ export async function upsertCalendarOccurrencesCombinedTx(
       if (incomingEtag) {
         await tx.run(
           `DELETE FROM calendar_search_items
-           WHERE event_id = ? AND COALESCE(etag, '') <> ? AND indexed_at <= ?`,
+           WHERE event_id = ? AND COALESCE(etag, '') <> ? AND indexed_at < ?`,
           [prepared.eventId, incomingEtag, options.cachedAt],
         );
       }
@@ -896,20 +916,30 @@ export async function upsertCalendarEventDocumentTx(
   );
   const masterSearchIsNewer =
     existingMasterSearch !== null && existingMasterSearch.indexed_at > options.cachedAt;
-  const newerSearchVersion = masterSearchIsNewer
-    ? true
-    : await hasNewerDifferentVersionInTableTx(
-        tx,
-        'calendar_search_items',
-        'indexed_at',
-        eventId,
-        calendarId,
-        incomingEtag,
-        options.cachedAt,
-      );
+  const sameVersionMaster =
+    existingMasterSearch !== null &&
+    existingMasterSearch.calendar_id === calendarId &&
+    incomingEtag !== null &&
+    existingMasterSearch.etag !== null &&
+    existingMasterSearch.etag === incomingEtag;
+  const hasNewerDifferentSearchVersion = await hasNewerDifferentVersionInTableTx(
+    tx,
+    'calendar_search_items',
+    'indexed_at',
+    eventId,
+    calendarId,
+    incomingEtag,
+    options.cachedAt,
+  );
+
+  // Allow writing when no strictly newer version exists, OR when a newer
+  // same-(etag, calendar_id) occurrences fetch wrote a bare row first so this
+  // detail fetch can still enrich its richer fields while preserving the newer `indexed_at`.
+  const canWriteMasterSearch =
+    !hasNewerDifferentSearchVersion && (!masterSearchIsNewer || sameVersionMaster);
 
   let wroteSearchItems = false;
-  if (!newerSearchVersion) {
+  if (canWriteMasterSearch) {
     if (incomingEtag) {
       await tx.run(
         `DELETE FROM calendar_search_items
@@ -918,19 +948,12 @@ export async function upsertCalendarEventDocumentTx(
       );
     }
 
-    const sameVersion =
-      existingMasterSearch !== null &&
-      existingMasterSearch.calendar_id === calendarId &&
-      incomingEtag !== null &&
-      existingMasterSearch.etag !== null &&
-      existingMasterSearch.etag === incomingEtag;
-
     let calendarName = lookupCalendarName(options.calendarNameById, calendarId);
     if (!calendarName) {
       const cachedMap = await loadCachedCalendarNameMapTx(tx);
       calendarName = lookupCalendarName(undefined, calendarId, cachedMap);
     }
-    if (!calendarName && sameVersion) {
+    if (!calendarName && sameVersionMaster) {
       calendarName = existingMasterSearch.calendar_name;
     }
 
@@ -939,11 +962,47 @@ export async function upsertCalendarEventDocumentTx(
     const allDay = isValidCivilDate(start);
     const icalData = parseIcalendarRecurrenceData(doc.icalendar);
     const recurrenceRule = resolveNormalizedRecurrence(doc.recurrence, icalData.masterRRule, null);
-    const attendees = dedupeStringsCaseInsensitive([...(doc.attendees ?? []), doc.organizer]);
+    const incomingAttendees = dedupeStringsCaseInsensitive([
+      ...(doc.attendees ?? []),
+      doc.organizer,
+    ]);
     const summary = (doc.summary ?? '').trim();
-    const location = (doc.location ?? '').trim();
-    const description = (doc.description ?? '').trim();
-    const timezone = (doc.timezone ?? doc.start_zone ?? '').trim();
+    const incomingLocation = (doc.location ?? '').trim();
+    const incomingDescription = (doc.description ?? '').trim();
+    const incomingWallStart = (doc.wall_start ?? '').trim();
+    const incomingWallEnd = (doc.wall_end ?? '').trim();
+    const incomingTimezone = (doc.timezone ?? doc.start_zone ?? '').trim();
+    const incomingRecurrenceJson = recurrenceRule ? JSON.stringify(recurrenceRule) : null;
+
+    const enrichNewerSameVersion = masterSearchIsNewer && sameVersionMaster;
+    const effectiveMasterIndexedAt = enrichNewerSameVersion
+      ? existingMasterSearch.indexed_at
+      : options.cachedAt;
+    const effectiveLocation =
+      incomingLocation || (enrichNewerSameVersion ? existingMasterSearch.location : '');
+    const effectiveDescription =
+      incomingDescription || (enrichNewerSameVersion ? existingMasterSearch.description : '');
+    const effectiveAttendees =
+      incomingAttendees.length > 0
+        ? incomingAttendees
+        : enrichNewerSameVersion
+          ? parseJsonStringArray(existingMasterSearch.attendees_json)
+          : [];
+    const effectiveWallStart =
+      incomingWallStart || (enrichNewerSameVersion ? existingMasterSearch.wall_start : '');
+    const effectiveWallEnd =
+      incomingWallEnd || (enrichNewerSameVersion ? existingMasterSearch.wall_end : '');
+    const effectiveTimezone =
+      incomingTimezone || (enrichNewerSameVersion ? existingMasterSearch.timezone : '');
+    const effectiveRecurrenceJson =
+      incomingRecurrenceJson ??
+      (enrichNewerSameVersion ? existingMasterSearch.recurrence_json : null);
+    const effectiveExcludedDates =
+      icalData.excludedDates.length > 0
+        ? icalData.excludedDates
+        : enrichNewerSameVersion
+          ? parseJsonStringArray(existingMasterSearch.excluded_dates_json)
+          : [];
 
     await upsertCalendarSearchRowTx(tx, {
       eventId,
@@ -951,20 +1010,20 @@ export async function upsertCalendarEventDocumentTx(
       calendarId,
       calendarName,
       summary,
-      location,
-      description,
-      attendees,
+      location: effectiveLocation,
+      description: effectiveDescription,
+      attendees: effectiveAttendees,
       startsAt: start,
       endsAt: end,
-      wallStart: (doc.wall_start ?? '').trim(),
-      wallEnd: (doc.wall_end ?? '').trim(),
-      timezone,
+      wallStart: effectiveWallStart,
+      wallEnd: effectiveWallEnd,
+      timezone: effectiveTimezone,
       allDay,
       recurring: Boolean(doc.recurring || recurrenceRule !== null),
-      recurrenceJson: recurrenceRule ? JSON.stringify(recurrenceRule) : null,
-      excludedDates: icalData.excludedDates,
+      recurrenceJson: effectiveRecurrenceJson,
+      excludedDates: effectiveExcludedDates,
       etag: incomingEtag,
-      indexedAt: options.cachedAt,
+      indexedAt: effectiveMasterIndexedAt,
     });
 
     // Remove any older search override rows now cancelled/excluded in `icalData`
@@ -981,27 +1040,81 @@ export async function upsertCalendarEventDocumentTx(
 
     // Index non-cancelled RECURRENCE-ID overrides at their moved/edited dates
     // (overrides using iCalendar DURATION may have `end: ''`, which is handled safely).
+    // When the master start is a zoned UTC/offset instant, skip overrides whose
+    // `RECURRENCE-ID` could not be resolved to a zoned instant (e.g. Windows/Outlook
+    // TZID like "Eastern Standard Time") so we never insert a duplicate local-time row
+    // alongside the canonical UTC-keyed occurrence from `/api/v1/calendar/occurrences`.
+    const masterHasZonedInstant = !allDay && ZONED_TIMESTAMP_SUFFIX_RE.test(start);
     for (const override of icalData.overrides) {
+      if (
+        masterHasZonedInstant &&
+        !override.allDay &&
+        !ZONED_TIMESTAMP_SUFFIX_RE.test(override.recurrenceId)
+      ) {
+        continue;
+      }
+
+      const existingOverride = await tx.getFirst<RawExistingCalendarSearchRow>(
+        `SELECT
+          calendar_id,
+          calendar_name,
+          location,
+          description,
+          attendees_json,
+          wall_start,
+          wall_end,
+          timezone,
+          recurrence_json,
+          excluded_dates_json,
+          etag,
+          indexed_at
+         FROM calendar_search_items
+         WHERE event_id = ? AND recurrence_id = ?`,
+        [eventId, override.recurrenceId],
+      );
+      const overrideIsNewer =
+        existingOverride !== null && existingOverride.indexed_at > options.cachedAt;
+      const sameVersionOverride =
+        existingOverride !== null &&
+        existingOverride.calendar_id === calendarId &&
+        incomingEtag !== null &&
+        existingOverride.etag !== null &&
+        existingOverride.etag === incomingEtag;
+      if (overrideIsNewer && !sameVersionOverride) {
+        continue;
+      }
+
+      const enrichOverride = overrideIsNewer && sameVersionOverride;
+      const overrideLocation = (override.location ?? effectiveLocation).trim();
+      const overrideDescription = (override.description ?? effectiveDescription).trim();
+      const overrideAttendees = override.attendees ?? effectiveAttendees;
+      const overrideTimezone = (override.timezone || effectiveTimezone).trim();
+
       await upsertCalendarSearchRowTx(tx, {
         eventId,
         recurrenceId: override.recurrenceId,
         calendarId,
-        calendarName,
+        calendarName: calendarName || (enrichOverride ? existingOverride.calendar_name : ''),
         summary: override.summary ?? summary,
-        location: override.location ?? location,
-        description: override.description ?? description,
-        attendees: override.attendees ?? attendees,
+        location: overrideLocation || (enrichOverride ? existingOverride.location : ''),
+        description: overrideDescription || (enrichOverride ? existingOverride.description : ''),
+        attendees:
+          overrideAttendees.length > 0
+            ? overrideAttendees
+            : enrichOverride
+              ? parseJsonStringArray(existingOverride.attendees_json)
+              : [],
         startsAt: override.start,
         endsAt: override.end,
-        wallStart: override.wallStart,
-        wallEnd: override.wallEnd,
-        timezone: override.timezone || timezone,
+        wallStart: override.wallStart || (enrichOverride ? existingOverride.wall_start : ''),
+        wallEnd: override.wallEnd || (enrichOverride ? existingOverride.wall_end : ''),
+        timezone: overrideTimezone || (enrichOverride ? existingOverride.timezone : ''),
         allDay: override.allDay,
         recurring: true,
         recurrenceJson: null,
         excludedDates: [],
         etag: incomingEtag,
-        indexedAt: options.cachedAt,
+        indexedAt: enrichOverride ? existingOverride.indexed_at : options.cachedAt,
       });
     }
 

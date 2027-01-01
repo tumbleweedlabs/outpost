@@ -117,6 +117,31 @@ export interface BirthdayRangeWatermarkTracker {
   ): void;
 }
 
+export interface OccurrenceSweepWatermarkTracker {
+  /**
+   * Returns `true` when an occurrence interval `[startMs, endMs)` overlaps a
+   * completed inner-intersection sweep recorded for `generation` whose
+   * `runStartedAt` watermark is strictly newer than `requestStartedAt`.
+   */
+  isIntervalSweptAfter(
+    startMs: number,
+    endMs: number,
+    requestStartedAt: string,
+    generation: number,
+  ): boolean;
+  /**
+   * Records a completed inner-intersection sweep `[startMs, endMs)` at
+   * `runStartedAt` for `generation`, trimming older-or-equal subsumed intervals
+   * and resetting automatically on rebuild generation changes.
+   */
+  recordCompletedSweep(
+    startMs: number,
+    endMs: number,
+    runStartedAt: string,
+    generation: number,
+  ): void;
+}
+
 export interface CalendarReadFetchDeps {
   readonly core: StoreCoreBundle;
   readonly apiClient: OutpostApiClient;
@@ -124,6 +149,7 @@ export interface CalendarReadFetchDeps {
   readonly getCapabilities?: () => CapabilitySource;
   readonly watermarkClock: MonotonicWatermarkClock;
   readonly birthdayRangeWatermarks: BirthdayRangeWatermarkTracker;
+  readonly occurrenceSweepWatermarks: OccurrenceSweepWatermarkTracker;
   readonly onBackgroundError?: (error: unknown) => void;
 }
 
@@ -339,6 +365,126 @@ export function createBirthdayRangeWatermarkTracker(): BirthdayRangeWatermarkTra
             : b.watermark.localeCompare(a.watermark),
         );
         updated = updated.slice(0, MAX_BIRTHDAY_WATERMARK_ENTRIES);
+      }
+
+      entries = updated;
+    },
+  };
+}
+
+interface RecordedOccurrenceSweepWatermark {
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly watermark: string;
+}
+
+const MAX_OCCURRENCE_SWEEP_WATERMARK_ENTRIES = 256;
+
+function subtractMsInterval(
+  ranges: readonly { readonly startMs: number; readonly endMs: number }[],
+  subtract: { readonly startMs: number; readonly endMs: number },
+): { readonly startMs: number; readonly endMs: number }[] {
+  const next: { readonly startMs: number; readonly endMs: number }[] = [];
+  for (const current of ranges) {
+    if (subtract.endMs <= current.startMs || subtract.startMs >= current.endMs) {
+      next.push(current);
+      continue;
+    }
+    if (subtract.startMs > current.startMs) {
+      next.push({ startMs: current.startMs, endMs: subtract.startMs });
+    }
+    if (subtract.endMs < current.endMs) {
+      next.push({ startMs: subtract.endMs, endMs: current.endMs });
+    }
+  }
+  return next;
+}
+
+/**
+ * Tracks completed occurrence inner-intersection sweeps `[startMs, endMs)` and
+ * their `runStartedAt` watermarks per cache rebuild generation so a slow older
+ * `fetchOccurrencesRange` completing after a newer fetch swept a deleted event
+ * cannot resurrect that event in `calendar_cached_occurrences` or
+ * `calendar_search_items`.
+ */
+export function createOccurrenceSweepWatermarkTracker(): OccurrenceSweepWatermarkTracker {
+  let trackedGeneration: number | null = null;
+  let entries: RecordedOccurrenceSweepWatermark[] = [];
+
+  function syncGeneration(generation: number): void {
+    if (trackedGeneration !== generation) {
+      trackedGeneration = generation;
+      entries = [];
+    }
+  }
+
+  return {
+    isIntervalSweptAfter(
+      startMs: number,
+      endMs: number,
+      requestStartedAt: string,
+      generation: number,
+    ): boolean {
+      syncGeneration(generation);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+        return false;
+      }
+      for (const entry of entries) {
+        if (entry.watermark > requestStartedAt && startMs < entry.endMs && endMs > entry.startMs) {
+          return true;
+        }
+      }
+      return false;
+    },
+
+    recordCompletedSweep(
+      startMs: number,
+      endMs: number,
+      runStartedAt: string,
+      generation: number,
+    ): void {
+      syncGeneration(generation);
+      const safeStart = Math.floor(startMs);
+      const safeEnd = Math.floor(endMs);
+      const watermark = runStartedAt.trim();
+      if (
+        !watermark ||
+        !Number.isFinite(safeStart) ||
+        !Number.isFinite(safeEnd) ||
+        safeEnd <= safeStart
+      ) {
+        return;
+      }
+
+      const added = { startMs: safeStart, endMs: safeEnd };
+      let updated: RecordedOccurrenceSweepWatermark[] = [];
+      for (const existing of entries) {
+        if (existing.watermark <= watermark) {
+          const remaining = subtractMsInterval(
+            [{ startMs: existing.startMs, endMs: existing.endMs }],
+            added,
+          );
+          for (const piece of remaining) {
+            updated.push({
+              startMs: piece.startMs,
+              endMs: piece.endMs,
+              watermark: existing.watermark,
+            });
+          }
+        } else {
+          updated.push(existing);
+        }
+      }
+
+      updated.push({ startMs: safeStart, endMs: safeEnd, watermark });
+
+      if (updated.length > MAX_OCCURRENCE_SWEEP_WATERMARK_ENTRIES) {
+        updated.sort((a, b) =>
+          a.watermark === b.watermark
+            ? a.startMs - b.startMs
+            : b.watermark.localeCompare(a.watermark),
+        );
+        updated = updated.slice(0, MAX_OCCURRENCE_SWEEP_WATERMARK_ENTRIES);
       }
 
       entries = updated;

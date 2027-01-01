@@ -29,6 +29,7 @@ import {
 import {
   createBirthdayRangeWatermarkTracker,
   createMonotonicWatermarkClock,
+  createOccurrenceSweepWatermarkTracker,
   type CalendarReadFetchDeps,
   type CalendarStoreFetchResult,
 } from './calendar-sql-core';
@@ -89,12 +90,14 @@ export function createCalendarReadThroughStore(
 ): CalendarReadThroughStore {
   const watermarkClock = createMonotonicWatermarkClock(deps.nowMs);
   const birthdayRangeWatermarks = createBirthdayRangeWatermarkTracker();
+  const occurrenceSweepWatermarks = createOccurrenceSweepWatermarkTracker();
   const readFetchDeps: CalendarReadFetchDeps = {
     core: deps.core,
     apiClient: deps.apiClient,
     backgroundApiClient: deps.backgroundApiClient,
     watermarkClock,
     birthdayRangeWatermarks,
+    occurrenceSweepWatermarks,
     ...(deps.getCapabilities ? { getCapabilities: deps.getCapabilities } : {}),
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };

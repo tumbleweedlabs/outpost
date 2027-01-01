@@ -180,8 +180,6 @@ async function createCalendarStoreHarness(options?: {
   };
 }
 
-// Unused factory reference removed now that Slice 4 uses makeEventDoc directly.
-
 describe('CalendarReadThroughStore occurrences & event detail (#1714)', () => {
   const contexts: StoreCoreTestContext[] = [];
 
@@ -990,6 +988,198 @@ describe('CalendarReadThroughStore occurrences & event detail (#1714)', () => {
       expect(await search.searchCalendar('Old Time')).toEqual([]);
       expect(await search.searchCalendar('Newer Summary')).toHaveLength(1);
       expect(await search.searchCalendar('Moved Standup')).toHaveLength(1);
+    });
+
+    it('prevents a slow older fetch from resurrecting an event swept by a newer fetch (OccurrenceSweepWatermarkTracker)', async () => {
+      const { env, store, search, setHandler } = await setup();
+
+      // Seed evt_deleted_mid_flight at T0
+      setHandler(() =>
+        jsonResponse({
+          items: [
+            makeOccurrence({
+              id: 'evt_deleted_mid_flight',
+              summary: 'Soon Swept Event',
+              start: '2026-12-12T10:00:00Z',
+              end: '2026-12-12T11:00:00Z',
+              etag: '"del-1"',
+            }),
+            makeOccurrence({
+              id: 'evt_stays',
+              summary: 'Still Alive Event',
+              start: '2026-12-13T10:00:00Z',
+              end: '2026-12-13T11:00:00Z',
+              etag: '"stay-1"',
+            }),
+          ],
+          next_cursor: null,
+          incomplete: false,
+        }),
+      );
+      await store.fetchOccurrencesRange({
+        start: '2026-12-10',
+        end: '2026-12-17',
+        timezone: 'UTC',
+      });
+
+      const slowFetchADeferred = createDeferred<Response>();
+      let calls = 0;
+      setHandler(() => {
+        calls += 1;
+        if (calls === 1) {
+          // Fetch A (started at T1) stalls with stale snapshot still containing evt_deleted_mid_flight
+          return slowFetchADeferred.promise;
+        }
+        // Fetch B (started at T2 > T1) returns only evt_stays -> sweeps evt_deleted_mid_flight
+        return jsonResponse({
+          items: [
+            makeOccurrence({
+              id: 'evt_stays',
+              summary: 'Still Alive Event',
+              start: '2026-12-13T10:00:00Z',
+              end: '2026-12-13T11:00:00Z',
+              etag: '"stay-1"',
+            }),
+          ],
+          next_cursor: null,
+          incomplete: false,
+        });
+      });
+
+      // Fetch A starts first (T1) across a wider range (Dec 1..Dec 31)
+      const fetchAPromise = store.fetchOccurrencesRange({
+        start: '2026-12-01',
+        end: '2026-12-31',
+        timezone: 'UTC',
+      });
+
+      // Fetch B starts second (T2 > T1), finishes first, and sweeps [Dec 10, Dec 17)
+      await store.fetchOccurrencesRange({
+        start: '2026-12-10',
+        end: '2026-12-17',
+        timezone: 'UTC',
+      });
+
+      expect(await search.searchCalendar('Soon Swept Event')).toEqual([]);
+
+      // Now slow Fetch A finishes with evt_deleted_mid_flight (inside B's swept window)
+      // AND evt_outside_b (Dec 2, outside B's swept window)
+      slowFetchADeferred.resolve(
+        jsonResponse({
+          items: [
+            makeOccurrence({
+              id: 'evt_deleted_mid_flight',
+              summary: 'Soon Swept Event',
+              start: '2026-12-12T10:00:00Z',
+              end: '2026-12-12T11:00:00Z',
+              etag: '"del-1"',
+            }),
+            makeOccurrence({
+              id: 'evt_outside_b',
+              summary: 'Early Dec Event Outside B',
+              start: '2026-12-02T10:00:00Z',
+              end: '2026-12-02T11:00:00Z',
+              etag: '"early-1"',
+            }),
+            makeOccurrence({
+              id: 'evt_stays',
+              summary: 'Still Alive Event',
+              start: '2026-12-13T10:00:00Z',
+              end: '2026-12-13T11:00:00Z',
+              etag: '"stay-1"',
+            }),
+          ],
+          next_cursor: null,
+          incomplete: false,
+        }),
+      );
+      await fetchAPromise;
+
+      // evt_deleted_mid_flight MUST NOT be resurrected in either table; evt_outside_b IS written!
+      const readAfter = await store.readOccurrencesRange({
+        start: '2026-12-01',
+        end: '2026-12-31',
+        timezone: 'UTC',
+      });
+      expect(readAfter.items.map((e) => e.id).sort()).toEqual(['evt_outside_b', 'evt_stays']);
+      expect(await search.searchCalendar('Soon Swept Event')).toEqual([]);
+      expect(await search.searchCalendar('Early Dec Event Outside B')).toHaveLength(1);
+
+      const bulkDeletedRows = await env.cache.withDatabase((db) =>
+        db.getAll<{ readonly event_id: string }>(
+          `SELECT event_id FROM calendar_cached_occurrences WHERE event_id = 'evt_deleted_mid_flight'`,
+        ),
+      );
+      expect(bulkDeletedRows).toEqual([]);
+    });
+
+    it('preserves rows written by an earlier chunk of the same multi-chunk fetch when a mid-fetch edit bumps an event etag', async () => {
+      const { env, store, setHandler } = await setup({ capabilities: ['calendar'] });
+
+      setHandler((url) => {
+        const start = url.searchParams.get('start');
+        if (start === '2026-01-01') {
+          return jsonResponse({
+            items: [
+              makeOccurrence({
+                id: 'evt_mid_bump',
+                recurrence_id: '2026-02-10T14:00:00Z',
+                summary: 'Monthly Sync',
+                start: '2026-02-10T14:00:00Z',
+                end: '2026-02-10T15:00:00Z',
+                recurring: true,
+                etag: '"bump-v1"',
+              }),
+            ],
+            next_cursor: null,
+            incomplete: false,
+          });
+        }
+        // Second 90-day chunk observes a newer etag ("bump-v2") for the same recurring series
+        return jsonResponse({
+          items: [
+            makeOccurrence({
+              id: 'evt_mid_bump',
+              recurrence_id: '2026-05-10T14:00:00Z',
+              summary: 'Monthly Sync',
+              start: '2026-05-10T14:00:00Z',
+              end: '2026-05-10T15:00:00Z',
+              recurring: true,
+              etag: '"bump-v2"',
+            }),
+          ],
+          next_cursor: null,
+          incomplete: false,
+        });
+      });
+
+      await store.fetchOccurrencesRange({
+        start: '2026-01-01',
+        end: '2026-06-01',
+        timezone: 'UTC',
+        chunkSize: 1,
+      });
+
+      // Both Feb 10 (chunk 1) and May 10 (chunk 2) survive in both tables!
+      const readAll = await store.readOccurrencesRange({
+        start: '2026-01-01',
+        end: '2026-06-01',
+        timezone: 'UTC',
+      });
+      expect(readAll.items.map((e) => e.recurrence_id)).toEqual([
+        '2026-02-10T14:00:00Z',
+        '2026-05-10T14:00:00Z',
+      ]);
+
+      const searchRows = await env.cache.withDatabase((db) =>
+        db.getAll<{ readonly recurrence_id: string }>(
+          `SELECT recurrence_id FROM calendar_search_items WHERE event_id = 'evt_mid_bump' ORDER BY recurrence_id ASC`,
+        ),
+      );
+      expect(searchRows.map((r) => r.recurrence_id)).toEqual([
+        '2026-02-10T14:00:00Z',
+        '2026-05-10T14:00:00Z',
+      ]);
     });
 
     it('removes cancelled occurrences from calendar_search_items during sweep so they never reappear on merged range reads', async () => {
@@ -2071,6 +2261,173 @@ describe('CalendarReadThroughStore occurrences & event detail (#1714)', () => {
       expect((await store.readEventDetail('evt_exfirst'))?.summary).toBe('ExFirst Series V2');
       expect(await search.searchCalendar('ExFirst Moved Override')).toEqual([]);
       expect(await search.searchCalendar('ExFirst Series V2')).toHaveLength(1);
+    });
+
+    it('skips unresolved Windows/Outlook TZID RECURRENCE-ID overrides when master start is a zoned instant so no duplicate local-time row is created alongside the UTC occurrence', async () => {
+      const { env, store, setHandler } = await setup();
+
+      const windowsIcal = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'BEGIN:VEVENT',
+        'UID:outlook-series@example.test',
+        'DTSTART;TZID="Eastern Standard Time":20261207T090000',
+        'DTEND;TZID="Eastern Standard Time":20261207T100000',
+        'RRULE:FREQ=WEEKLY;BYDAY=MO',
+        'SUMMARY:Outlook Weekly Sync',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'UID:outlook-series@example.test',
+        'RECURRENCE-ID;TZID="Eastern Standard Time":20261214T090000',
+        'DTSTART;TZID="Eastern Standard Time":20261215T110000',
+        'DTEND;TZID="Eastern Standard Time":20261215T120000',
+        'SUMMARY:Outlook Weekly Sync (Moved)',
+        'END:VEVENT',
+        'END:VCALENDAR',
+      ].join('\r\n');
+
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/calendar/occurrences') {
+          return jsonResponse({
+            items: [
+              makeOccurrence({
+                id: 'evt_outlook',
+                recurrence_id: '2026-12-14T14:00:00Z',
+                summary: 'Outlook Weekly Sync (Moved)',
+                start: '2026-12-15T16:00:00Z',
+                end: '2026-12-15T17:00:00Z',
+                recurring: true,
+                etag: '"outlook-v1"',
+              }),
+            ],
+            next_cursor: null,
+            incomplete: false,
+          });
+        }
+        return jsonResponse(
+          makeEventDoc({
+            id: 'evt_outlook',
+            summary: 'Outlook Weekly Sync',
+            start: '2026-12-07T14:00:00Z',
+            end: '2026-12-07T15:00:00Z',
+            wall_start: '2026-12-07T09:00:00',
+            wall_end: '2026-12-07T10:00:00',
+            timezone: 'America/New_York',
+            recurring: true,
+            recurrence: { frequency: 'weekly', weekdays: ['MO'] },
+            icalendar: windowsIcal,
+            etag: '"outlook-v1"',
+          }),
+        );
+      });
+
+      // Server occurrences feed supplies canonical UTC-keyed row '2026-12-14T14:00:00Z'
+      await store.fetchOccurrencesRange({
+        start: '2026-12-14',
+        end: '2026-12-17',
+        timezone: 'UTC',
+      });
+      // Detail fetch contains non-IANA Windows TZID "Eastern Standard Time" override
+      await store.fetchEventDetail('evt_outlook');
+
+      const searchRows = await env.cache.withDatabase((db) =>
+        db.getAll<{ readonly recurrence_id: string }>(
+          `SELECT recurrence_id FROM calendar_search_items WHERE event_id = 'evt_outlook' ORDER BY recurrence_id ASC`,
+        ),
+      );
+      // Only master ('') and canonical UTC occurrence ('2026-12-14T14:00:00Z') exist —
+      // NO duplicate local-time '2026-12-14T09:00:00' row!
+      expect(searchRows.map((r) => r.recurrence_id)).toEqual(['', '2026-12-14T14:00:00Z']);
+    });
+
+    it('enriches rich search fields when a detail fetch finishes after a newer same-etag occurrences fetch while preserving the newer indexed_at', async () => {
+      const { env, store, search, setHandler } = await setup();
+
+      const detailDeferred = createDeferred<Response>();
+
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/calendar/events/evt_enrich') {
+          return detailDeferred.promise;
+        }
+        return jsonResponse({
+          items: [
+            // Bare occurrence row (no location, description, or attendees) with same etag
+            makeOccurrence({
+              id: 'evt_enrich',
+              calendar_id: 'cal_work',
+              summary: 'Product Kickoff',
+              start: '2026-12-10T15:00:00Z',
+              end: '2026-12-10T16:00:00Z',
+              etag: '"enrich-v1"',
+            }),
+          ],
+          next_cursor: null,
+          incomplete: false,
+        });
+      });
+
+      // T1: Detail fetch starts first and stalls
+      const detailPromise = store.fetchEventDetail('evt_enrich');
+
+      // T2 > T1: Occurrences fetch starts second and commits bare search row first
+      await store.fetchOccurrencesRange({
+        start: '2026-12-10',
+        end: '2026-12-11',
+        timezone: 'UTC',
+      });
+
+      const indexedAtFromOcc = (
+        await env.cache.withDatabase((db) =>
+          db.getFirst<{ readonly indexed_at: string }>(
+            `SELECT indexed_at FROM calendar_search_items WHERE event_id = 'evt_enrich' AND recurrence_id = ''`,
+          ),
+        )
+      )?.indexed_at;
+      expect(indexedAtFromOcc).toBeTruthy();
+      expect(await search.searchCalendar('Summit Hall roadmap ada')).toEqual([]);
+
+      // Now detail fetch (T1) resolves with the SAME etag carrying rich location, description, and attendees
+      detailDeferred.resolve(
+        jsonResponse(
+          makeEventDoc({
+            id: 'evt_enrich',
+            calendar_id: 'cal_work',
+            summary: 'Product Kickoff',
+            location: 'Summit Hall',
+            description: 'Annual roadmap planning',
+            attendees: ['ada@example.test'],
+            start: '2026-12-10T15:00:00Z',
+            end: '2026-12-10T16:00:00Z',
+            wall_start: '2026-12-10T10:00:00',
+            wall_end: '2026-12-10T11:00:00',
+            timezone: 'America/New_York',
+            etag: '"enrich-v1"',
+          }),
+        ),
+      );
+      const detailRes = await detailPromise;
+      expect(detailRes.cacheCommitted).toBe(true);
+
+      // Rich fields are now indexed and searchable via offline search
+      const enrichedHits = await search.searchCalendar('Summit Hall roadmap ada');
+      expect(enrichedHits).toHaveLength(1);
+      expect(enrichedHits[0]).toMatchObject({
+        eventId: 'evt_enrich',
+        location: 'Summit Hall',
+        description: 'Annual roadmap planning',
+        attendees: ['ada@example.test'],
+        timezone: 'America/New_York',
+      });
+
+      // And the newer indexed_at watermark from the occurrences fetch was preserved!
+      const indexedAtAfterDetail = (
+        await env.cache.withDatabase((db) =>
+          db.getFirst<{ readonly indexed_at: string }>(
+            `SELECT indexed_at FROM calendar_search_items WHERE event_id = 'evt_enrich' AND recurrence_id = ''`,
+          ),
+        )
+      )?.indexed_at;
+      expect(indexedAtAfterDetail).toBe(indexedAtFromOcc);
     });
   });
 });
