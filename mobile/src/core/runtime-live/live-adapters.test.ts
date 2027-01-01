@@ -13,6 +13,15 @@ import { createMemoryFileProviderBridge } from '../../../modules/outpost-file-pr
 import { MOBILE_CAPABILITIES } from '../../auth/capabilities';
 import { CALENDAR_QUERY_KEYS } from '../../calendar-primitives/query-keys';
 import type { CalendarEventResource, CalendarResource } from '../../calendar-primitives/types';
+import {
+  contactsQueryKeys,
+  type AddressBook,
+  type ContactDetailResult,
+  type ContactPageResult,
+  type ContactsIndex,
+  type ContactSummary,
+  type GroupSummary,
+} from '../../contacts';
 import { createPendingChangesRegistry } from '../../queue/registry';
 import { DEV_DIAGNOSTICS_TEST_ACTION } from '../../screens/dev-diagnostics/dev-diagnostics';
 import { DRIVE_PREFERENCES_QUERY_KEY } from '../../screens/drive/drive-queries';
@@ -1190,7 +1199,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           (await listRecentOpenedItems(cacheStore)).map((r) => `${r.pillar}:${r.itemId}`),
         ).toEqual(['notes:nt_sibling_safe']);
 
-        // Phase 1 store delegate evicted Calendar rows; Phase 2 legacy bulk reconcilers evicted cached Drive and Contacts rows.
+        // Phase 1 store delegates evicted Calendar and Contacts rows; Phase 2 legacy bulk reconciler evicted cached Drive rows.
         expect(await getCachedDriveItem(cacheStore, 'fld_projects')).toBeNull();
         expect(await getCachedCalendarEvent(cacheStore, 'evt_batch_del')).toBeNull();
         expect(await getCachedContact(cacheStore, 'cnt_batch_del')).toBeNull();
@@ -1652,6 +1661,290 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           timezone: undefined,
           capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
           targetEventIds: ['evt_live_1', 'evt_live_2'],
+        }),
+      );
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  it('routes all Contacts live-adapter sites (warm-up with stoppedOnDiskFull, periodic background prefetch, and inactive-tab delta refresh) through ctx.stores.contacts (#1731)', async () => {
+    const transport = createLiveInstanceTransportPort();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example',
+      auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+      fetch: async () => {
+        throw new Error('live adapters must delegate Contacts calls to ctx.stores.contacts');
+      },
+    });
+    const dummyCache = {} as CacheStore;
+    const dummyQueue = {} as PendingChangesEngine;
+    const dummyNotesStaging = {} as DurableNotesStagingStore;
+
+    const sampleBook: AddressBook = {
+      id: 'ab_personal',
+      name: 'Personal',
+      slug: 'personal',
+      color: '#3b82f6',
+      contact_count: 1,
+      dav_exposed: true,
+      photos_writable: true,
+      writable: true,
+    };
+    const sampleGroup: GroupSummary = {
+      id: 'grp_family',
+      address_book_id: 'ab_personal',
+      name: 'Family',
+      member_count: 1,
+      etag: '"g1"',
+    };
+    const sampleIndex: ContactsIndex = {
+      total_count: 1,
+      sections: [{ letter: 'A', count: 1, offset: 0, start_cursor: 'cur_a' }],
+    };
+    const sampleSummary: ContactSummary = {
+      id: 'cnt_live_1',
+      address_book_id: 'ab_personal',
+      display_name: 'Ada Lovelace',
+      first_name: 'Ada',
+      last_name: 'Lovelace',
+      organization: 'Analytical Engine',
+      email: 'ada@example.test',
+      etag: '"e1"',
+    };
+    const samplePage: ContactPageResult = {
+      items: [sampleSummary],
+      has_more: false,
+      next_cursor: null,
+    };
+    const sampleDetail: ContactDetailResult = {
+      card: {
+        ...sampleSummary,
+        has_photo: false,
+        details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'ada@example.test' }],
+      },
+      etag: '"e1"',
+    };
+
+    let nextDiskFull = false;
+    const prefetchBackground = jest.fn(async (opts) => {
+      if (nextDiskFull) {
+        return {
+          status: 'disk_full' as const,
+          booksCount: 0,
+          groupsCount: 0,
+          contactsCached: 0,
+          detailsHydrated: 0,
+          detailsSkippedFresh: 0,
+          stoppedOnDiskFull: true,
+          aborted: false,
+          failedSteps: [],
+        };
+      }
+      await opts?.onStep?.({
+        kind: 'address_books',
+        books: [sampleBook],
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'groups',
+        bookIdsKey: 'ab_personal',
+        groupsByBook: { ab_personal: [sampleGroup] },
+        failedBookIds: [],
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'index',
+        scope: { kind: 'book', bookId: 'ab_personal' },
+        scopeKey: 'ab_personal',
+        sort: 'first',
+        groupId: null,
+        index: sampleIndex,
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'list',
+        scope: { kind: 'book', bookId: 'ab_personal' },
+        scopeKey: 'ab_personal',
+        sort: 'first',
+        groupId: null,
+        pages: [samplePage],
+        pageParams: [null],
+        latestSeq: '10',
+      });
+      await opts?.onStep?.({
+        kind: 'detail',
+        contactId: 'cnt_live_1',
+        detail: sampleDetail,
+        latestSeq: '10',
+      });
+      return {
+        status: 'completed' as const,
+        booksCount: 1,
+        groupsCount: 1,
+        contactsCached: 1,
+        detailsHydrated: 1,
+        detailsSkippedFresh: 0,
+        stoppedOnDiskFull: false,
+        aborted: false,
+        failedSteps: [],
+      };
+    });
+
+    const stores = createTestMobileAppStores({
+      contacts: {
+        prefetchBackground,
+      },
+    });
+
+    try {
+      // 1. Warm-up runner delegates to ctx.stores.contacts.prefetchBackground with warmup flags,
+      //    populates QueryClient (including detail), checks isDetailFreshInMemory, and propagates stoppedOnDiskFull.
+      const warmupRunners = transport.createWarmupRunners!({
+        scope: { instanceUrl: 'https://outpost.example', familyId: 'fam_1', userId: 'usr_1' },
+        apiClient,
+        backgroundApiClient: apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      });
+      const warmupOutcome = await warmupRunners.contacts!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(warmupOutcome).toEqual({ ok: true, stoppedOnDiskFull: false });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          budget: 'full',
+          hasUnifiedContacts: true,
+          sweepUnobserved: false,
+          hydrateGroupMemberships: false,
+          hydrateAllDetails: true,
+          detailConcurrency: 2,
+          isDetailFreshInMemory: expect.any(Function),
+        }),
+      );
+      expect(queryClient.getQueryData(contactsQueryKeys.addressBooks())).toEqual([sampleBook]);
+      expect(queryClient.getQueryData(contactsQueryKeys.groups('ab_personal'))).toEqual({
+        ab_personal: [sampleGroup],
+      });
+      expect(queryClient.getQueryData(contactsQueryKeys.detail('cnt_live_1'))).toEqual(
+        sampleDetail,
+      );
+      const isFreshCheck = prefetchBackground.mock.calls[0]![0]!.isDetailFreshInMemory!;
+      expect(isFreshCheck('cnt_live_1', '"e1"')).toBe(true);
+      expect(isFreshCheck('cnt_live_1', '"e2"')).toBe(false);
+
+      nextDiskFull = true;
+      const diskFullOutcome = await warmupRunners.contacts!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(diskFullOutcome).toEqual({ ok: false, stoppedOnDiskFull: true });
+      nextDiskFull = false;
+
+      // 2. Background read-prefetch runner delegates to ctx.stores.contacts and persists compact snapshots incrementally.
+      prefetchBackground.mockClear();
+      const persistedKeys: unknown[] = [];
+      const bindings = await transport.createBackgroundReadPrefetchSteps!({
+        instanceUrl: 'https://outpost.example',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        capabilities: [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        budget: 'short',
+        diskFullGuard: createDiskFullGuard(),
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+      await bindings.prefetchContacts!({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-20T12:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          budget: 'short',
+          hasUnifiedContacts: true,
+        }),
+      );
+      // Compact list/metadata snapshots persisted incrementally; per-contact details are not persisted into snapshot store.
+      expect(persistedKeys).toEqual([
+        contactsQueryKeys.addressBooks(),
+        contactsQueryKeys.groups('ab_personal'),
+        contactsQueryKeys.index('ab_personal', 'first', null),
+        contactsQueryKeys.list('ab_personal', 'first', null, null),
+      ]);
+
+      // 3. Inactive-tab refresh delegates Contacts to ctx.stores.contacts.prefetchBackground with short budget and targetContactIds.
+      prefetchBackground.mockClear();
+      await transport.runInactiveTabPillarRefresh!({
+        pillar: 'contacts',
+        changes: [
+          {
+            seq: 31,
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_live_1',
+            op: 'upsert',
+          },
+          {
+            seq: 32,
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_deleted',
+            op: 'delete',
+          },
+          {
+            seq: 33,
+            pillar: 'contacts',
+            resource_type: 'address_book',
+            resource_id: 'ab_personal',
+            op: 'upsert',
+          },
+        ],
+        signal: new AbortController().signal,
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        capabilities: [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+        instanceUrl: 'https://outpost.example',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          budget: 'short',
+          hasUnifiedContacts: true,
+          targetContactIds: ['cnt_live_1'],
         }),
       );
     } finally {

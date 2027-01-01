@@ -25,11 +25,15 @@ import {
   View,
 } from 'react-native';
 
-import { useOptionalSignedInSession, useOptionalWorkspaceSelector } from '@/core';
+import {
+  useOptionalMobileAppStores,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import { WritableAddressBookPicker } from '@/contacts-primitives';
 import { evictAuthorizedImageCache } from '@/core/AuthorizedImage';
 import { useResponsiveLayout } from '@/layout';
-import type { CacheStore } from '@/storage';
+import type { ContactsReadThroughStore } from '@/stores';
 import {
   PersonAvatar,
   SwipeDismissSheet,
@@ -228,7 +232,8 @@ export interface ContactEditorSheetProps {
   /** Default destination writable Address Book ID when `mode === 'create'`. */
   readonly defaultBookId?: string | null;
   readonly apiClient: OutpostApiClient | null;
-  readonly cacheStore?: CacheStore | null;
+  /** Optional Contacts read-through store override (defaults to `activeWorkspace?.stores?.contacts ?? null`). */
+  readonly contactsStore?: ContactsReadThroughStore | null;
   readonly isOffline?: boolean;
   /** Injectable photo picker returning raw asset metadata to open in `ContactPhotoCropModal`. */
   readonly pickPhotoAsset?: () => Promise<PickedContactPhotoAsset | null>;
@@ -296,7 +301,7 @@ function ContactEditorSheetHost({
   books,
   defaultBookId,
   apiClient,
-  cacheStore,
+  contactsStore: contactsStoreProp,
   isOffline: isOfflineProp,
   pickPhotoAsset = defaultPickPhotoAsset,
   photoManipulator,
@@ -305,6 +310,9 @@ function ContactEditorSheetHost({
   onClose,
 }: ContactEditorSheetProps) {
   const signedInSession = useOptionalSignedInSession();
+  const appStores = useOptionalMobileAppStores();
+  const contactsStore =
+    contactsStoreProp !== undefined ? contactsStoreProp : (appStores?.contacts ?? null);
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useContext(QueryClientContext);
@@ -556,7 +564,7 @@ function ContactEditorSheetHost({
             selectedBookId,
             payload,
             idempotencyRef.current.key,
-            cacheStore,
+            contactsStore,
           );
           if (payload.photo !== undefined || result.card.photo_url) {
             invalidateContactPhotoCaches(result.card);
@@ -576,7 +584,7 @@ function ContactEditorSheetHost({
           baseline.id,
           activeIfMatch,
           payload,
-          cacheStore,
+          contactsStore,
         );
         if (payload.photo !== undefined || previousPhotoUrl || result.card.photo_url) {
           invalidateContactPhotoCaches(result.card, previousPhotoUrl);
@@ -605,7 +613,7 @@ function ContactEditorSheetHost({
     [
       apiClient,
       baseline,
-      cacheStore,
+      contactsStore,
       ifMatch,
       invalidateContactPhotoCaches,
       isOffline,
@@ -629,7 +637,7 @@ function ContactEditorSheetHost({
     setSaving(true);
     setSaveError(null);
     try {
-      const latest = await fetchContactDetail(apiClient, baseline.id, cacheStore);
+      const latest = await fetchContactDetail(apiClient, baseline.id, contactsStore);
       const refreshedDraft = createContactDraftFields(latest.card);
       nextKeyRef.current = refreshedDraft.nextKey;
       setBaseline(latest.card);
@@ -645,7 +653,7 @@ function ContactEditorSheetHost({
     } finally {
       setSaving(false);
     }
-  }, [apiClient, baseline, cacheStore, isOffline, saving]);
+  }, [apiClient, baseline, contactsStore, isOffline, saving]);
 
   const handleOverwriteConflict = useCallback(async () => {
     if (!apiClient || !baseline || isOffline || saving) {
@@ -654,7 +662,7 @@ function ContactEditorSheetHost({
     let freshEtag = conflictEtag;
     if (!freshEtag) {
       try {
-        const latest = await fetchContactDetail(apiClient, baseline.id, cacheStore);
+        const latest = await fetchContactDetail(apiClient, baseline.id, contactsStore);
         freshEtag = latest.etag;
       } catch (err) {
         setSaveError(err instanceof Error ? err.message : 'Could not fetch latest ETag.');
@@ -663,7 +671,7 @@ function ContactEditorSheetHost({
     }
     setIfMatch(freshEtag);
     await executeSave(freshEtag);
-  }, [apiClient, baseline, cacheStore, conflictEtag, executeSave, isOffline, saving]);
+  }, [apiClient, baseline, conflictEtag, contactsStore, executeSave, isOffline, saving]);
 
   const effectivePhoto = photosWritable ? (pendingCrop ? pendingCrop.dataUri : photo) : undefined;
   const dirtyPayload = useMemo(

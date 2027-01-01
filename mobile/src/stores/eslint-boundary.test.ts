@@ -266,6 +266,72 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         code: "import { QueryClient } from '@tanstack/react-query';\nexport const q = QueryClient;\n",
         expectedRule: 'no-restricted-imports',
       },
+      // Neutral Contacts domain module (`mobile/src/contacts/**`, #1725)
+      {
+        file: 'src/contacts/types.ts',
+        code: "import React from 'react';\nexport const x = React;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "import { View } from 'react-native';\nexport const x = View;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/contacts/query-keys.ts',
+        code: "import type { QueryClient } from '@tanstack/react-query';\nexport type Q = QueryClient;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "import { foo } from '../screens/contacts/contacts-queries';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "import { foo } from '@/screens/contacts';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "import { foo } from '@/components/Button';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "import { foo } from '../sync/contacts-background-prefetch';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "import { foo } from '../storage/node-sqlite-adapter';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "export const load = () => import('react-native');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "export const load = () => require('@/screens/contacts');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: "export type ScreenContact = import('../screens/contacts/contacts-queries').ContactDraftRow;\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/contacts/types.tsx',
+        code: 'export const El = () => <div />;\n',
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/contacts/query-keys.test.ts',
+        code: "import { QueryClient } from '@tanstack/react-query';\nexport const q = QueryClient;\n",
+        expectedRule: 'no-restricted-imports',
+      },
     ];
 
     const allowedCases: readonly LintCase[] = [
@@ -276,6 +342,23 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
           "import { todayDateKeyInTimeZone } from '../../tasks/types';",
           "export const loadSibling = () => import('./sync-reconciler');",
           'export const refs = [isDiskFullError, todayDateKeyInTimeZone];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/stores/contacts/contacts-store.ts',
+        code: [
+          "import { isDiskFullError } from '../../storage/disk-full';",
+          "import { ALPHABET_LETTERS, getContactBucketLetter } from '../../contacts';",
+          'export const refs = [isDiskFullError, ALPHABET_LETTERS, getContactBucketLetter];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/contacts/types.ts',
+        code: [
+          "import type { components } from '@outpost/api-client';",
+          "export type AddressBook = components['schemas']['AddressBook'];",
           '',
         ].join('\n'),
       },

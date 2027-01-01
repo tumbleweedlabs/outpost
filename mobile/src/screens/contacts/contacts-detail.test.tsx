@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { APIError, createOutpostClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
@@ -7,7 +11,13 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth';
 import { PREFERENCES_QUERY_KEY } from '@/calendar-primitives/calendars';
+import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type MobileAppStores,
+} from '@/core';
 import * as AuthorizedImageModule from '@/core/AuthorizedImage';
+import { DEFAULT_APP_PREFERENCES } from '@/core/runtime/app-stores';
 import {
   OverlayDetailHost,
   openInAppLink,
@@ -15,6 +25,9 @@ import {
   resetLinkRouter,
   takePendingComposerRequest,
 } from '@/navigation';
+import { createDiskFullGuard, listRecentOpenedItems, openCacheDatabase } from '@/storage';
+import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider, type ModePreference, type SurfaceStyle } from '@/theme';
 
@@ -3094,4 +3107,694 @@ describe('ContactsScreen detail CRUD, delete confirmations, Undo toast, Trash, a
       }
     },
   );
+
+  it('projects ContactEditorSheet create/edit and ContactsScreen delete, Undo restore, and Trash restore through activeWorkspace.stores.contacts while retaining recordRecentOpenedItem', async () => {
+    const metrics = mockViewport(1180, 820);
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-contacts-detail-store-'));
+    const driver = createNodeSqliteDriver();
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver,
+    });
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+
+    const books: AddressBook[] = [
+      makeBook({ id: 'ab_personal', name: 'Personal', writable: true, photos_writable: true }),
+    ];
+    let detailsById: Record<string, ContactDetail> = {
+      cnt_ada: makeDetail({
+        id: 'cnt_ada',
+        address_book_id: 'ab_personal',
+        display_name: 'Ada Lovelace',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        email: 'ada@example.com',
+        etag: '"etag-ada-v1"',
+        following_task_count: 0,
+      }),
+    };
+    let trashItems: {
+      id: string;
+      address_book_id: string;
+      address_book_name: string;
+      display_name: string;
+      organization: string;
+      deleted_at: string;
+    }[] = [
+      {
+        id: 'tr_babbage',
+        address_book_id: 'ab_personal',
+        address_book_name: 'Personal',
+        display_name: 'Charles Babbage',
+        organization: 'Difference Engine',
+        deleted_at: '2026-12-18T00:00:00Z',
+      },
+    ];
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url);
+      const method = req.method.toUpperCase();
+      const rawBody = method !== 'GET' ? await req.text() : '';
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : undefined;
+
+      if (method === 'GET' && url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: books, has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && /^\/api\/v1\/address-books\/[^/]+\/groups$/.test(url.pathname)) {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/contacts' ||
+          url.pathname === '/api/v1/address-books/ab_personal/contacts')
+      ) {
+        return jsonResponse({
+          items: Object.values(detailsById),
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/contacts/index' ||
+          url.pathname === '/api/v1/address-books/ab_personal/contacts/index')
+      ) {
+        return jsonResponse({
+          total_count: Object.keys(detailsById).length,
+          sections: [],
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/sync/connections') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/mail/accounts') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/mail/vips') {
+        return jsonResponse({ items: [], resolved_emails: [] });
+      }
+      if (method === 'GET' && /^\/api\/v1\/contacts\/[^/]+\/groups$/.test(url.pathname)) {
+        return jsonResponse({
+          items: [],
+          inline_categories: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/tasks') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/contacts/trash') {
+        return jsonResponse({
+          items: trashItems,
+          retention_days: 30,
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (method === 'POST' && url.pathname === '/api/v1/address-books/ab_personal/contacts') {
+        const created = makeDetail({
+          id: 'cnt_grace',
+          address_book_id: 'ab_personal',
+          first_name: String(body?.first_name ?? 'Grace'),
+          last_name: String(body?.last_name ?? 'Hopper'),
+          display_name: 'Grace Hopper',
+          email: 'grace@navy.mil',
+          etag: '"etag-grace-1"',
+          details: [{ kind: 'EMAIL', line: 10, label: 'Work', value: 'grace@navy.mil' }],
+        });
+        detailsById = { ...detailsById, [created.id]: created };
+        return jsonResponse(created, 201, { ETag: created.etag });
+      }
+      const detailMatch = /^\/api\/v1\/contacts\/([^/]+)$/.exec(url.pathname);
+      if (method === 'GET' && detailMatch) {
+        const card = detailsById[detailMatch[1]!];
+        if (!card) return jsonResponse({ title: 'Not found' }, 404);
+        return jsonResponse(card, 200, { ETag: card.etag });
+      }
+      if (method === 'PATCH' && detailMatch) {
+        const id = detailMatch[1]!;
+        const existing = detailsById[id];
+        if (!existing) return jsonResponse({ title: 'Not found' }, 404);
+        const updated: ContactDetail = {
+          ...existing,
+          first_name: typeof body?.first_name === 'string' ? body.first_name : existing.first_name,
+          display_name:
+            typeof body?.first_name === 'string'
+              ? `${body.first_name} ${existing.last_name}`.trim()
+              : existing.display_name,
+          etag: '"etag-grace-2"',
+        };
+        detailsById = { ...detailsById, [id]: updated };
+        return jsonResponse(updated, 200, { ETag: updated.etag });
+      }
+      if (method === 'DELETE' && detailMatch) {
+        const id = detailMatch[1]!;
+        const removed = detailsById[id];
+        if (removed) {
+          const next = { ...detailsById };
+          delete next[id];
+          detailsById = next;
+          trashItems = [
+            {
+              id,
+              address_book_id: removed.address_book_id,
+              address_book_name: 'Personal',
+              display_name: removed.display_name ?? removed.first_name,
+              organization: removed.organization ?? '',
+              deleted_at: '2026-12-20T00:00:00Z',
+            },
+            ...trashItems,
+          ];
+        }
+        return jsonResponse(undefined, 204);
+      }
+      const restoreMatch = /^\/api\/v1\/contacts\/trash\/([^/]+)\/restore$/.exec(url.pathname);
+      if (method === 'POST' && restoreMatch) {
+        const trashId = restoreMatch[1]!;
+        trashItems = trashItems.filter((t) => t.id !== trashId);
+        const restoredId = trashId === 'cnt_ada' ? 'cnt_ada_restored' : 'cnt_babbage_restored';
+        const restored =
+          trashId === 'cnt_ada'
+            ? makeDetail({
+                id: restoredId,
+                address_book_id: 'ab_personal',
+                display_name: 'Ada Lovelace',
+                first_name: 'Ada',
+                last_name: 'Lovelace',
+                email: 'ada@example.com',
+                etag: '"etag-ada-restored"',
+              })
+            : makeDetail({
+                id: restoredId,
+                address_book_id: 'ab_personal',
+                display_name: 'Charles Babbage',
+                first_name: 'Charles',
+                last_name: 'Babbage',
+                email: 'charles@example.com',
+                etag: '"etag-babbage-restored"',
+              });
+        detailsById = { ...detailsById, [restored.id]: restored };
+        return jsonResponse(restored, 200, { ETag: restored.etag });
+      }
+      return jsonResponse({ title: `Not found: ${method} ${url.pathname}` }, 404);
+    };
+
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+      auth: { mode: 'bearer', getAccessToken: async () => 'test-token' },
+    });
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'test-token',
+        fetchImpl: fakeFetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient },
+      activeWorkspace: {
+        storage: {
+          cache: cacheStore,
+          layout: { automaticCacheDir: path.join(dir, 'automatic-cache') },
+        } as never,
+        stores: stores as unknown as MobileAppStores,
+      },
+    });
+
+    const view = await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <SafeAreaProvider initialMetrics={metrics}>
+          <QueryClientProvider client={queryClient}>
+            <ThemeProvider initialMode="light">
+              <ContactsScreen
+                apiClient={apiClient}
+                capabilities={[MOBILE_CAPABILITIES.UNIFIED_CONTACTS]}
+                instanceUrl="https://outpost.example.test"
+              />
+              <ToastHost reduceMotion />
+            </ThemeProvider>
+          </QueryClientProvider>
+        </SafeAreaProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('contact-row-cnt_ada')).toBeTruthy();
+        expect(screen.getByTestId('contact-detail-name').props.children).toBe('Ada Lovelace');
+      });
+
+      // 1) Selecting Ada records recent activity on cacheStore via recordRecentOpenedItem.
+      await fireEvent.press(screen.getByTestId('contact-row-cnt_ada'));
+      await waitFor(async () => {
+        const recents = await listRecentOpenedItems(cacheStore, { pillar: 'contacts' });
+        expect(recents.some((r) => r.itemId === 'cnt_ada')).toBe(true);
+      });
+
+      // 2) Create a new contact via ContactEditorSheet -> projects atomically to bulk + FTS5 via activeWorkspace.stores.contacts.
+      await fireEvent.press(screen.getByTestId('contacts-new-button'));
+      await fireEvent.changeText(screen.getByTestId('contact-editor-first_name'), 'Grace');
+      await fireEvent.changeText(screen.getByTestId('contact-editor-last_name'), 'Hopper');
+      await fireEvent.press(screen.getByTestId('contact-editor-save'));
+
+      await waitFor(async () => {
+        const cached = await stores.contacts.readContact('cnt_grace');
+        expect(cached?.etag).toBe('"etag-grace-1"');
+        const hits = await stores.search.searchContacts('Grace');
+        expect(hits.some((h) => h.contactId === 'cnt_grace')).toBe(true);
+      });
+
+      // 3) Edit Grace via ContactEditorSheet -> projects updated display name & ETag atomically to bulk + FTS5.
+      await waitFor(() => {
+        expect(screen.getByTestId('contact-action-edit')).toBeTruthy();
+      });
+      await fireEvent.press(screen.getByTestId('contact-action-edit'));
+      await fireEvent.changeText(screen.getByTestId('contact-editor-first_name'), 'Admiral');
+      await fireEvent.press(screen.getByTestId('contact-editor-save'));
+
+      await waitFor(async () => {
+        const cached = await stores.contacts.readContact('cnt_grace');
+        expect(cached?.etag).toBe('"etag-grace-2"');
+        expect(cached?.displayName).toBe('Admiral Hopper');
+        const hits = await stores.search.searchContacts('Admiral');
+        expect(hits.some((h) => h.contactId === 'cnt_grace')).toBe(true);
+      });
+
+      // 4) Single delete Ada -> evicts bulk + FTS5 + recent_opened_items atomically; Undo restores under server-reassigned ID!
+      await fireEvent.press(screen.getByTestId('contact-row-cnt_ada'));
+      await waitFor(() => {
+        expect(screen.getByTestId('contact-detail-name').props.children).toBe('Ada Lovelace');
+      });
+      await fireEvent.press(screen.getByTestId('contact-action-delete'));
+
+      await waitFor(async () => {
+        expect(await stores.contacts.readContact('cnt_ada')).toBeNull();
+        expect(await stores.search.searchContacts('Ada')).toEqual([]);
+        const recents = await listRecentOpenedItems(cacheStore, { pillar: 'contacts' });
+        expect(recents.some((r) => r.itemId === 'cnt_ada')).toBe(false);
+        expect(screen.getByText('Undo')).toBeTruthy();
+      });
+
+      await fireEvent.press(screen.getByText('Undo'));
+      await waitFor(async () => {
+        const restored = await stores.contacts.readContact('cnt_ada_restored');
+        expect(restored?.etag).toBe('"etag-ada-restored"');
+        const hits = await stores.search.searchContacts('Ada');
+        expect(hits.some((h) => h.contactId === 'cnt_ada_restored')).toBe(true);
+      });
+
+      // 5) Restore from ContactsTrashView projects restored contact into stores.contacts (bulk + FTS5).
+      await fireEvent.press(screen.getByTestId('drawer-contacts-trash'));
+      await waitFor(() => {
+        expect(screen.getByTestId('contacts-trash-restore-tr_babbage')).toBeTruthy();
+      });
+      await fireEvent.press(screen.getByTestId('contacts-trash-restore-tr_babbage'));
+
+      await waitFor(async () => {
+        const restored = await stores.contacts.readContact('cnt_babbage_restored');
+        expect(restored?.etag).toBe('"etag-babbage-restored"');
+        const hits = await stores.search.searchContacts('Babbage');
+        expect(hits.some((h) => h.contactId === 'cnt_babbage_restored')).toBe(true);
+      });
+    } finally {
+      await view.unmount();
+      for (const fn of [...teardownCallbacks].reverse()) {
+        await fn();
+      }
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
+      queryClient.clear();
+    }
+  });
+
+  it('projects ContactDetailPane group membership add/remove and single Contact move through activeWorkspace.stores.contacts before post-mutation refetch', async () => {
+    const metrics = mockViewport(1180, 820);
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-contacts-detail-move-group-'));
+    const driver = createNodeSqliteDriver();
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver,
+    });
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+
+    const books: AddressBook[] = [
+      makeBook({ id: 'ab_personal', name: 'Personal', writable: true, contact_count: 1 }),
+      makeBook({ id: 'ab_team', name: 'Team', writable: true, color: '#10b981', contact_count: 0 }),
+    ];
+    const groupsByBook: Record<string, GroupSummary[]> = {
+      ab_personal: [
+        {
+          id: 'grp_family',
+          address_book_id: 'ab_personal',
+          name: 'Family',
+          etag: '"grp-family-v1"',
+          member_count: 1,
+        },
+        {
+          id: 'grp_vip',
+          address_book_id: 'ab_personal',
+          name: 'VIP',
+          etag: '"grp-vip-v1"',
+          member_count: 0,
+        },
+      ],
+      ab_team: [],
+    };
+    let assignedGroupIds = ['grp_family'];
+    let adaDetail = makeDetail({
+      id: 'cnt_ada',
+      address_book_id: 'ab_personal',
+      display_name: 'Ada Lovelace',
+      first_name: 'Ada',
+      last_name: 'Lovelace',
+      email: 'ada@example.com',
+      etag: '"etag-ada-v1"',
+    });
+
+    let holdRefetches = false;
+    const heldResolvers: (() => void)[] = [];
+    const waitIfHeld = async () => {
+      if (!holdRefetches) return;
+      await new Promise<void>((resolve) => {
+        heldResolvers.push(resolve);
+      });
+    };
+    const releaseRefetches = () => {
+      holdRefetches = false;
+      while (heldResolvers.length > 0) {
+        heldResolvers.shift()?.();
+      }
+    };
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url);
+      const method = req.method.toUpperCase();
+      const rawBody = method !== 'GET' ? await req.text() : '';
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : undefined;
+
+      if (method === 'GET') {
+        await waitIfHeld();
+      }
+
+      if (method === 'GET' && url.pathname === '/api/v1/address-books') {
+        return jsonResponse({ items: books, has_more: false, next_cursor: null });
+      }
+      const bookGroupsMatch = /^\/api\/v1\/address-books\/([^/]+)\/groups$/.exec(url.pathname);
+      if (method === 'GET' && bookGroupsMatch) {
+        return jsonResponse({
+          items: groupsByBook[bookGroupsMatch[1]!] ?? [],
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/contacts' ||
+          /^\/api\/v1\/address-books\/[^/]+\/contacts$/.test(url.pathname))
+      ) {
+        return jsonResponse({ items: [adaDetail], has_more: false, next_cursor: null });
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/contacts/index' ||
+          /^\/api\/v1\/address-books\/[^/]+\/contacts\/index$/.test(url.pathname))
+      ) {
+        return jsonResponse({
+          total_count: 999,
+          sections: [{ letter: 'A', count: 1, offset: 0, start_cursor: 'cur_A' }],
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/contacts/cnt_ada') {
+        return jsonResponse(adaDetail, 200, { ETag: adaDetail.etag });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/contacts/cnt_ada/groups') {
+        const items = (groupsByBook[adaDetail.address_book_id] ?? []).filter((g) =>
+          assignedGroupIds.includes(g.id),
+        );
+        return jsonResponse({
+          items,
+          inline_categories: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (
+        method === 'GET' &&
+        (url.pathname === '/api/v1/sync/connections' ||
+          url.pathname === '/api/v1/mail/accounts' ||
+          url.pathname === '/api/v1/tasks' ||
+          url.pathname === '/api/v1/contacts/trash')
+      ) {
+        return jsonResponse({ items: [], retention_days: 30, has_more: false, next_cursor: null });
+      }
+      if (method === 'GET' && url.pathname === '/api/v1/mail/vips') {
+        return jsonResponse({ items: [], resolved_emails: [] });
+      }
+
+      const groupPatchMatch = /^\/api\/v1\/contact-groups\/([^/]+)$/.exec(url.pathname);
+      if (method === 'PATCH' && groupPatchMatch) {
+        const groupId = groupPatchMatch[1]!;
+        const addIds = (body?.add_contact_ids as string[] | undefined) ?? [];
+        const removeIds = (body?.remove_contact_ids as string[] | undefined) ?? [];
+        if (addIds.includes('cnt_ada') && !assignedGroupIds.includes(groupId)) {
+          assignedGroupIds = [...assignedGroupIds, groupId];
+        }
+        if (removeIds.includes('cnt_ada')) {
+          assignedGroupIds = assignedGroupIds.filter((id) => id !== groupId);
+        }
+        return jsonResponse(
+          {
+            id: groupId,
+            address_book_id: 'ab_personal',
+            name: groupId,
+            etag: '"grp-v2"',
+            vcard: 'BEGIN:VCARD\nEND:VCARD',
+          },
+          200,
+          { ETag: '"grp-v2"' },
+        );
+      }
+
+      const bulkMatch = /^\/api\/v1\/address-books\/([^/]+)\/contacts\/bulk$/.exec(url.pathname);
+      if (method === 'POST' && bulkMatch) {
+        const action = String(body?.action ?? '');
+        const destBookId = String(body?.destination_book_id ?? '');
+        if (action === 'move' && destBookId) {
+          adaDetail = { ...adaDetail, address_book_id: destBookId };
+          assignedGroupIds = [];
+        }
+        return jsonResponse({ count: 1 });
+      }
+
+      return jsonResponse({ title: `Not found: ${method} ${url.pathname}` }, 404);
+    };
+
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+      auth: { mode: 'bearer', getAccessToken: async () => 'test-token' },
+    });
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'test-token',
+        fetchImpl: fakeFetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient },
+      activeWorkspace: {
+        storage: {
+          cache: cacheStore,
+          layout: { automaticCacheDir: path.join(dir, 'automatic-cache') },
+        } as never,
+        stores: stores as unknown as MobileAppStores,
+      },
+    });
+
+    const view = await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <SafeAreaProvider initialMetrics={metrics}>
+          <QueryClientProvider client={queryClient}>
+            <ThemeProvider initialMode="light">
+              <ContactsScreen
+                apiClient={apiClient}
+                capabilities={[MOBILE_CAPABILITIES.UNIFIED_CONTACTS]}
+                instanceUrl="https://outpost.example.test"
+              />
+            </ThemeProvider>
+          </QueryClientProvider>
+        </SafeAreaProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    try {
+      await waitFor(async () => {
+        expect(screen.getByTestId('contact-detail-name').props.children).toBe('Ada Lovelace');
+        expect(screen.getByTestId('contact-group-chip-grp_family')).toBeTruthy();
+        expect(screen.getByTestId('contact-group-add-button')).toBeTruthy();
+        const cached = await stores.contacts.readContact('cnt_ada');
+        expect(cached?.detail?.card.id).toBe('cnt_ada');
+      });
+
+      // Seed initial grp_family membership and stale grp_vip index.
+      await stores.contacts.projectGroupMembership('grp_family', ['cnt_ada'], 'add', {
+        addressBookId: 'ab_personal',
+      });
+      await stores.contacts.fetchIndex({
+        scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_vip' },
+        sort: 'first',
+      });
+      expect(
+        (
+          await stores.contacts.readIndex({
+            scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_vip' },
+            sort: 'first',
+          })
+        ).total_count,
+      ).toBe(999);
+
+      // 1) Add grp_vip via ContactDetailPane -> projects across bulk + FTS5 + invalidates group index BEFORE refetch resolves.
+      holdRefetches = true;
+      await fireEvent.press(screen.getByTestId('contact-group-add-button'));
+      await fireEvent.press(screen.getByTestId('contact-group-picker-grp_vip'));
+
+      await waitFor(async () => {
+        const cached = await stores.contacts.readContact('cnt_ada');
+        expect(cached?.groupIds).toEqual(expect.arrayContaining(['grp_family', 'grp_vip']));
+      });
+      expect(
+        (await stores.search.searchContacts('Ada', { groupId: 'grp_vip' })).map((h) => h.contactId),
+      ).toEqual(['cnt_ada']);
+      expect(
+        (
+          await stores.contacts.readIndex({
+            scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_vip' },
+            sort: 'first',
+          })
+        ).total_count,
+      ).toBe(1);
+      await act(async () => {
+        releaseRefetches();
+      });
+
+      // Wait for UI to refresh and display both chips before removing grp_family.
+      await waitFor(() => {
+        expect(screen.getByTestId('contact-group-chip-grp_vip')).toBeTruthy();
+        expect(screen.getByTestId('contact-group-remove-grp_family')).toBeTruthy();
+      });
+
+      // Seed stale grp_family index before removing grp_family.
+      await stores.contacts.fetchIndex({
+        scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+        sort: 'first',
+      });
+
+      // 2) Remove grp_family via ContactDetailPane -> strips from bulk + FTS5 + invalidates group index BEFORE refetch resolves.
+      holdRefetches = true;
+      await fireEvent.press(screen.getByTestId('contact-group-remove-grp_family'));
+
+      await waitFor(async () => {
+        const cached = await stores.contacts.readContact('cnt_ada');
+        expect(cached?.groupIds).toEqual(['grp_vip']);
+      });
+      expect(await stores.search.searchContacts('Ada', { groupId: 'grp_family' })).toEqual([]);
+      expect(
+        (await stores.search.searchContacts('Ada', { groupId: 'grp_vip' })).map((h) => h.contactId),
+      ).toEqual(['cnt_ada']);
+      expect(
+        (
+          await stores.contacts.readIndex({
+            scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+            sort: 'first',
+          })
+        ).total_count,
+      ).toBe(0);
+      await act(async () => {
+        releaseRefetches();
+      });
+
+      // Wait for refetch to settle, then seed stale all index before single Contact move.
+      await waitFor(() => {
+        expect(screen.queryByTestId('contact-group-chip-grp_family')).toBeNull();
+      });
+      await stores.contacts.fetchIndex({ scope: { kind: 'all' }, sort: 'first' });
+      expect(
+        (await stores.contacts.readIndex({ scope: { kind: 'all' }, sort: 'first' })).total_count,
+      ).toBe(999);
+
+      // 3) Single Contact Move via ContactDetailPane -> updates address_book_id (column, summary, detail), clears group_ids_json across bulk + FTS5, and invalidates stale index BEFORE refetch resolves.
+      holdRefetches = true;
+      await fireEvent.press(screen.getByTestId('contact-action-move'));
+      await fireEvent.press(screen.getByTestId('contact-book-transfer-option-ab_team'));
+
+      await waitFor(async () => {
+        const cached = await stores.contacts.readContact('cnt_ada');
+        expect(cached?.addressBookId).toBe('ab_team');
+        expect(cached?.summary.address_book_id).toBe('ab_team');
+        expect(cached?.detail?.card.address_book_id).toBe('ab_team');
+        expect(cached?.groupIds).toEqual([]);
+      });
+      expect(
+        (await stores.search.searchContacts('Ada', { addressBookId: 'ab_team' })).map(
+          (h) => h.contactId,
+        ),
+      ).toEqual(['cnt_ada']);
+      expect(await stores.search.searchContacts('Ada', { addressBookId: 'ab_personal' })).toEqual(
+        [],
+      );
+      expect(await stores.search.searchContacts('Ada', { groupId: 'grp_vip' })).toEqual([]);
+      expect(
+        (await stores.contacts.readIndex({ scope: { kind: 'all' }, sort: 'first' })).total_count,
+      ).toBe(1);
+      await act(async () => {
+        releaseRefetches();
+      });
+    } finally {
+      releaseRefetches();
+      await view.unmount();
+      for (const fn of [...teardownCallbacks].reverse()) {
+        await fn();
+      }
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
+      queryClient.clear();
+    }
+  });
 });

@@ -3558,6 +3558,7 @@ export function UnifiedSearchScreen({
         groupsByBook={groupsByBook}
         apiClient={apiClient}
         cacheStore={cacheStore}
+        contactsStore={stores?.contacts ?? null}
         isOffline={isOffline}
         overlayMode
         onShowAllInMail={handleShowAllInMailFromContact}

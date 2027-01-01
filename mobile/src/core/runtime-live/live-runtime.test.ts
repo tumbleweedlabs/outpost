@@ -29,6 +29,7 @@ import { createFaultInjectingSqliteDriver } from '../../stores/core/test-harness
 import type { SyncChangeItem } from '../../sync/types';
 import type { MobileAppStores } from '../runtime/app-stores';
 import {
+  createTestMobileAppStores,
   createTestRuntimePorts,
   createTestWorkspaceRuntime,
   waitForSnapshot,
@@ -406,13 +407,13 @@ const RECONCILED_APP_FIXTURES: readonly ReconciledAppFixture[] = [
   },
 ];
 
-describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)', () => {
-  it('omits Calendar from createLiveLegacyBulkReconcilers while keeping Mail, Contacts, and Drive legacy reconcilers intact (#1717)', () => {
+describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717, #1729)', () => {
+  it('omits Calendar and Contacts from createLiveLegacyBulkReconcilers while keeping Mail and Drive legacy reconcilers intact (#1717, #1729)', () => {
     const legacyReconcilers = createLiveLegacyBulkReconcilers();
-    expect(Object.keys(legacyReconcilers).sort()).toEqual(['contacts', 'drive', 'mail']);
+    expect(Object.keys(legacyReconcilers).sort()).toEqual(['drive', 'mail']);
     expect(legacyReconcilers.calendar).toBeUndefined();
+    expect(legacyReconcilers.contacts).toBeUndefined();
     expect(typeof legacyReconcilers.mail).toBe('function');
-    expect(typeof legacyReconcilers.contacts).toBe('function');
     expect(typeof legacyReconcilers.drive).toBe('function');
   });
 
@@ -451,6 +452,37 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)'
     }
   });
 
+  it('provides complete frozen calendar and contacts stubs with partial overrides on createTestMobileAppStores', async () => {
+    const defaultStores = createTestMobileAppStores();
+    expect(Object.isFrozen(defaultStores)).toBe(true);
+    expect(Object.isFrozen(defaultStores.calendar)).toBe(true);
+    expect(Object.isFrozen(defaultStores.contacts)).toBe(true);
+    expect(await defaultStores.calendar.readCalendars()).toEqual([]);
+    await expect(defaultStores.calendar.fetchEventDetail('evt_unmocked')).rejects.toThrow(
+      'Unexpected calendar.fetchEventDetail(evt_unmocked)',
+    );
+    expect(await defaultStores.contacts.readAddressBooks()).toEqual([]);
+    expect(await defaultStores.contacts.readGroupsIfPresent()).toBeNull();
+    await expect(
+      defaultStores.contacts.fetchContactDetail({ contactId: 'cnt_unmocked' }),
+    ).rejects.toThrow('Unexpected contacts.fetchContactDetail(cnt_unmocked)');
+
+    const customReadCalendars = jest.fn(async () => []);
+    const customReadBooks = jest.fn(async () => []);
+    const overriddenStores = createTestMobileAppStores({
+      calendar: { readCalendars: customReadCalendars },
+      contacts: { readAddressBooks: customReadBooks },
+    });
+    expect(Object.isFrozen(overriddenStores.calendar)).toBe(true);
+    expect(Object.isFrozen(overriddenStores.contacts)).toBe(true);
+    await overriddenStores.calendar.readCalendars();
+    expect(customReadCalendars).toHaveBeenCalledTimes(1);
+    expect(await overriddenStores.calendar.readEventDetail('evt_missing')).toBeNull();
+    await overriddenStores.contacts.readAddressBooks();
+    expect(customReadBooks).toHaveBeenCalledTimes(1);
+    expect(await overriddenStores.contacts.readContact('cnt_missing')).toBeNull();
+  });
+
   it.each(RECONCILED_APP_FIXTURES)(
     'evicts deleted $app item from offline SQLite cache via foreground ActiveWorkspace.stores.reconcileSyncChanges',
     async (fixture) => {
@@ -468,17 +500,22 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)'
       await seedSessionMetadata(harness);
 
       const legacyCalendarSpy = jest.fn(async () => undefined);
+      const legacyContactsSpy = jest.fn(async () => undefined);
       const runtime = createTestWorkspaceRuntime(harness, {
         createAppStores: (ctx) =>
           createLiveMobileAppStores(ctx, {
             legacyBulkReconcilers: {
               calendar: legacyCalendarSpy,
+              contacts: legacyContactsSpy,
             },
           }),
       });
       try {
+        expect(runtime.getSnapshot().activeWorkspace).toBeNull();
         const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
         const { storage, stores } = readySnap.activeWorkspace!;
+        expect(Object.isFrozen(stores.calendar)).toBe(true);
+        expect(Object.isFrozen(stores.contacts)).toBe(true);
 
         await fixture.seed(storage.cache);
         await fixture.assertSeeded(storage.cache, stores);
@@ -488,6 +525,7 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)'
         expect(reconcileRes.skipped).toBe(false);
         expect(reconcileRes.mailAffectedThreadIds).toEqual(fixture.expectedAffectedThreadIds);
         expect(legacyCalendarSpy).not.toHaveBeenCalled();
+        expect(legacyContactsSpy).not.toHaveBeenCalled();
 
         await fixture.assertEvicted(storage.cache, stores);
       } finally {
@@ -639,12 +677,27 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)'
       const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
       const { storage, stores } = readySnap.activeWorkspace!;
 
-      await upsertCachedContacts(storage.cache, [
+      await upsertCachedMailConversations(storage.cache, [
         {
-          contactId: 'cnt_diskfull_1',
-          addressBookId: 'ab_1',
-          displayName: 'DiskFull Target',
-          summary: { id: 'cnt_diskfull_1', display_name: 'DiskFull Target' },
+          threadId: 'thr_diskfull_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'DiskFull Target',
+          detail: {
+            id: 'thr_diskfull_1',
+            account_id: 'acc_1',
+            messages: [{ id: 'msg_diskfull_1', folder_id: 'fld_inbox' }],
+          },
+        },
+      ]);
+      await upsertCachedMailMessages(storage.cache, [
+        {
+          messageId: 'msg_diskfull_1',
+          threadId: 'thr_diskfull_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          summary: { id: 'msg_diskfull_1', subject: 'DiskFull Target' },
         },
       ]);
 
@@ -654,15 +707,15 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)'
       });
 
       // 1. Stateless reconcileSyncChanges: Phase 1 FTS chunk succeeds (tx #1), Phase 2 legacy
-      //    contacts delete hits SQLITE_FULL (tx #2) -> surfaces stoppedReason: 'disk_full' + onDiskFull!
+      //    mail bulk delete hits SQLITE_FULL (tx #2) -> surfaces stoppedReason: 'disk_full' + onDiskFull!
       faultySqlite.resetCounts();
       faultySqlite.failOnTransactionNumber(2, sqliteFullErr);
       const statelessRes = await stores.reconcileSyncChanges([
         {
           seq: 201,
-          pillar: 'contacts',
-          resource_type: 'contact',
-          resource_id: 'cnt_diskfull_1',
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: 'msg_diskfull_1',
           op: 'delete',
         },
       ]);
@@ -680,9 +733,9 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)'
         [
           {
             seq: 202,
-            pillar: 'contacts',
-            resource_type: 'contact',
-            resource_id: 'cnt_diskfull_1',
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_diskfull_1',
             op: 'delete',
           },
         ],
@@ -699,14 +752,15 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)'
       const recoveredRes = await stores.reconcileSyncChanges([
         {
           seq: 203,
-          pillar: 'contacts',
-          resource_type: 'contact',
-          resource_id: 'cnt_diskfull_1',
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: 'msg_diskfull_1',
           op: 'delete',
         },
       ]);
       expect(recoveredRes.ok).toBe(true);
-      expect(await getCachedContact(storage.cache, 'cnt_diskfull_1')).toBeNull();
+      expect(await getCachedMailMessage(storage.cache, 'msg_diskfull_1')).toBeNull();
+      expect(await getCachedMailConversation(storage.cache, 'thr_diskfull_1')).toBeNull();
     } finally {
       await runtime.dispose();
       await harness.cleanup();

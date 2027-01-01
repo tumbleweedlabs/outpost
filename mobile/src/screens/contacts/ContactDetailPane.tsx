@@ -29,6 +29,7 @@ import type { CapabilitySource } from '@/auth/capabilities';
 import { useMapsHandoff, type MapsHandoffDeps } from '@/calendar-primitives/maps-handoff';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
 } from '@/core';
@@ -43,6 +44,7 @@ import { AddToTasksSheet } from '@/screens/tasks/AddToTasksSheet';
 import { LinkedTasksSection } from '@/screens/tasks/LinkedTasksSection';
 import type { CacheStore } from '@/storage';
 import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
+import type { ContactsReadThroughStore } from '@/stores';
 import {
   ActionSheet,
   PersonAvatar,
@@ -112,6 +114,8 @@ export interface ContactDetailPaneProps {
   readonly groupsByBook: Readonly<Record<string, readonly GroupSummary[]>>;
   readonly apiClient: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  /** Optional Contacts read-through store override (defaults to `activeWorkspace?.stores?.contacts ?? null`). */
+  readonly contactsStore?: ContactsReadThroughStore | null;
   /** Explicit offline override (defaults to Workspace runtime `reachability.status === 'offline'`). */
   readonly isOffline?: boolean;
   /** True when rendered for a trashed contact (hides Mail VIP). */
@@ -238,6 +242,7 @@ export function ContactDetailPane({
   groupsByBook,
   apiClient,
   cacheStore,
+  contactsStore: contactsStoreProp,
   isOffline: isOfflineProp,
   trashed = false,
   busy = false,
@@ -259,6 +264,9 @@ export function ContactDetailPane({
   onOverlayStatusChange,
 }: ContactDetailPaneProps) {
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
+  const contactsStore =
+    contactsStoreProp !== undefined ? contactsStoreProp : (appStores?.contacts ?? null);
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const automaticCacheDir = activeWorkspace?.storage?.layout.automaticCacheDir;
@@ -293,8 +301,8 @@ export function ContactDetailPane({
   const detailQuery = useContactDetailQuery(
     apiClient,
     contactId,
-    cacheStore,
-    !isOffline || Boolean(cacheStore),
+    contactsStore,
+    !isOffline || Boolean(contactsStore),
     isOffline,
   );
 
@@ -606,7 +614,7 @@ export function ContactDetailPane({
       setGroupBusy(true);
       setActionError(null);
       try {
-        await updateContactGroupMembership(apiClient, group, 'add', contactId);
+        await updateContactGroupMembership(apiClient, group, 'add', contactId, contactsStore);
         await invalidateContactsQueries(queryClient);
       } catch (err) {
         setActionError(err instanceof Error ? err.message : 'Could not add to group.');
@@ -614,7 +622,7 @@ export function ContactDetailPane({
         setGroupBusy(false);
       }
     },
-    [apiClient, contactId, groupBusy, isOffline, isReadOnlyBook, queryClient],
+    [apiClient, contactId, contactsStore, groupBusy, isOffline, isReadOnlyBook, queryClient],
   );
 
   const handleRemoveGroup = useCallback(
@@ -625,7 +633,7 @@ export function ContactDetailPane({
       setGroupBusy(true);
       setActionError(null);
       try {
-        await updateContactGroupMembership(apiClient, group, 'remove', contactId);
+        await updateContactGroupMembership(apiClient, group, 'remove', contactId, contactsStore);
         await invalidateContactsQueries(queryClient);
       } catch (err) {
         setActionError(err instanceof Error ? err.message : 'Could not remove from group.');
@@ -633,7 +641,7 @@ export function ContactDetailPane({
         setGroupBusy(false);
       }
     },
-    [apiClient, contactId, groupBusy, isOffline, isReadOnlyBook, queryClient],
+    [apiClient, contactId, contactsStore, groupBusy, isOffline, isReadOnlyBook, queryClient],
   );
 
   const handleExportVCard = useCallback(async () => {
@@ -1602,6 +1610,7 @@ export function ContactDetailPane({
 interface OverlayContactRendererConfig {
   readonly getApiClient?: () => OutpostApiClient | null;
   readonly getCacheStore?: () => CacheStore | null;
+  readonly getContactsStore?: () => ContactsReadThroughStore | null;
   readonly onShowAllInMail?: (query: string) => void;
 }
 
@@ -1615,6 +1624,7 @@ function ContactOverlayView({
   const queryClient = useQueryClient();
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const isOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const apiClient = config?.getApiClient
@@ -1623,10 +1633,13 @@ function ContactOverlayView({
   const cacheStore = config?.getCacheStore
     ? config.getCacheStore()
     : (activeWorkspace?.storage?.cache ?? null);
+  const contactsStore = config?.getContactsStore
+    ? config.getContactsStore()
+    : (appStores?.contacts ?? null);
 
-  const booksQuery = useAddressBooksQuery(apiClient);
+  const booksQuery = useAddressBooksQuery(apiClient, { contactsStore, isOffline });
   const books = booksQuery.data ?? [];
-  const groupsQuery = useAllContactGroupsQuery(apiClient, books);
+  const groupsQuery = useAllContactGroupsQuery(apiClient, books, { contactsStore, isOffline });
   const groupsByBook = groupsQuery.data ?? {};
 
   const handleCopyToBook = useCallback(
@@ -1653,6 +1666,7 @@ function ContactOverlayView({
       groupsByBook={groupsByBook}
       apiClient={apiClient}
       cacheStore={cacheStore}
+      contactsStore={contactsStore}
       isOffline={isOffline}
       overlayMode
       onCopyToBook={handleCopyToBook}
