@@ -3547,9 +3547,7 @@ describe('Drive normalized replay cache projections onto stores.drive (#1744)', 
             headers: {
               'Tus-Resumable': '1.0.0',
               'Upload-Offset': String(tusOffset),
-              ...(finished
-                ? { 'X-Outpost-Item-Id': 'srv_file_tus_1', ETag: '"w-tus-1"' }
-                : {}),
+              ...(finished ? { 'X-Outpost-Item-Id': 'srv_file_tus_1', ETag: '"w-tus-1"' } : {}),
             },
           });
         }
@@ -3866,16 +3864,14 @@ describe('Drive normalized replay cache projections onto stores.drive (#1744)', 
         ),
       );
       const alphaNoteSearch = await harness.cacheStore.withDatabase((db) =>
-        db.getFirst<{ path: string }>(
-          'SELECT path FROM drive_search_items WHERE item_id = ?',
-          ['fil_alpha_note'],
-        ),
+        db.getFirst<{ path: string }>('SELECT path FROM drive_search_items WHERE item_id = ?', [
+          'fil_alpha_note',
+        ]),
       );
       const alphaNoteOffline = await harness.cacheStore.withDatabase((db) =>
-        db.getFirst<{ path: string }>(
-          'SELECT path FROM notes_offline_text WHERE note_id = ?',
-          ['fil_alpha_note'],
-        ),
+        db.getFirst<{ path: string }>('SELECT path FROM notes_offline_text WHERE note_id = ?', [
+          'fil_alpha_note',
+        ]),
       );
       expect(alphaNoteBulk?.path).toBe('/Archive/AlphaRenamed/readme.md');
       expect((JSON.parse(alphaNoteBulk!.item_json) as { path: string }).path).toBe(
@@ -4153,7 +4149,9 @@ describe('Drive normalized replay cache projections onto stores.drive (#1744)', 
 
       // Both 'drive' and 'notes' fences must block pre-trash writes for localId, serverId, and nested Note!
       expect(harness.storeCore.fences.isIdFenced('drive', localFolderId, preTrashToken)).toBe(true);
-      expect(harness.storeCore.fences.isIdFenced('drive', serverFolderId, preTrashToken)).toBe(true);
+      expect(harness.storeCore.fences.isIdFenced('drive', serverFolderId, preTrashToken)).toBe(
+        true,
+      );
       expect(harness.storeCore.fences.isIdFenced('drive', nestedFileId, preTrashToken)).toBe(true);
       expect(harness.storeCore.fences.isIdFenced('notes', nestedFileId, preTrashToken)).toBe(true);
 

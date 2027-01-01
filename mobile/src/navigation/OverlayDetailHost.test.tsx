@@ -3639,9 +3639,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     const unregister = registerLazyWave3OverlayRenderers({
       loadNoteOverlayPane: async () => ({ default: () => null }),
       loadDriveOverlayPreview: async () => ({
-        default: ({ item }) => (
-          <Text testID={`busy-lane-drive-pane-${item.id}`}>{item.name}</Text>
-        ),
+        default: ({ item }) => <Text testID={`busy-lane-drive-pane-${item.id}`}>{item.name}</Text>,
       }),
       apiClient,
       cacheStore: opened.store,

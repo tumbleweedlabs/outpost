@@ -1,8 +1,4 @@
-import {
-  LATEST_SEQ_HEADER,
-  parseLatestSeq,
-  type OutpostApiClient,
-} from '@outpost/api-client';
+import { LATEST_SEQ_HEADER, parseLatestSeq, type OutpostApiClient } from '@outpost/api-client';
 
 import {
   DriveRequestError,
@@ -43,10 +39,7 @@ import {
   writeCachedDriveViewSnapshotTx,
   type DriveSubtreeEvictionResult,
 } from './drive-sqlite';
-import {
-  filterWriteEligibleDriveItems,
-  type DriveWriteOrderTracker,
-} from './drive-write-epoch';
+import { filterWriteEligibleDriveItems, type DriveWriteOrderTracker } from './drive-write-epoch';
 
 export const DRIVE_RECURSIVE_DEFAULT_LIMIT = 500;
 export const DRIVE_RECURSIVE_MAX_LIMIT = 1000;
@@ -192,9 +185,7 @@ export interface DriveFetchOperations {
   readonly fetchTagged: (
     options: FetchDriveTaggedOptions,
   ) => Promise<DriveStoreFetchResult<DriveTaggedPage>>;
-  readonly fetchItem: (
-    options: FetchDriveItemOptions,
-  ) => Promise<DriveStoreFetchResult<DriveItem>>;
+  readonly fetchItem: (options: FetchDriveItemOptions) => Promise<DriveStoreFetchResult<DriveItem>>;
 }
 
 export type PersistDriveCacheWriteResult<T> =
@@ -1069,7 +1060,9 @@ export async function fetchDriveTagsInStore(
   const apiClient = selectApiClient(deps, options.client);
 
   const rawLimit = options.limit ?? DRIVE_TAGS_FETCH_LIMIT;
-  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.floor(rawLimit)) : DRIVE_TAGS_FETCH_LIMIT;
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.floor(rawLimit))
+    : DRIVE_TAGS_FETCH_LIMIT;
 
   const response = await apiClient.GET('/api/v1/drive/tags', {
     signal: options.signal,
@@ -1335,40 +1328,39 @@ export async function fetchDriveItemInStore(
         fences.fenceId('notes', cleanId, { atEpoch: fenceEpoch });
 
         const now = options.now ?? new Date().toISOString();
-        const persistedEviction = await persistDriveCacheWriteSafely<
-          DriveSubtreeEvictionResult | null
-        >(
-          deps,
-          DRIVE_DEFAULT_WRITE_LANE,
-          false,
-          async (scope) => {
-            let result: DriveSubtreeEvictionResult | null = null;
-            const outcome = await scope.runTransaction(async (tx) => {
-              result = null;
-              if (deps.writeOrder.isStale(cleanId, fenceEpoch)) {
-                return;
-              }
-              const evicted = await evictDriveSubtreeInTx(tx, [cleanId], { now });
-              const discoveredIds = dedupeDriveIds([
-                cleanId,
-                ...evicted.affectedDriveIds,
-                ...evicted.affectedNoteIds,
-              ]);
-              if (discoveredIds.length > 0) {
-                fences.fenceIds('drive', discoveredIds, { atEpoch: fenceEpoch });
-                fences.fenceIds('notes', discoveredIds, { atEpoch: fenceEpoch });
-              }
-              result = evicted;
-            });
-            return outcome.ok ? result : null;
-          },
-          {
-            expectedGeneration,
-            priority: resolveWritePriority(options, 'normal'),
-            diskFullGuard: options.diskFullGuard,
-            useFtsLane: true,
-          },
-        );
+        const persistedEviction =
+          await persistDriveCacheWriteSafely<DriveSubtreeEvictionResult | null>(
+            deps,
+            DRIVE_DEFAULT_WRITE_LANE,
+            false,
+            async (scope) => {
+              let result: DriveSubtreeEvictionResult | null = null;
+              const outcome = await scope.runTransaction(async (tx) => {
+                result = null;
+                if (deps.writeOrder.isStale(cleanId, fenceEpoch)) {
+                  return;
+                }
+                const evicted = await evictDriveSubtreeInTx(tx, [cleanId], { now });
+                const discoveredIds = dedupeDriveIds([
+                  cleanId,
+                  ...evicted.affectedDriveIds,
+                  ...evicted.affectedNoteIds,
+                ]);
+                if (discoveredIds.length > 0) {
+                  fences.fenceIds('drive', discoveredIds, { atEpoch: fenceEpoch });
+                  fences.fenceIds('notes', discoveredIds, { atEpoch: fenceEpoch });
+                }
+                result = evicted;
+              });
+              return outcome.ok ? result : null;
+            },
+            {
+              expectedGeneration,
+              priority: resolveWritePriority(options, 'normal'),
+              diskFullGuard: options.diskFullGuard,
+              useFtsLane: true,
+            },
+          );
 
         // Notify active prefetch observer strictly AFTER commit.
         if (

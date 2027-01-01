@@ -26,7 +26,6 @@ import {
   listRecentOpenedItems,
   openCacheDatabase,
   upsertCalendarSearchItems,
-  upsertDriveSearchItems,
   upsertMailSearchItems,
   upsertNotesOfflineText,
   type CacheStore,
@@ -497,17 +496,20 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
         modifiedAt: '2026-12-14T09:00:00Z',
       },
     ]);
-    await upsertDriveSearchItems(cacheStore, [
+    await stores.drive.upsertCachedItems([
       {
-        itemId: 'itm_drive_offline',
-        parentId: 'itm_dir_travel',
+        id: 'itm_drive_offline',
+        parent_id: 'itm_dir_travel',
         kind: 'file',
         name: 'boat-tickets.pdf',
         path: 'Travel/boat-tickets.pdf',
-        extension: 'pdf',
-        mediaType: 'application/pdf',
-        sizeBytes: 9_000,
+        mime_type: 'application/pdf',
+        size_bytes: 9_000,
         starred: true,
+        hidden: false,
+        tags: [],
+        modified_at: '2026-12-14T09:00:00Z',
+        write_etag: '"etag-drive-offline"',
       },
     ]);
 
@@ -556,6 +558,19 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
 
     // Nothing went to the network while offline.
     expect(getCalls.some((c) => c.url.endsWith('/search'))).toBe(false);
+
+    // Reconciling a Drive delete through `stores.reconcileSyncChanges` evicts both
+    // the bulk Drive item and its offline search hit atomically.
+    await stores.reconcileSyncChanges([
+      {
+        pillar: 'drive',
+        resource_type: 'item',
+        resource_id: 'itm_drive_offline',
+        op: 'delete',
+      },
+    ]);
+    expect(await stores.drive.readItem('itm_drive_offline')).toBeNull();
+    expect(await stores.search.searchDrive('tickets')).toEqual([]);
   });
 
   it('lists Calendars from this device in the Calendar picker while TanStack Query is offline', async () => {

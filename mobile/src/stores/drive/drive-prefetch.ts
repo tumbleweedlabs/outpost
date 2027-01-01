@@ -749,13 +749,7 @@ export async function prefetchDriveBackgroundInStore(
       linked.signal,
       makeAbortedBeforeStart,
       (runState) =>
-        runDriveBackgroundPrefetchSerialized(
-          deps,
-          options,
-          useRecursive,
-          linked.signal,
-          runState,
-        ),
+        runDriveBackgroundPrefetchSerialized(deps, options, useRecursive, linked.signal, runState),
     );
   } finally {
     linked.cleanup();
@@ -1404,11 +1398,7 @@ async function runDriveBackgroundPrefetchSerialized(
               (count, item) => count + (deletedDuringRun.has(item.id) ? 0 : 1),
               0,
             );
-            if (
-              pageOverflowed &&
-              res.cacheWrite.fencedDroppedCount > 0 &&
-              nonDeletedRawCount > 0
-            ) {
+            if (pageOverflowed && res.cacheWrite.fencedDroppedCount > 0 && nonDeletedRawCount > 0) {
               attemptDroppedByOverflow = true;
             }
             if (
@@ -1426,7 +1416,10 @@ async function runDriveBackgroundPrefetchSerialized(
               if (deletedDuringRun.has(item.id)) {
                 continue;
               }
-              if (!pageOverflowed && deps.core.fences.isIdFenced('drive', item.id, pageFenceToken)) {
+              if (
+                !pageOverflowed &&
+                deps.core.fences.isIdFenced('drive', item.id, pageFenceToken)
+              ) {
                 continue;
               }
               snapshot.set(item.id, item);
@@ -1730,11 +1723,7 @@ async function runDriveBackgroundPrefetchSerialized(
 
             if (folderPagesComplete) {
               completedThisFolder = true;
-              if (
-                !folderHadMissingStaleDrop &&
-                !skippedSweepDueToFenceDrop &&
-                !shouldStop()
-              ) {
+              if (!folderHadMissingStaleDrop && !skippedSweepDueToFenceDrop && !shouldStop()) {
                 const listedRes = await markDriveFolderListedInStore(projectionDeps, parentId, {
                   ...(lastFolderPageFenceToken !== undefined
                     ? { fenceToken: lastFolderPageFenceToken }

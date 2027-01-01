@@ -2136,9 +2136,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ]);
 
         // Surviving LIKE-sibling recent remained intact.
-        expect((await listRecentOpenedItems(h.cache)).map((r) => `${r.pillar}:${r.itemId}`)).toEqual(
-          ['drive:drv_bulk_like_sibling'],
-        );
+        expect(
+          (await listRecentOpenedItems(h.cache)).map((r) => `${r.pillar}:${r.itemId}`),
+        ).toEqual(['drive:drv_bulk_like_sibling']);
       } finally {
         await h.cleanup();
       }
@@ -2324,9 +2324,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         // Moved-away item (bulk `parent_id = fld_safe_other`) survived untouched!
         expect(await searchDriveOffline(h.cache, 'MovedAwayBfsToken')).toHaveLength(1);
         expect(h.core.fences.isIdFenced('drive', 'drv_bfs_moved_away', staleToken)).toBe(false);
-        expect((await listRecentOpenedItems(h.cache)).map((r) => `${r.pillar}:${r.itemId}`)).toEqual(
-          ['drive:drv_bfs_moved_away'],
-        );
+        expect(
+          (await listRecentOpenedItems(h.cache)).map((r) => `${r.pillar}:${r.itemId}`),
+        ).toEqual(['drive:drv_bfs_moved_away']);
       } finally {
         await h.cleanup();
       }
@@ -2656,10 +2656,10 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             drive: async (change, ctx) => {
               if (change.op === 'upsert') {
                 const nextParent = (change.parent_id ?? '').trim();
-                await ctx.tx.run(
-                  'UPDATE drive_cached_items SET parent_id = ? WHERE item_id = ?',
-                  [nextParent, change.resource_id],
-                );
+                await ctx.tx.run('UPDATE drive_cached_items SET parent_id = ? WHERE item_id = ?', [
+                  nextParent,
+                  change.resource_id,
+                ]);
                 await ctx.tx.run(
                   "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(parent_id, '') <> ?",
                   [change.resource_id, nextParent],
@@ -3268,7 +3268,13 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             kind: 'folder',
             name: 'BiOld',
             path: '/BiOld',
-            item: { id: 'fld_bi_old', parent_id: null, kind: 'folder', name: 'BiOld', path: '/BiOld' },
+            item: {
+              id: 'fld_bi_old',
+              parent_id: null,
+              kind: 'folder',
+              name: 'BiOld',
+              path: '/BiOld',
+            },
           },
           {
             itemId: 'fld_bi_dest',
@@ -3276,7 +3282,13 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             kind: 'folder',
             name: 'BiDest',
             path: '/BiDest',
-            item: { id: 'fld_bi_dest', parent_id: null, kind: 'folder', name: 'BiDest', path: '/BiDest' },
+            item: {
+              id: 'fld_bi_dest',
+              parent_id: null,
+              kind: 'folder',
+              name: 'BiDest',
+              path: '/BiDest',
+            },
           },
           {
             itemId: 'fld_bi_sub',
@@ -3428,7 +3440,13 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             kind: 'folder',
             name: 'SepOld',
             path: '/SepOld',
-            item: { id: 'fld_sep_old', parent_id: null, kind: 'folder', name: 'SepOld', path: '/SepOld' },
+            item: {
+              id: 'fld_sep_old',
+              parent_id: null,
+              kind: 'folder',
+              name: 'SepOld',
+              path: '/SepOld',
+            },
           },
           {
             itemId: 'drv_sep_to_dest',
@@ -3520,7 +3538,12 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             kind: 'file',
             name: 'BulkRootFile.pdf',
             path: '',
-            item: { id: 'drv_bulk_root_file', parent_id: null, kind: 'file', name: 'BulkRootFile.pdf' },
+            item: {
+              id: 'drv_bulk_root_file',
+              parent_id: null,
+              kind: 'file',
+              name: 'BulkRootFile.pdf',
+            },
           },
           {
             itemId: 'nt_bulk_root_note',
@@ -3528,7 +3551,12 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             kind: 'file',
             name: 'BulkRootNote.md',
             path: '',
-            item: { id: 'nt_bulk_root_note', parent_id: null, kind: 'file', name: 'BulkRootNote.md' },
+            item: {
+              id: 'nt_bulk_root_note',
+              parent_id: null,
+              kind: 'file',
+              name: 'BulkRootNote.md',
+            },
           },
         ]);
         await upsertDriveSearchItems(h.cache, [
@@ -3571,7 +3599,13 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             kind: 'folder',
             name: 'OwnedOld',
             path: '/OwnedOld',
-            item: { id: 'fld_owned_old', parent_id: null, kind: 'folder', name: 'OwnedOld', path: '/OwnedOld' },
+            item: {
+              id: 'fld_owned_old',
+              parent_id: null,
+              kind: 'folder',
+              name: 'OwnedOld',
+              path: '/OwnedOld',
+            },
           },
           {
             itemId: 'drv_moved_into_uncached',

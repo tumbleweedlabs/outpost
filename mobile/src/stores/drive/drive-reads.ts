@@ -361,7 +361,10 @@ async function readListedFolderIdSet(
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const rec = parsed as Record<string, unknown>;
         const data =
-          'data' in rec && typeof rec.cachedAt === 'string' && rec.data !== null && typeof rec.data === 'object'
+          'data' in rec &&
+          typeof rec.cachedAt === 'string' &&
+          rec.data !== null &&
+          typeof rec.data === 'object'
             ? (rec.data as Record<string, unknown>)
             : rec;
         if (typeof data.listedAt === 'string') {

@@ -3,10 +3,7 @@ import type { DriveItem } from '../../drive';
 import { createDiskFullGuard } from '../../storage/disk-full';
 import { createSyncReconcileCoordinator } from '../core/reconcile-coordinator';
 import type { StoreSyncChange } from '../core/types';
-import {
-  createStoreCoreTestContext,
-  type StoreCoreTestContext,
-} from '../core/test-harness';
+import { createStoreCoreTestContext, type StoreCoreTestContext } from '../core/test-harness';
 import {
   createDriveProjectionOperations,
   createDriveSyncReconcileDelegate,
@@ -91,7 +88,11 @@ async function seedNoteRow(ctx: StoreCoreTestContext, note: SeedNoteRow): Promis
 
 async function seedRecentOpened(
   ctx: StoreCoreTestContext,
-  entries: readonly { readonly pillar: 'drive' | 'notes'; readonly itemId: string; readonly title: string }[],
+  entries: readonly {
+    readonly pillar: 'drive' | 'notes';
+    readonly itemId: string;
+    readonly title: string;
+  }[],
 ): Promise<void> {
   await ctx.cache.withTransaction(async (tx) => {
     for (let i = 0; i < entries.length; i += 1) {
@@ -127,7 +128,12 @@ async function readRecentIds(
 async function readBulkRow(
   ctx: StoreCoreTestContext,
   itemId: string,
-): Promise<{ readonly item_id: string; readonly parent_id: string; readonly path: string; readonly item_json: string } | null> {
+): Promise<{
+  readonly item_id: string;
+  readonly parent_id: string;
+  readonly path: string;
+  readonly item_json: string;
+} | null> {
   return ctx.cache.withDatabase((db) =>
     db.getFirst<{
       readonly item_id: string;
@@ -143,16 +149,19 @@ async function readBulkRow(
 async function readSearchRow(
   ctx: StoreCoreTestContext,
   itemId: string,
-): Promise<{ readonly item_id: string; readonly parent_id: string | null; readonly path: string; readonly etag: string | null } | null> {
+): Promise<{
+  readonly item_id: string;
+  readonly parent_id: string | null;
+  readonly path: string;
+  readonly etag: string | null;
+} | null> {
   return ctx.cache.withDatabase((db) =>
     db.getFirst<{
       readonly item_id: string;
       readonly parent_id: string | null;
       readonly path: string;
       readonly etag: string | null;
-    }>('SELECT item_id, parent_id, path, etag FROM drive_search_items WHERE item_id = ?', [
-      itemId,
-    ]),
+    }>('SELECT item_id, parent_id, path, etag FROM drive_search_items WHERE item_id = ?', [itemId]),
   );
 }
 
@@ -324,7 +333,9 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
 
       expect(await readDriveItemFromStore(h.env.core, fencedId)).toBeNull();
       expect(await readDriveItemFromStore(h.env.core, 'drv_under_fenced')).toBeNull();
-      expect((await readDriveItemFromStore(h.env.core, 'drv_stale_target'))?.name).toBe('Fresh.txt');
+      expect((await readDriveItemFromStore(h.env.core, 'drv_stale_target'))?.name).toBe(
+        'Fresh.txt',
+      );
       expect((await readDriveItemFromStore(h.env.core, 'drv_dup'))?.name).toBe('NewDup.txt');
       expect(await searchDriveFtsItemIds(h.env, 'NewDup')).toEqual(['drv_dup']);
 
@@ -599,7 +610,11 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
       const staleGen = h.env.core.queue.captureGeneration();
       await h.env.cache.rebuild();
       const staleRes = await h.ops.evictSubtree(['drv_x'], { expectedGeneration: staleGen });
-      expect(staleRes).toMatchObject({ ok: false, skipped: true, stoppedReason: 'stale_generation' });
+      expect(staleRes).toMatchObject({
+        ok: false,
+        skipped: true,
+        stoppedReason: 'stale_generation',
+      });
       expect(h.tombstoneNotifications).toHaveLength(0);
 
       // SQLite failure rolls back and does NOT notify observer.
@@ -1982,7 +1997,12 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
           etag: '"fs-1"',
         },
         { pillar: 'drive', resource_type: 'storage', op: 'upsert', resource_id: 'quota_1' },
-        { pillar: 'drive', resource_type: 'trash_item', op: 'delete', resource_id: 'drv_file_same' },
+        {
+          pillar: 'drive',
+          resource_type: 'trash_item',
+          op: 'delete',
+          resource_id: 'drv_file_same',
+        },
       ]);
       expect(res1.ok).toBe(true);
       expect(await isDriveFolderTreeDirty(h.env.cache)).toBe(false);
@@ -2354,7 +2374,9 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
       }
       expect(await readSearchRow(h.env, 'drv_sep_grandchild')).not.toBeNull();
       expect(await readNoteRow(h.env, 'nt_sep_grandchild')).not.toBeNull();
-      expect(h.env.core.fences.isIdFenced('notes', 'nt_sep_grandchild', preBatch2Token)).toBe(false);
+      expect(h.env.core.fences.isIdFenced('notes', 'nt_sep_grandchild', preBatch2Token)).toBe(
+        false,
+      );
       expect(await readRecentIds(h.env, 'drive')).toEqual(['drv_sep_file', 'drv_sep_grandchild']);
       expect(await readRecentIds(h.env, 'notes')).toEqual(['nt_sep_grandchild']);
       expect(
@@ -2382,7 +2404,13 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
       h.env.sqlite.failNextTransaction(new Error('SQLITE_FULL: disk full during chunk'));
       const res = await coordinator.reconcileSyncChanges([
         { pillar: 'drive', resource_type: 'item', op: 'delete', resource_id: 'drv_rb_1' },
-        { pillar: 'drive', resource_type: 'item', op: 'upsert', resource_id: 'drv_rb_2', etag: '"e2"' },
+        {
+          pillar: 'drive',
+          resource_type: 'item',
+          op: 'upsert',
+          resource_id: 'drv_rb_2',
+          etag: '"e2"',
+        },
       ]);
       expect(res.ok).toBe(false);
       expect(res.stoppedReason).toBe('disk_full');
@@ -2421,9 +2449,25 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
       const preToken = h.env.core.fences.captureFetchToken();
       const res = await coordinator.reconcileSyncChanges([
         { pillar: 'drive', resource_type: 'item', op: 'delete', resource_id: 'drv_restored' },
-        { pillar: 'drive', resource_type: 'item', op: 'upsert', resource_id: 'drv_restored', etag: '"r2"' },
-        { pillar: 'drive', resource_type: 'trash_item', op: 'upsert', resource_id: 'fld_purge_trash' },
-        { pillar: 'drive', resource_type: 'trash_item', op: 'delete', resource_id: 'fld_purge_trash' },
+        {
+          pillar: 'drive',
+          resource_type: 'item',
+          op: 'upsert',
+          resource_id: 'drv_restored',
+          etag: '"r2"',
+        },
+        {
+          pillar: 'drive',
+          resource_type: 'trash_item',
+          op: 'upsert',
+          resource_id: 'fld_purge_trash',
+        },
+        {
+          pillar: 'drive',
+          resource_type: 'trash_item',
+          op: 'delete',
+          resource_id: 'fld_purge_trash',
+        },
       ]);
       expect(res.ok).toBe(true);
 

@@ -230,8 +230,7 @@ function isPathUnderFolderCanonical(candidatePath: string, folderPath: string): 
     return false;
   }
   return (
-    canonicalCandidate === canonicalFolder ||
-    canonicalCandidate.startsWith(`${canonicalFolder}/`)
+    canonicalCandidate === canonicalFolder || canonicalCandidate.startsWith(`${canonicalFolder}/`)
   );
 }
 
@@ -1063,10 +1062,10 @@ async function hasDirectChildrenOutsidePathTx(
     readonly note_id: string;
     readonly note_folder_id: string | null;
     readonly path: string;
-  }>('SELECT note_id, note_folder_id, path FROM notes_offline_text WHERE parent_id = ? OR note_folder_id = ?', [
-    folderId,
-    folderId,
-  ]);
+  }>(
+    'SELECT note_id, note_folder_id, path FROM notes_offline_text WHERE parent_id = ? OR note_folder_id = ?',
+    [folderId, folderId],
+  );
   for (const row of noteChildren) {
     const bulkOverride = await tx.getFirst<{ readonly parent_id: string }>(
       'SELECT parent_id FROM drive_cached_items WHERE item_id = ?',
@@ -2140,10 +2139,8 @@ export function createDriveProjectionOperations(
   deps: DriveProjectionsReconcileDeps,
 ): DriveProjectionOperations {
   return Object.freeze({
-    upsertCachedItems: (
-      items: readonly DriveItem[],
-      options?: UpsertCachedDriveItemsOptions,
-    ) => upsertCachedDriveItemsInStore(deps, items, options),
+    upsertCachedItems: (items: readonly DriveItem[], options?: UpsertCachedDriveItemsOptions) =>
+      upsertCachedDriveItemsInStore(deps, items, options),
     projectReplayedItem: (item: DriveItem, options: ProjectReplayedDriveItemOptions) =>
       projectReplayedDriveItemInStore(deps, item, options),
     evictSubtree: (ids: readonly string[] | string, options?: EvictDriveSubtreeOptions) =>

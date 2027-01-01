@@ -28,7 +28,8 @@ function jsonResponse(
 
 function makeDriveItem(overrides: Partial<DriveItem> & { readonly id: string }): DriveItem {
   const kind = overrides.kind ?? 'file';
-  const name = overrides.name ?? (kind === 'folder' ? `Folder ${overrides.id}` : `${overrides.id}.txt`);
+  const name =
+    overrides.name ?? (kind === 'folder' ? `Folder ${overrides.id}` : `${overrides.id}.txt`);
   return {
     id: overrides.id,
     kind,
@@ -412,7 +413,10 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
         const url = new URL(
           typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
         );
-        if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
+        if (
+          url.pathname === '/api/v1/drive/items' &&
+          url.searchParams.get('recursive') === 'true'
+        ) {
           const cursor = url.searchParams.get('cursor');
           if (cursor === 'p2') {
             return jsonResponse(makeDriveListing([sharedItemA, survivingItemA]), 200, {
@@ -448,7 +452,10 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
         const url = new URL(
           typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
         );
-        if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
+        if (
+          url.pathname === '/api/v1/drive/items' &&
+          url.searchParams.get('recursive') === 'true'
+        ) {
           const cursor = url.searchParams.get('cursor');
           if (cursor === 'p2') {
             return jsonResponse(makeDriveListing([sharedItemB2]), 200, {

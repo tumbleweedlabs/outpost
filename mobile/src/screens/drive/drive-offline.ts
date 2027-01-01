@@ -2,7 +2,8 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
-import { useOptionalActiveWorkspace, useSeedQueryFromCache } from '@/core';
+import { useOptionalActiveWorkspace } from '../../core/runtime-react';
+import { useSeedQueryFromCache } from '../../core/use-seed-query-from-cache';
 import {
   DRIVE_PENDING_ACTIONS,
   type DriveFileCreatePayload,

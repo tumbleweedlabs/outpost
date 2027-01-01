@@ -21,7 +21,6 @@ import {
   openMobileStorage,
   recordRecentOpenedItem,
   type CacheStore,
-  upsertDriveItemsFromListing,
   upsertMailMessagesFromSummaries,
 } from '../../src/storage';
 import {
@@ -720,6 +719,11 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       bytes: new TextEncoder().encode('date,miles\n2026-12-20,14\n'),
       parentId: projectsFolder.id,
     });
+    const trashDriveFile = await uploadDriveFile(server, session, {
+      name: 'Old-Zeppelin-Manifest.pdf',
+      bytes: new TextEncoder().encode('%PDF-1.4 old manifest'),
+      parentId: projectsFolder.id,
+    });
 
     // Also seed real Tasks (1 surviving, 1 to delete) to verify Tasks + search + sync-reconcile
     // route cleanly through `stores.tasks`, `stores.search`, and `stores.reconcileSyncChanges`.
@@ -767,7 +771,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       await storage.close();
     });
 
-    // Hydrate Mail, Notes, Drive, and Tasks (Tasks via stores.tasks) into cache.db FTS5!
+    // Hydrate Mail, Notes, Drive (via stores.drive), and Tasks (via stores.tasks) into cache.db!
     await upsertMailMessagesFromSummaries(storage.cache, syncedMessages);
 
     const hydrator = createOfflineNotesHydrator({
@@ -777,21 +781,16 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     });
     await hydrator.hydrateAll();
 
-    const rootListing = requireData(
-      await session.apiClient.GET('/api/v1/drive/items', { params: { query: { limit: 100 } } }),
-    );
-    const maritimeListing = requireData(
-      await session.apiClient.GET('/api/v1/drive/items', {
-        params: { query: { parent_id: projectsFolder.id, limit: 100 } },
-      }),
-    );
-    await upsertDriveItemsFromListing(storage.cache, [
-      ...(rootListing.items ?? []),
-      ...(maritimeListing.items ?? []),
-    ]);
+    await stores.drive.fetchListing({ view: 'folder', folderId: null, limit: 100 });
+    await stores.drive.fetchListing({ view: 'folder', folderId: projectsFolder.id, limit: 100 });
 
     await stores.tasks.fetchStages({ timezone: 'UTC' });
     await stores.tasks.fetchView({ view: 'all', timezone: 'UTC' });
+
+    // Verify stores.drive populated bulk cache alongside FTS5 search.
+    assert.equal((await stores.drive.readItem(chartFile.item.id))?.id, chartFile.item.id);
+    assert.equal((await stores.drive.readItem(moveFile.item.id))?.parent_id, projectsFolder.id);
+    assert.equal((await stores.drive.readItem(trashDriveFile.item.id))?.id, trashDriveFile.item.id);
 
     // Verify Mail snippet ("boat"), Notes full text + tags, Drive names/paths/tags, and Tasks all match via stores.search!
     const boatMailHits = await stores.search.searchMail('boat');
@@ -830,15 +829,24 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       [trashNote.id],
     );
     assert.deepEqual(
+      unifiedBefore.drive.map((d) => d.itemId),
+      [trashDriveFile.item.id],
+    );
+    assert.deepEqual(
       unifiedBefore.tasks.map((taskHit) => taskHit.taskId),
       [deleteTask.id],
     );
 
-    // Record recently opened items for the note and task we are about to trash/delete.
+    // Record recently opened items for the note, Drive file, and task we are about to trash/delete.
     await recordRecentOpenedItem(storage.cache, {
       pillar: 'notes',
       itemId: trashNote.id,
       title: 'Old Charter',
+    });
+    await recordRecentOpenedItem(storage.cache, {
+      pillar: 'drive',
+      itemId: trashDriveFile.item.id,
+      title: 'Old-Zeppelin-Manifest.pdf',
     });
     await recordRecentOpenedItem(storage.cache, {
       pillar: 'tasks',
@@ -860,14 +868,15 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       params: { path: { id: keepNote.id } },
       body: { pinned: false },
     });
-    // (b) Move trashNote to Trash -> must evict from notes_offline_text + notes_search_fts + recent_opened_items!
+    // (b) Move trashNote + trashDriveFile to Trash -> must evict from notes_offline_text,
+    //     drive_cached_items, drive_search_items, FTS5, and recent_opened_items atomically!
     const trashRes = await fetch(`${server.baseUrl}/api/v1/drive/trash`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${session.accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ item_ids: [trashNote.id] }),
+      body: JSON.stringify({ item_ids: [trashNote.id, trashDriveFile.item.id] }),
     });
     assert.equal(trashRes.status, 204, await trashRes.text());
     // (c) Move moveFile to Archive folder -> must evict stale path row from drive_search_items + drive_search_fts!
@@ -901,19 +910,23 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     assert.equal(delta.status, 'caught_up');
     assert.ok(delta.changesApplied > 0);
 
-    // Verify all 4 delta reconciliation outcomes via stores.search & stores.tasks:
+    // Verify all 4 delta reconciliation outcomes via stores.search, stores.drive & stores.tasks:
     assert.equal((await getOfflineNoteText(storage.cache, keepNote.id))?.pinned, false);
     assert.equal(await getOfflineNoteText(storage.cache, trashNote.id), null);
     assert.deepEqual(await stores.search.searchNotes('zeppelin'), []);
+    assert.equal(await stores.drive.readItem(trashDriveFile.item.id), null);
+    assert.deepEqual(await stores.search.searchDrive('zeppelin'), []);
     assert.deepEqual(await stores.search.searchDrive('Relocated Logbook'), []);
+    assert.equal((await stores.drive.readItem(moveFile.item.id))?.parent_id, archiveFolder.id);
     assert.deepEqual(await stores.search.searchTasks('zeppelin'), []);
     assert.equal(await stores.tasks.readTask(deleteTask.id), null);
     assert.deepEqual(await listRecentOpenedItems(storage.cache), []);
-    // Untouched items stay searchable offline and cached in stores.tasks.
+    // Untouched items stay searchable offline and cached in stores.drive and stores.tasks.
     assert.deepEqual(
       (await stores.search.searchDrive('Puget')).map((h) => h.itemId),
       [chartFile.item.id],
     );
+    assert.equal((await stores.drive.readItem(chartFile.item.id))?.id, chartFile.item.id);
     assert.deepEqual(
       (await stores.search.searchTasks('bilge pump')).map((h) => h.taskId),
       [keepTask.id],
