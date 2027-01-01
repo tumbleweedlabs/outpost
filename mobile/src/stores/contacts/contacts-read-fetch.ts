@@ -130,11 +130,28 @@ export interface FetchContactDetailOptions extends ContactsStoreFetchOptions {
   readonly contactId: string;
 }
 
+export interface ContactsIndexInvalidationTracker {
+  readonly getVersion: () => number;
+  readonly bump: () => number;
+}
+
+export function createContactsIndexInvalidationTracker(): ContactsIndexInvalidationTracker {
+  let version = 0;
+  return {
+    getVersion: () => version,
+    bump: () => {
+      version += 1;
+      return version;
+    },
+  };
+}
+
 export interface ContactsReadFetchDeps {
   readonly core: StoreCoreBundle;
   readonly apiClient: OutpostApiClient;
   readonly backgroundApiClient: OutpostApiClient;
   readonly onBackgroundError?: (error: unknown) => void;
+  readonly indexInvalidation?: ContactsIndexInvalidationTracker;
 }
 
 export interface DeleteAffectedIndexKeysOptions {
@@ -142,6 +159,7 @@ export interface DeleteAffectedIndexKeysOptions {
   readonly groupIds?: readonly string[];
   readonly includeAll?: boolean;
   readonly dropAllIndexes?: boolean;
+  readonly onIndexInvalidated?: () => void;
 }
 
 export interface EvictContactsInTxOptions {
@@ -149,6 +167,7 @@ export interface EvictContactsInTxOptions {
   readonly fences: TombstoneFenceRegistry;
   readonly fenceEpoch?: FenceToken;
   readonly shouldFenceId?: (contactId: string) => boolean;
+  readonly onIndexInvalidated?: () => void;
 }
 
 export interface EvictContactsInTxResult {
@@ -546,6 +565,7 @@ export async function deleteAffectedCachedIndexKeysTx(
   tx: SqliteTransaction,
   options: DeleteAffectedIndexKeysOptions,
 ): Promise<number> {
+  options.onIndexInvalidated?.();
   let deleted = 0;
 
   if (options.dropAllIndexes) {
@@ -1007,8 +1027,15 @@ export async function evictContactsInTx(
   const indexKeysDeleted = await deleteAffectedCachedIndexKeysTx(
     tx,
     affectedBookIds.size > 0
-      ? { includeAll: true, addressBookIds: [...affectedBookIds] }
-      : { dropAllIndexes: true },
+      ? {
+          includeAll: true,
+          addressBookIds: [...affectedBookIds],
+          onIndexInvalidated: options.onIndexInvalidated,
+        }
+      : {
+          dropAllIndexes: true,
+          onIndexInvalidated: options.onIndexInvalidated,
+        },
   );
 
   return {
@@ -1564,6 +1591,7 @@ export async function fetchContactsIndexInStore(
   const { queue, fences } = deps.core;
   const expectedGeneration = queue.captureGeneration();
   const fetchToken = fences.captureFetchToken();
+  const capturedIndexVersion = deps.indexInvalidation?.getVersion() ?? 0;
   const apiClient = selectApiClient(deps, options.client);
 
   let index: ContactsIndex;
@@ -1599,8 +1627,11 @@ export async function fetchContactsIndexInStore(
   const isTargetFenced = () =>
     (targetBookId !== null && fences.isIdFenced('contacts', targetBookId, fetchToken)) ||
     (targetGroupId !== null && fences.isIdFenced('contacts', targetGroupId, fetchToken));
+  const isInvalidatedInFlight = () =>
+    deps.indexInvalidation !== undefined &&
+    deps.indexInvalidation.getVersion() !== capturedIndexVersion;
 
-  if (options.signal?.aborted || isTargetFenced()) {
+  if (options.signal?.aborted || isTargetFenced() || isInvalidatedInFlight()) {
     return { data: index, latestSeq, cacheCommitted: false, cacheWriteOutcome: 'skipped' };
   }
 
@@ -1614,7 +1645,7 @@ export async function fetchContactsIndexInStore(
     options.backgroundCacheWrite,
     async (scope) => {
       const outcome = await scope.runTransaction(async (tx) => {
-        if (isTargetFenced()) {
+        if (isTargetFenced() || isInvalidatedInFlight()) {
           return false;
         }
         await writeCacheValueEnvelopeTx(tx, indexKey, index, { now });
@@ -1795,9 +1826,11 @@ export async function fetchContactDetailInStore(
     latestSeq = formatLatestSeq(extractLatestSeq(res.response));
   } catch (err) {
     if (isAPIError(err) && err.status === 404 && cleanContactId) {
-      // Synchronously fence BEFORE enqueueing eviction so any concurrent in-flight
-      // fetch captured prior to this 404 is blocked from resurrecting the Contact.
+      // Synchronously fence and bump index invalidation BEFORE enqueueing eviction
+      // so any concurrent in-flight fetch or index request captured prior to this
+      // 404 is blocked from resurrecting the Contact or caching stale counts.
       const fenceEpoch = fences.fenceId('contacts', cleanContactId);
+      deps.indexInvalidation?.bump();
       await persistCacheWriteSafely(
         deps,
         'contacts:evict',
@@ -1808,6 +1841,7 @@ export async function fetchContactDetailInStore(
               contactIds: [cleanContactId],
               fences,
               fenceEpoch,
+              onIndexInvalidated: deps.indexInvalidation?.bump,
             }),
           );
         },

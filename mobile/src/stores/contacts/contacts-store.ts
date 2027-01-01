@@ -2,14 +2,45 @@ import type { OutpostApiClient } from '@outpost/api-client';
 
 import type {
   AddressBook,
+  ContactDetail,
   ContactDetailResult,
   ContactPageResult,
   ContactsIndex,
   GroupSummary,
 } from '../../contacts';
 import type { StoreCoreBundle } from '../core/index';
+import type { StoreSyncReconcileDelegate } from '../core/reconcile-coordinator';
 import type { FenceToken } from '../core/tombstone-fence';
 import {
+  createContactsSyncReconcileDelegate,
+  evictAddressBookInStore,
+  evictContactsInStore,
+  projectContactMoveInStore,
+  projectGroupMembershipInStore,
+  reconcileObservedContactsInStore,
+  removeGroupInStore,
+  setGroupMembersInStore,
+  upsertContactFromDetailInStore,
+  type ContactGroupMembershipAction,
+  type EvictAddressBookOptions,
+  type EvictAddressBookResult,
+  type EvictContactsOptions,
+  type EvictContactsResult,
+  type ProjectContactMoveOptions,
+  type ProjectContactMoveResult,
+  type ProjectGroupMembershipOptions,
+  type ProjectGroupMembershipResult,
+  type ReconcileObservedContactsOptions,
+  type ReconcileObservedContactsResult,
+  type RemoveContactGroupOptions,
+  type RemoveContactGroupResult,
+  type SetGroupMembersOptions,
+  type SetGroupMembersResult,
+  type UpsertContactFromDetailOptions,
+  type UpsertContactFromDetailResult,
+} from './contacts-projections-reconcile';
+import {
+  createContactsIndexInvalidationTracker,
   fetchAddressBooksInStore,
   fetchContactDetailInStore,
   fetchContactsIndexInStore,
@@ -78,6 +109,48 @@ export interface ContactsReadThroughStore {
   readonly fetchContactDetail: (
     options: FetchContactDetailOptions,
   ) => Promise<ContactsStoreFetchResult<ContactDetailResult>>;
+
+  // Local projections & eviction
+  readonly upsertFromDetail: (
+    card: ContactDetail,
+    etag: string,
+    options?: UpsertContactFromDetailOptions,
+  ) => Promise<UpsertContactFromDetailResult>;
+  readonly evictContacts: (
+    contactIds: readonly string[],
+    options?: EvictContactsOptions,
+  ) => Promise<EvictContactsResult>;
+  readonly evictAddressBook: (
+    bookId: string,
+    options?: EvictAddressBookOptions,
+  ) => Promise<EvictAddressBookResult>;
+  readonly removeGroup: (
+    groupId: string,
+    options?: RemoveContactGroupOptions,
+  ) => Promise<RemoveContactGroupResult>;
+  readonly projectContactMove: (
+    contactIds: readonly string[],
+    destinationBookId: string,
+    options?: ProjectContactMoveOptions,
+  ) => Promise<ProjectContactMoveResult>;
+  readonly projectGroupMembership: (
+    groupId: string,
+    contactIds: readonly string[],
+    action: ContactGroupMembershipAction,
+    options?: ProjectGroupMembershipOptions,
+  ) => Promise<ProjectGroupMembershipResult>;
+  readonly setGroupMembers: (
+    groupId: string,
+    memberContactIds: readonly string[],
+    options?: SetGroupMembersOptions,
+  ) => Promise<SetGroupMembersResult>;
+  readonly reconcileObservedContacts: (
+    observedIds: readonly string[],
+    options?: ReconcileObservedContactsOptions,
+  ) => Promise<ReconcileObservedContactsResult>;
+
+  // Delta-sync reconciliation delegate (runs inside SyncReconcileCoordinator's tx)
+  readonly reconcileSyncChanges: StoreSyncReconcileDelegate;
 }
 
 /**
@@ -87,12 +160,20 @@ export interface ContactsReadThroughStore {
 export function createContactsReadThroughStore(
   deps: ContactsReadThroughStoreDeps,
 ): ContactsReadThroughStore {
+  const indexInvalidation = createContactsIndexInvalidationTracker();
   const readFetchDeps = {
     core: deps.core,
     apiClient: deps.apiClient,
     backgroundApiClient: deps.backgroundApiClient,
+    indexInvalidation,
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };
+  const projectionsDeps = {
+    core: deps.core,
+    indexInvalidation,
+    ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
+  };
+  const reconcileSyncChanges = createContactsSyncReconcileDelegate(projectionsDeps);
 
   return Object.freeze({
     captureFenceToken: () => deps.core.fences.captureFetchToken(),
@@ -118,5 +199,39 @@ export function createContactsReadThroughStore(
       fetchContactsPageInStore(readFetchDeps, options),
     fetchContactDetail: (options: FetchContactDetailOptions) =>
       fetchContactDetailInStore(readFetchDeps, options),
+
+    upsertFromDetail: (
+      card: ContactDetail,
+      etag: string,
+      options?: UpsertContactFromDetailOptions,
+    ) => upsertContactFromDetailInStore(projectionsDeps, card, etag, options),
+    evictContacts: (contactIds: readonly string[], options?: EvictContactsOptions) =>
+      evictContactsInStore(projectionsDeps, contactIds, options),
+    evictAddressBook: (bookId: string, options?: EvictAddressBookOptions) =>
+      evictAddressBookInStore(projectionsDeps, bookId, options),
+    removeGroup: (groupId: string, options?: RemoveContactGroupOptions) =>
+      removeGroupInStore(projectionsDeps, groupId, options),
+    projectContactMove: (
+      contactIds: readonly string[],
+      destinationBookId: string,
+      options?: ProjectContactMoveOptions,
+    ) => projectContactMoveInStore(projectionsDeps, contactIds, destinationBookId, options),
+    projectGroupMembership: (
+      groupId: string,
+      contactIds: readonly string[],
+      action: ContactGroupMembershipAction,
+      options?: ProjectGroupMembershipOptions,
+    ) => projectGroupMembershipInStore(projectionsDeps, groupId, contactIds, action, options),
+    setGroupMembers: (
+      groupId: string,
+      memberContactIds: readonly string[],
+      options?: SetGroupMembersOptions,
+    ) => setGroupMembersInStore(projectionsDeps, groupId, memberContactIds, options),
+    reconcileObservedContacts: (
+      observedIds: readonly string[],
+      options?: ReconcileObservedContactsOptions,
+    ) => reconcileObservedContactsInStore(projectionsDeps, observedIds, options),
+
+    reconcileSyncChanges,
   });
 }
