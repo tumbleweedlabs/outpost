@@ -781,7 +781,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           });
           return createTestMobileAppStores({
             mail: { kind: 'mail' },
-            notes: { kind: 'notes' },
+            notes: {
+              readNote: async () => null,
+            },
           });
         },
       });
