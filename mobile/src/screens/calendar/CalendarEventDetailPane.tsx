@@ -82,6 +82,7 @@ import {
 import {
   CapabilityGateNotice,
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
 } from '@/core';
@@ -466,6 +467,8 @@ export function CalendarEventDetailPane({
 }: CalendarEventDetailPaneProps) {
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
+  const calendarStore = appStores?.calendar ?? null;
   const authState = useOptionalWorkspaceSelector((s) => s.authState);
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
@@ -517,17 +520,15 @@ export function CalendarEventDetailPane({
   const [deletedDocScopeKey, setDeletedDocScopeKey] = useState<string | null>(null);
   const isDeletedScope = deletedDocScopeKey === docScopeKey;
 
-  const detailCacheStore = activeWorkspace?.storage?.cache ?? null;
-
   const detailQuery = useCalendarEventDetailQuery(apiClient, resolvedEventId, {
     recurrenceId: resolvedRecurrenceId,
-    cacheStore: detailCacheStore,
+    calendarStore,
     isOffline,
     enabled: Boolean(
-      (apiClient || detailCacheStore) &&
+      (apiClient || calendarStore) &&
       resolvedEventId &&
       !providedDocument &&
-      (!isOffline || Boolean(detailCacheStore)) &&
+      (!isOffline || Boolean(calendarStore)) &&
       !isDeletedScope,
     ),
   });

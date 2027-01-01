@@ -30,7 +30,8 @@ import {
   addCivilDays,
   fetchCalendars,
   isValidCivilDate,
-  wallClockToInstant,
+  type CalendarEventDocument,
+  type CalendarOccurrencesRangeResult,
   type CalendarResource,
   type ServerPreferences,
 } from '@/calendar-primitives';
@@ -49,22 +50,20 @@ import {
 import {
   buildStorageLayout,
   createExpoTextFileStore,
-  getCachedCalendarEvent,
   joinStoragePath,
-  listCachedCalendarOccurrences,
-  replaceCachedCalendarOccurrencesInRange,
-  runWithDiskFullGuard,
-  upsertCachedCalendarOccurrences,
-  upsertCalendarOccurrences,
   type CacheStore,
   type NormalizedStorageScope,
-  type SqliteRow,
   type StorageLayout,
   type StorageRootPaths,
   type StorageScope,
   type TextFileStore,
 } from '@/storage';
-import type { TasksReadThroughStore } from '@/stores';
+import {
+  CALENDAR_CACHED_BIRTHDAYS_KEY,
+  CALENDAR_CACHED_CALENDARS_KEY,
+  type CalendarReadThroughStore,
+  type TasksReadThroughStore,
+} from '@/stores';
 import {
   runUpstreamSyncAndWaitForJobs,
   type MobileSyncEngine,
@@ -84,41 +83,18 @@ import {
 } from './calendar-projection';
 
 import {
-  CALENDAR_CACHED_BIRTHDAYS_KEY,
-  CALENDAR_CACHED_CALENDARS_KEY,
-  CALENDAR_QUERY_KEYS,
-  fetchBirthdayOccurrencesRange,
-  fetchCalendarEventDetail,
-  readCachedBirthdaysFromDb,
-  readCachedCalendarsFromDb,
-  scheduleOrAwaitCalendarCacheWrite,
-  toCalendarCachedOccurrenceInput,
-  writeCachedBirthdaysToDb,
-  writeCachedCalendarsToDb,
-  type CalendarEventDocument,
-  type CalendarOccurrencesRangeResult,
-  type FetchBirthdayOccurrencesRangeOptions,
-} from './calendar-cache';
-import {
   fetchCalendarCollectionTrashListIfSupported,
   supportsCalendarTrash,
   type CalendarCollectionTrashListBody,
 } from './calendar-collection-trash';
+import { CALENDAR_QUERY_KEYS } from './query-keys';
 
 export {
   CALENDAR_CACHED_BIRTHDAYS_KEY,
   CALENDAR_CACHED_CALENDARS_KEY,
   CALENDAR_QUERY_KEYS,
-  fetchBirthdayOccurrencesRange,
-  fetchCalendarEventDetail,
-  readCachedBirthdaysFromDb,
-  readCachedCalendarsFromDb,
-  toCalendarCachedOccurrenceInput,
-  writeCachedBirthdaysToDb,
-  writeCachedCalendarsToDb,
   type CalendarEventDocument,
   type CalendarOccurrencesRangeResult,
-  type FetchBirthdayOccurrencesRangeOptions,
 };
 
 export {
@@ -185,6 +161,12 @@ const MAX_OCCURRENCE_CHUNK_DAYS = 90;
 const MAX_BATCHED_OCCURRENCE_CHUNK_DAYS = 370;
 /** Page limit on batched `/api/v1/calendar/occurrences` requests (`calendar_occurrence_batch`). */
 const BATCHED_OCCURRENCE_PAGE_LIMIT = 1000;
+/** Max inclusive span per legacy `/api/v1/calendar/birthdays` request (legacy API limit is 61 days after `from`). */
+const MAX_BIRTHDAY_CHUNK_DAYS = 60;
+/** Max inclusive span per batched `/api/v1/calendar/birthdays` request (`calendar_occurrence_batch`, 370 inclusive days). */
+const MAX_BATCHED_BIRTHDAY_CHUNK_DAYS = 369;
+/** Page limit on batched `/api/v1/calendar/birthdays` requests (`calendar_occurrence_batch`). */
+const BATCHED_BIRTHDAY_PAGE_LIMIT = 200;
 const CALENDAR_TASKS_PAGE_LIMIT = 200;
 
 export interface FetchCalendarOccurrencesRangeOptions {
@@ -197,7 +179,9 @@ export interface FetchCalendarOccurrencesRangeOptions {
   readonly signal?: AbortSignal;
   /** Optional server capabilities; enables 370-day chunks & `limit=1000` when `calendar_occurrence_batch` is advertised. */
   readonly capabilities?: CapabilitySource;
-  /** Optional cache.db store hydrated with fetched occurrences for offline & online SQLite-first reads. */
+  /** Optional Calendar read-through store (`stores.calendar`); when omitted or `null`, fetches online-only via `apiClient`. */
+  readonly calendarStore?: CalendarReadThroughStore | null;
+  /** @deprecated Legacy no-op prop retained for backward compatibility; Calendar caching is owned by `stores.calendar`. */
   readonly cacheStore?: CacheStore | null;
   readonly calendarNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   /** When `true`, returns the live response immediately and queues SQLite writes in order. */
@@ -226,16 +210,62 @@ function buildOccurrenceChunks(
   return chunks;
 }
 
+function buildBirthdayChunks(
+  from: string,
+  to: string,
+  maxChunkDays: number = MAX_BIRTHDAY_CHUNK_DAYS,
+): readonly { readonly from: string; readonly to: string }[] {
+  if (!isValidCivilDate(from) || !isValidCivilDate(to) || from > to) {
+    return [];
+  }
+  const chunks: { readonly from: string; readonly to: string }[] = [];
+  let cursor = from;
+  while (cursor <= to) {
+    const candidateTo = addCivilDays(cursor, maxChunkDays);
+    const chunkTo = candidateTo && candidateTo < to ? candidateTo : to;
+    chunks.push({ from: cursor, to: chunkTo });
+    if (chunkTo === to) {
+      break;
+    }
+    cursor = addCivilDays(chunkTo, 1);
+  }
+  return chunks;
+}
+
 /**
- * Fetches all Calendar event occurrences across `[start, end)` in chunks respecting
- * either the 370-day batched limit (`calendar_occurrence_batch`, `limit=1000`) or
- * the legacy 93-day window limit, paginates every chunk, deduplicates occurrences,
- * and hydrates `cache.db`'s indexed bulk and FTS5 tables.
+ * Fetches all Calendar event occurrences across `[start, end)` via
+ * `stores.calendar.fetchOccurrencesRange`, falling back cleanly to an
+ * online-only chunked/paginated fetch through `apiClient` when `stores` is unavailable.
  */
 export async function fetchCalendarOccurrencesRange(
-  apiClient: OutpostApiClient,
+  apiClient: OutpostApiClient | null,
   options: FetchCalendarOccurrencesRangeOptions,
 ): Promise<CalendarOccurrencesRangeResult> {
+  if (
+    !isValidCivilDate(options.start) ||
+    !isValidCivilDate(options.end) ||
+    options.start >= options.end
+  ) {
+    return { items: [], incomplete: false };
+  }
+
+  if (options.calendarStore) {
+    const result = await options.calendarStore.fetchOccurrencesRange({
+      start: options.start,
+      end: options.end,
+      timezone: options.timezone,
+      signal: options.signal,
+      capabilities: options.capabilities,
+      calendarNameById: options.calendarNameById,
+      backgroundCacheWrite: options.backgroundCacheWrite,
+    });
+    return result.data;
+  }
+
+  if (!apiClient) {
+    return { items: [], incomplete: false };
+  }
+
   const useBatched = supportsCalendarOccurrenceBatch(options.capabilities);
   const chunks = buildOccurrenceChunks(
     options.start,
@@ -278,62 +308,138 @@ export async function fetchCalendarOccurrencesRange(
     } while (after);
   }
 
-  if (options.cacheStore && !options.signal?.aborted) {
-    const cacheStore = options.cacheStore;
-    await scheduleOrAwaitCalendarCacheWrite(
-      cacheStore,
-      'occurrences',
-      options.backgroundCacheWrite,
-      async () => {
-        if (options.signal?.aborted) {
-          return;
-        }
-        if (typeof cacheStore.withTransaction === 'function') {
-          const mapped = items.map((item) =>
-            toCalendarCachedOccurrenceInput(item, options.timezone),
-          );
-          if (!incomplete) {
-            const utcStartMs = Date.parse(`${options.start}T00:00:00.000Z`);
-            const utcEndMs = Date.parse(`${options.end}T00:00:00.000Z`);
-            let zonedStartMs = utcStartMs;
-            let zonedEndMs = utcEndMs;
-            try {
-              const zs = wallClockToInstant(`${options.start}T00:00:00`, options.timezone);
-              const ze = wallClockToInstant(`${options.end}T00:00:00`, options.timezone);
-              if (Number.isFinite(zs)) zonedStartMs = zs;
-              if (Number.isFinite(ze)) zonedEndMs = ze;
-            } catch {
-              // Fallback to UTC bounds on invalid timezone.
-            }
-            const safeStartMs = Math.max(utcStartMs, zonedStartMs);
-            const safeEndMs = Math.min(utcEndMs, zonedEndMs);
-            const rangeStartMs = safeEndMs > safeStartMs ? safeStartMs : utcStartMs;
-            const rangeEndMs = safeEndMs > safeStartMs ? safeEndMs : utcEndMs;
-            await runWithDiskFullGuard(() =>
-              replaceCachedCalendarOccurrencesInRange(cacheStore, mapped, {
-                rangeStartMs,
-                rangeEndMs,
-                priority: 'background',
-              }),
-            ).catch(() => undefined);
-          } else if (mapped.length > 0) {
-            await runWithDiskFullGuard(() =>
-              upsertCachedCalendarOccurrences(cacheStore, mapped, {
-                priority: 'background',
-              }),
-            ).catch(() => undefined);
-          }
-        }
-        if (items.length > 0) {
-          await upsertCalendarOccurrences(cacheStore, items, {
-            calendarNameById: options.calendarNameById,
-          }).catch(() => undefined);
-        }
-      },
-    );
+  return { items, incomplete };
+}
+
+export interface FetchBirthdayOccurrencesRangeOptions {
+  /** Inclusive first civil date (`YYYY-MM-DD`). */
+  readonly from: string;
+  /** Inclusive last civil date (`YYYY-MM-DD`). */
+  readonly to: string;
+  readonly signal?: AbortSignal;
+  /** Optional server capabilities; enables 369-day chunks & `limit=200` when `calendar_occurrence_batch` is advertised. */
+  readonly capabilities?: CapabilitySource;
+  /** Optional Calendar read-through store (`stores.calendar`); when omitted or `null`, fetches online-only via `apiClient`. */
+  readonly calendarStore?: CalendarReadThroughStore | null;
+  /** @deprecated Legacy no-op prop retained for backward compatibility; Calendar caching is owned by `stores.calendar`. */
+  readonly cacheStore?: CacheStore | null;
+  /** When `true`, returns the live response immediately and queues SQLite writes in order. */
+  readonly backgroundCacheWrite?: boolean;
+}
+
+/**
+ * Fetches read-only Birthdays Calendar occurrences across `[from, to]` via
+ * `stores.calendar.fetchBirthdaysRange`, falling back cleanly to an online-only
+ * chunked/paginated fetch through `apiClient` when `stores` is unavailable.
+ */
+export async function fetchBirthdayOccurrencesRange(
+  apiClient: OutpostApiClient | null,
+  options: FetchBirthdayOccurrencesRangeOptions,
+): Promise<readonly BirthdayOccurrence[]> {
+  if (
+    !isValidCivilDate(options.from) ||
+    !isValidCivilDate(options.to) ||
+    options.from > options.to
+  ) {
+    return [];
   }
 
-  return { items, incomplete };
+  if (options.calendarStore) {
+    const result = await options.calendarStore.fetchBirthdaysRange({
+      from: options.from,
+      to: options.to,
+      signal: options.signal,
+      capabilities: options.capabilities,
+      backgroundCacheWrite: options.backgroundCacheWrite,
+    });
+    return result.data;
+  }
+
+  if (!apiClient) {
+    return [];
+  }
+
+  const useBatched = supportsCalendarOccurrenceBatch(options.capabilities);
+  const chunks = buildBirthdayChunks(
+    options.from,
+    options.to,
+    useBatched ? MAX_BATCHED_BIRTHDAY_CHUNK_DAYS : MAX_BIRTHDAY_CHUNK_DAYS,
+  );
+  if (chunks.length === 0) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const items: BirthdayOccurrence[] = [];
+
+  for (const chunk of chunks) {
+    let after: string | undefined;
+    do {
+      const result = await apiClient.GET('/api/v1/calendar/birthdays', {
+        signal: options.signal,
+        params: {
+          query: {
+            from: chunk.from,
+            to: chunk.to,
+            ...(useBatched ? { limit: BATCHED_BIRTHDAY_PAGE_LIMIT } : {}),
+            ...(after ? { after } : {}),
+          },
+        },
+      });
+      const page = requireData(result);
+      for (const item of page.items ?? []) {
+        const dedupeKey = `${item.contact_id}::${item.date}`;
+        if (!seen.has(dedupeKey)) {
+          seen.add(dedupeKey);
+          items.push(item);
+        }
+      }
+      after = page.next_cursor ?? undefined;
+    } while (after);
+  }
+
+  return items;
+}
+
+/**
+ * Fetches the full `CalendarEventDocument` (`GET /api/v1/calendar/events/{id}`)
+ * via `stores.calendar.fetchEventDetail`, falling back cleanly to an online-only
+ * `apiClient` fetch when `stores` is unavailable.
+ */
+export async function fetchCalendarEventDetail(
+  apiClient: OutpostApiClient | null,
+  eventId: string,
+  options?: {
+    readonly recurrenceId?: string | null;
+    readonly signal?: AbortSignal;
+    /** Optional Calendar read-through store (`stores.calendar`); when omitted or `null`, fetches online-only via `apiClient`. */
+    readonly calendarStore?: CalendarReadThroughStore | null;
+    /** @deprecated Legacy no-op prop retained for backward compatibility; Calendar caching is owned by `stores.calendar`. */
+    readonly cacheStore?: CacheStore | null;
+    readonly backgroundCacheWrite?: boolean;
+  },
+): Promise<CalendarEventDocument> {
+  if (options?.calendarStore) {
+    const result = await options.calendarStore.fetchEventDetail(eventId, {
+      recurrenceId: options.recurrenceId,
+      signal: options.signal,
+      backgroundCacheWrite: options.backgroundCacheWrite,
+    });
+    return result.data;
+  }
+
+  if (!apiClient) {
+    throw new Error('Calendar service unavailable.');
+  }
+
+  const result = await apiClient.GET('/api/v1/calendar/events/{id}', {
+    signal: options?.signal,
+    params: {
+      path: { id: eventId },
+      ...(options?.recurrenceId ? { query: { recurrence_id: options.recurrenceId } } : {}),
+    },
+  });
+  return requireData(result);
 }
 
 export interface FetchCalendarTasksRangeOptions {
@@ -983,54 +1089,50 @@ export function useCalendarEventDetailQuery(
   options?: {
     readonly recurrenceId?: string | null;
     readonly enabled?: boolean;
+    /** Optional Calendar read-through store override (defaults to `useOptionalMobileAppStores()?.calendar ?? null`). */
+    readonly calendarStore?: CalendarReadThroughStore | null;
+    /** @deprecated Legacy no-op prop retained for backward compatibility; Calendar reads use `stores.calendar`. */
     readonly cacheStore?: CacheStore | null;
     readonly isOffline?: boolean;
   },
 ): UseQueryResult<CalendarEventDocument, Error> {
   const queryClient = useQueryClient();
-  const activeWorkspace = useOptionalActiveWorkspace();
-  const cacheStore =
-    options?.cacheStore !== undefined
-      ? options.cacheStore
-      : (activeWorkspace?.storage?.cache ?? null);
+  const appStores = useOptionalMobileAppStores();
+  const calendarStore =
+    options?.calendarStore !== undefined ? options.calendarStore : (appStores?.calendar ?? null);
   const explicitOffline = Boolean(options?.isOffline);
   const queryKey = CALENDAR_QUERY_KEYS.eventDetail(eventId ?? '', options?.recurrenceId);
   const enabled =
-    (Boolean(apiClient) || Boolean(cacheStore)) && Boolean(eventId) && (options?.enabled ?? true);
+    (Boolean(apiClient) || Boolean(calendarStore)) &&
+    Boolean(eventId) &&
+    (options?.enabled ?? true);
 
   const readCachedDetail = async (
     allowMasterFallback: boolean,
   ): Promise<CalendarEventDocument | null> => {
-    if (!cacheStore || !eventId || typeof cacheStore.withDatabase !== 'function') {
+    if (!calendarStore || !eventId) {
       return null;
     }
-    const exact = await getCachedCalendarEvent<CalendarEventDocument>(
-      cacheStore,
-      eventId,
-      options?.recurrenceId ?? '',
-    ).catch(() => null);
-    if (exact?.payload) {
-      return exact.payload;
-    }
-    if (allowMasterFallback && options?.recurrenceId) {
-      const master = await getCachedCalendarEvent<CalendarEventDocument>(
-        cacheStore,
-        eventId,
-        '',
-      ).catch(() => null);
-      if (master?.payload) {
-        return master.payload;
-      }
-    }
-    return null;
+    // Never synthesize a thin search-index row into a full CalendarEventDocument:
+    // CalendarEventDetailPane & CalendarScreen rely on full-document presence to
+    // gate offline Edit/Delete and guest-confirmation guards fail-closed.
+    return calendarStore
+      .readEventDetail(eventId, {
+        recurrenceId: options?.recurrenceId,
+        allowMasterFallback,
+        fallbackToSearchIndex: false,
+      })
+      .catch(() => null);
   };
 
   useSeedQueryFromCache<CalendarEventDocument>({
-    enabled: enabled && Boolean(cacheStore),
+    enabled: enabled && Boolean(calendarStore),
     queryKey,
     queryClient,
-    // Online seeding matches the exact occurrence key only so an occurrence never briefly
-    // renders the series master's RSVP / attendee statuses with interactive actions enabled.
+    seedVersion: calendarStore,
+    // Online seeding matches the exact occurrence key only (`allowMasterFallback: false`) so an
+    // occurrence never briefly renders the series master's RSVP / attendee statuses online.
+    // Offline seeding permits master fallback (stripped of interactive participation by the store).
     read: () => readCachedDetail(isEffectivelyOffline(explicitOffline) || !apiClient),
   });
 
@@ -1053,7 +1155,7 @@ export function useCalendarEventDetailQuery(
         return await fetchCalendarEventDetail(apiClient, eventId!, {
           recurrenceId: options?.recurrenceId,
           signal,
-          cacheStore,
+          calendarStore,
           backgroundCacheWrite: true,
         });
       } catch (err) {
@@ -1410,174 +1512,6 @@ export function collectOverlappingCachedTasks(
   return collectOverlappingCachedTasksWithCoverage(queryClient, options).items;
 }
 
-interface RawCachedOccurrenceRow extends SqliteRow {
-  readonly event_id: string;
-  readonly recurrence_id: string;
-  readonly calendar_id: string;
-  readonly summary: string;
-  readonly location: string;
-  readonly starts_at: string;
-  readonly ends_at: string;
-  readonly wall_start: string;
-  readonly wall_end: string;
-  readonly timezone: string;
-  readonly all_day: number;
-  readonly recurring: number;
-  readonly etag: string | null;
-}
-
-const ZONED_TIMESTAMP_SUFFIX_RE = /(Z|[+-]\d{2}:?\d{2})$/i;
-
-/**
- * Reads persisted Calendar occurrences from `cache.db`: prefers full-fidelity
- * indexed rows in `calendar_cached_occurrences` (`#1326`), merged with legacy
- * `calendar_search_items` rows, using a ±2-day SQL pre-filter (covering all UTC
- * offsets and multi-day spans) and filtering cleanly to `[start, end)` in `timezone`.
- */
-export async function readCachedOccurrencesFromDb(
-  cacheStore: CacheStore,
-  options: {
-    readonly start: string;
-    readonly end: string;
-    readonly timezone: string;
-  },
-): Promise<CalendarOccurrencesRangeResult> {
-  if (
-    !isValidCivilDate(options.start) ||
-    !isValidCivilDate(options.end) ||
-    options.start >= options.end
-  ) {
-    return { items: [], incomplete: false };
-  }
-  const sqlStart = addCivilDays(options.start, -2);
-  const sqlEnd = addCivilDays(options.end, 2);
-
-  let bulkItems: readonly CalendarEventResource[] = [];
-  if (typeof cacheStore.withDatabase === 'function') {
-    const startMs = Date.parse(`${sqlStart}T00:00:00.000Z`);
-    const endMs = Date.parse(`${sqlEnd}T00:00:00.000Z`);
-    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
-      const bulkRecords = await listCachedCalendarOccurrences<CalendarEventResource>(cacheStore, {
-        startMs,
-        endMs,
-      }).catch(() => []);
-      if (bulkRecords.length > 0) {
-        bulkItems = filterOccurrencesForRange(
-          bulkRecords.map((rec) => rec.payload),
-          options.start,
-          options.end,
-          options.timezone,
-        );
-      }
-    }
-  }
-
-  const rows = await cacheStore.withDatabase((db) =>
-    db.getAll<RawCachedOccurrenceRow>(
-      `SELECT
-        event_id,
-        recurrence_id,
-        calendar_id,
-        summary,
-        location,
-        starts_at,
-        ends_at,
-        wall_start,
-        wall_end,
-        timezone,
-        all_day,
-        recurring,
-        etag
-       FROM calendar_search_items
-       WHERE (starts_at <> '' OR wall_start <> '')
-         AND (
-           (starts_at <> '' AND substr(starts_at, 1, 10) < ? AND (ends_at = '' OR substr(ends_at, 1, 10) >= ?))
-           OR (wall_start <> '' AND substr(wall_start, 1, 10) < ? AND (wall_end = '' OR substr(wall_end, 1, 10) >= ?))
-         )
-       ORDER BY starts_at ASC, event_id ASC`,
-      [sqlEnd, sqlStart, sqlEnd, sqlStart],
-    ),
-  );
-
-  // If a recurring series has both a cached master row (recurrence_id = '') and concrete
-  // occurrence rows (recurrence_id <> ''), omit the master row so the series start date
-  // never renders twice offline.
-  const recurringEventsWithInstances = new Set<string>();
-  for (const row of rows) {
-    if (row.recurring === 1 && row.recurrence_id.trim() !== '') {
-      recurringEventsWithInstances.add(row.event_id);
-    }
-  }
-
-  const mapped: CalendarEventResource[] = [];
-  for (const row of rows) {
-    if (
-      row.recurring === 1 &&
-      row.recurrence_id.trim() === '' &&
-      recurringEventsWithInstances.has(row.event_id)
-    ) {
-      continue;
-    }
-    const isAllDay = row.all_day === 1 || isValidCivilDate(row.starts_at.trim());
-    const start = isAllDay
-      ? isValidCivilDate(row.wall_start.slice(0, 10))
-        ? row.wall_start.slice(0, 10)
-        : row.starts_at.slice(0, 10)
-      : row.starts_at.trim() || row.wall_start.trim();
-    if (!start) {
-      continue;
-    }
-    const end = isAllDay
-      ? isValidCivilDate(row.wall_end.slice(0, 10))
-        ? row.wall_end.slice(0, 10)
-        : isValidCivilDate(row.ends_at.slice(0, 10))
-          ? row.ends_at.slice(0, 10)
-          : addCivilDays(start, 1)
-      : row.ends_at.trim() || row.wall_end.trim() || start;
-
-    // Only attach `start_zone` for floating/unresolved starts so zoned UTC instants
-    // do not show spurious "Event time zone" notes offline when details were cached.
-    const includeStartZone =
-      Boolean(row.timezone) && !isAllDay && !ZONED_TIMESTAMP_SUFFIX_RE.test(start);
-
-    mapped.push({
-      id: row.event_id,
-      calendar_id: row.calendar_id,
-      summary: row.summary,
-      start,
-      end,
-      ...(includeStartZone ? { start_zone: row.timezone } : {}),
-      ...(row.recurrence_id ? { recurrence_id: row.recurrence_id } : {}),
-      editable_start: true,
-      recurring: row.recurring === 1,
-      etag: row.etag ?? '',
-      ...(row.location
-        ? {
-            occurrence_details: {
-              location: row.location,
-              alarm_offsets: null,
-              attendees: null,
-              availability: 'busy' as const,
-              other_alarms: 0,
-              wall_start: row.wall_start || start,
-            },
-          }
-        : {}),
-    });
-  }
-
-  const fromSearch = filterOccurrencesForRange(
-    mapped,
-    options.start,
-    options.end,
-    options.timezone,
-  );
-  return {
-    items: mergeCalendarOccurrences(bulkItems, fromSearch),
-    incomplete: false,
-  };
-}
-
 export function useCalendarSyncConnectionsQuery(
   apiClient: OutpostApiClient | null,
   enabledOrOptions:
@@ -1589,12 +1523,14 @@ export function useCalendarSyncConnectionsQuery(
       } = true,
 ): UseQueryResult<readonly CalendarSyncConnection[], Error> {
   const queryClient = useQueryClient();
+  const appStores = useOptionalMobileAppStores();
   const enabled =
     typeof enabledOrOptions === 'boolean' ? enabledOrOptions : (enabledOrOptions.enabled ?? true);
   const explicitOffline =
     typeof enabledOrOptions === 'boolean' ? false : Boolean(enabledOrOptions.isOffline);
   const cacheStore =
     typeof enabledOrOptions === 'boolean' ? null : (enabledOrOptions.cacheStore ?? null);
+  const hasOfflineStore = Boolean(cacheStore || appStores?.calendar);
   return useQuery({
     queryKey: CALENDAR_QUERY_KEYS.syncConnections,
     enabled: Boolean(apiClient) && enabled,
@@ -1604,7 +1540,7 @@ export function useCalendarSyncConnectionsQuery(
       const cached = queryClient.getQueryData<readonly CalendarSyncConnection[]>(
         CALENDAR_QUERY_KEYS.syncConnections,
       );
-      if (isEffectivelyOffline(explicitOffline) && (cached !== undefined || Boolean(cacheStore))) {
+      if (isEffectivelyOffline(explicitOffline) && (cached !== undefined || hasOfflineStore)) {
         return cached ?? [];
       }
       try {
@@ -1649,6 +1585,9 @@ export function useCalendarCollectionTrashQuery(
 export interface UseCalendarCalendarsQueryOptions {
   readonly enabled?: boolean;
   readonly isOffline?: boolean;
+  /** Optional Calendar read-through store override (defaults to `useOptionalMobileAppStores()?.calendar ?? null`). */
+  readonly calendarStore?: CalendarReadThroughStore | null;
+  /** @deprecated Legacy no-op prop retained for backward compatibility; Calendar reads use `stores.calendar`. */
   readonly cacheStore?: CacheStore | null;
 }
 
@@ -1657,24 +1596,23 @@ export function useCalendarCalendarsQuery(
   enabledOrOptions: boolean | UseCalendarCalendarsQueryOptions = true,
 ): UseQueryResult<readonly CalendarResource[], Error> {
   const queryClient = useQueryClient();
-  const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const enabled =
     typeof enabledOrOptions === 'boolean' ? enabledOrOptions : (enabledOrOptions.enabled ?? true);
   const explicitOffline =
     typeof enabledOrOptions === 'boolean' ? false : Boolean(enabledOrOptions.isOffline);
-  const explicitCacheStore =
-    typeof enabledOrOptions === 'boolean' ? undefined : enabledOrOptions.cacheStore;
-  const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (activeWorkspace?.storage?.cache ?? null);
-  const queryEnabled = (Boolean(apiClient) || Boolean(cacheStore)) && enabled;
+  const explicitCalendarStore =
+    typeof enabledOrOptions === 'boolean' ? undefined : enabledOrOptions.calendarStore;
+  const calendarStore =
+    explicitCalendarStore !== undefined ? explicitCalendarStore : (appStores?.calendar ?? null);
+  const queryEnabled = (Boolean(apiClient) || Boolean(calendarStore)) && enabled;
 
   useSeedQueryFromCache<readonly CalendarResource[]>({
-    enabled: queryEnabled && Boolean(cacheStore),
+    enabled: queryEnabled && Boolean(calendarStore),
     queryKey: CALENDAR_QUERY_KEYS.calendars,
     queryClient,
-    read: () => readCachedCalendarsFromDb(cacheStore!),
+    seedVersion: calendarStore,
+    read: () => calendarStore!.readCalendars(),
     hasData: (items) => items.length > 0,
   });
 
@@ -1692,44 +1630,51 @@ export function useCalendarCalendarsQuery(
         if (cached && cached.length > 0) {
           return cached;
         }
-        if (cacheStore) {
-          const fromDb = await readCachedCalendarsFromDb(cacheStore).catch(() => []);
+        if (calendarStore) {
+          const fromDb = await calendarStore.readCalendars().catch(() => []);
           if (fromDb.length > 0) {
             return fromDb;
           }
           return cached ?? [];
         }
+        if (cached !== undefined) {
+          return cached;
+        }
       }
       if (!apiClient) {
-        if (cacheStore) {
-          return readCachedCalendarsFromDb(cacheStore).catch(() => cached ?? []);
+        if (calendarStore) {
+          return calendarStore.readCalendars().catch(() => cached ?? []);
         }
-        return cached ?? [];
+        if (cached !== undefined) {
+          return cached;
+        }
+        throw new Error('Calendars are not available offline.');
       }
       try {
-        const calendars = await fetchCalendars(apiClient, { signal });
-        if (cacheStore && !signal?.aborted) {
-          scheduleOrAwaitCalendarCacheWrite(cacheStore, 'calendars', true, async () => {
-            if (signal?.aborted) {
-              return;
-            }
-            await writeCachedCalendarsToDb(cacheStore, calendars);
+        if (calendarStore) {
+          const result = await calendarStore.fetchCalendars({
+            signal,
+            backgroundCacheWrite: true,
           });
+          return result.data;
         }
-        return calendars;
+        return await fetchCalendars(apiClient, { signal });
       } catch (err) {
         if (isCalendarNetworkFallbackError(err, explicitOffline)) {
-          if (cached && cached.length > 0) {
-            return cached;
+          const currentCached = queryClient.getQueryData<readonly CalendarResource[]>(
+            CALENDAR_QUERY_KEYS.calendars,
+          );
+          if (currentCached && currentCached.length > 0) {
+            return currentCached;
           }
-          if (cacheStore) {
-            const fromDb = await readCachedCalendarsFromDb(cacheStore).catch(() => []);
+          if (calendarStore) {
+            const fromDb = await calendarStore.readCalendars().catch(() => []);
             if (fromDb.length > 0) {
               return fromDb;
             }
           }
-          if (offline) {
-            return cached ?? [];
+          if (offline && (currentCached !== undefined || Boolean(calendarStore))) {
+            return currentCached ?? [];
           }
         }
         throw err;
@@ -1749,16 +1694,18 @@ export function useCalendarPreferencesQuery(
       } = true,
 ): UseQueryResult<ServerPreferences, Error> {
   const queryClient = useQueryClient();
+  const appStores = useOptionalMobileAppStores();
   const enabled =
     typeof enabledOrOptions === 'boolean' ? enabledOrOptions : (enabledOrOptions.enabled ?? true);
   const explicitOffline =
     typeof enabledOrOptions === 'boolean' ? false : Boolean(enabledOrOptions.isOffline);
   const cacheStore =
     typeof enabledOrOptions === 'boolean' ? null : (enabledOrOptions.cacheStore ?? null);
+  const hasOfflineStore = Boolean(cacheStore || appStores?.calendar);
 
   return useQuery({
     queryKey: CALENDAR_QUERY_KEYS.preferences,
-    enabled: Boolean(apiClient) && enabled && !(explicitOffline && Boolean(cacheStore)),
+    enabled: Boolean(apiClient) && enabled && !(explicitOffline && hasOfflineStore),
     networkMode: 'always',
     refetchOnReconnect: 'always',
     queryFn: async ({ signal }) => {
@@ -1785,6 +1732,9 @@ export function useCalendarOccurrencesQuery(
     readonly end: string;
     readonly timezone: string;
     readonly capabilities?: CapabilitySource;
+    /** Optional Calendar read-through store override (defaults to `useOptionalMobileAppStores()?.calendar ?? null`). */
+    readonly calendarStore?: CalendarReadThroughStore | null;
+    /** @deprecated Legacy no-op prop retained for backward compatibility; Calendar reads use `stores.calendar`. */
     readonly cacheStore?: CacheStore | null;
     readonly calendarNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
     readonly isOffline?: boolean;
@@ -1795,35 +1745,34 @@ export function useCalendarOccurrencesQuery(
   const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
     s.authState.status === 'signed_in' ? s.authState.capabilities : undefined,
   );
-  const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const {
     start,
     end,
     timezone,
     capabilities: explicitCapabilities,
-    cacheStore: explicitCacheStore,
+    calendarStore: explicitCalendarStore,
     calendarNameById,
     isOffline = false,
     enabled = true,
   } = options;
-  const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (activeWorkspace?.storage?.cache ?? null);
+  const calendarStore =
+    explicitCalendarStore !== undefined ? explicitCalendarStore : (appStores?.calendar ?? null);
   const effectiveCapabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const queryKey = CALENDAR_QUERY_KEYS.occurrences(start, end, timezone);
   const queryEnabled =
-    (Boolean(apiClient) || Boolean(cacheStore) || Boolean(isOffline)) &&
+    (Boolean(apiClient) || Boolean(calendarStore) || Boolean(isOffline)) &&
     enabled &&
     isValidCivilDate(start) &&
     isValidCivilDate(end) &&
     start < end;
 
   useSeedQueryFromCache<CalendarOccurrencesRangeResult>({
-    enabled: queryEnabled && Boolean(cacheStore),
+    enabled: queryEnabled && Boolean(calendarStore),
     queryKey,
     queryClient,
+    seedVersion: calendarStore,
     read: async () => {
       // Never overwrite a fresher in-memory overlapping window that already covers `[start, end)`.
       const inMemory = collectOverlappingCachedOccurrencesWithCoverage(queryClient, {
@@ -1834,7 +1783,7 @@ export function useCalendarOccurrencesQuery(
       if (inMemory.fullyCovered) {
         return null;
       }
-      const fromDb = await readCachedOccurrencesFromDb(cacheStore!, { start, end, timezone });
+      const fromDb = await calendarStore!.readOccurrencesRange({ start, end, timezone });
       const merged = mergeCalendarOccurrences(inMemory.result?.items ?? [], fromDb.items);
       if (merged.length === 0) {
         return null;
@@ -1857,10 +1806,8 @@ export function useCalendarOccurrencesQuery(
           end,
           timezone,
         });
-        const fromDb = cacheStore
-          ? await readCachedOccurrencesFromDb(cacheStore, { start, end, timezone }).catch(
-              () => null,
-            )
+        const fromDb = calendarStore
+          ? await calendarStore.readOccurrencesRange({ start, end, timezone }).catch(() => null)
           : null;
         if (!overlapping && !fromDb) {
           return null;
@@ -1875,11 +1822,14 @@ export function useCalendarOccurrencesQuery(
       const offline = isEffectivelyOffline(isOffline);
       if (offline) {
         const fallback = await readOfflineFallback();
-        if (fallback && (fallback.items.length > 0 || Boolean(cacheStore) || !apiClient)) {
+        if (fallback && (fallback.items.length > 0 || Boolean(calendarStore))) {
           return fallback;
         }
         if (!apiClient) {
-          return { items: [], incomplete: false };
+          if (fallback !== null) {
+            return fallback;
+          }
+          throw new Error('Calendar occurrences are not available offline.');
         }
         try {
           return await fetchCalendarOccurrencesRange(apiClient, {
@@ -1888,17 +1838,24 @@ export function useCalendarOccurrencesQuery(
             timezone,
             signal,
             capabilities: effectiveCapabilities,
-            cacheStore,
+            calendarStore,
             calendarNameById,
             backgroundCacheWrite: true,
           });
-        } catch {
-          return fallback ?? { items: [], incomplete: false };
+        } catch (err) {
+          if (fallback !== null) {
+            return fallback;
+          }
+          throw err;
         }
       }
 
       if (!apiClient) {
-        return (await readOfflineFallback()) ?? { items: [], incomplete: false };
+        const fallback = await readOfflineFallback();
+        if (fallback !== null) {
+          return fallback;
+        }
+        throw new Error('Calendar occurrences are not available offline.');
       }
 
       try {
@@ -1908,14 +1865,14 @@ export function useCalendarOccurrencesQuery(
           timezone,
           signal,
           capabilities: effectiveCapabilities,
-          cacheStore,
+          calendarStore,
           calendarNameById,
           backgroundCacheWrite: true,
         });
       } catch (err) {
         if (isCalendarNetworkFallbackError(err, isOffline)) {
           const fallback = await readOfflineFallback();
-          if (fallback && (fallback.items.length > 0 || Boolean(cacheStore))) {
+          if (fallback && (fallback.items.length > 0 || Boolean(calendarStore))) {
             return fallback;
           }
         }
@@ -1960,6 +1917,9 @@ export function useCalendarBirthdaysQuery(
     readonly from: string;
     readonly to: string;
     readonly capabilities?: CapabilitySource;
+    /** Optional Calendar read-through store override (defaults to `useOptionalMobileAppStores()?.calendar ?? null`). */
+    readonly calendarStore?: CalendarReadThroughStore | null;
+    /** @deprecated Legacy no-op prop retained for backward compatibility; Calendar reads use `stores.calendar`. */
     readonly cacheStore?: CacheStore | null;
     readonly isOffline?: boolean;
     readonly enabled?: boolean;
@@ -1969,39 +1929,38 @@ export function useCalendarBirthdaysQuery(
   const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
     s.authState.status === 'signed_in' ? s.authState.capabilities : undefined,
   );
-  const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const {
     from,
     to,
     capabilities: explicitCapabilities,
-    cacheStore: explicitCacheStore,
+    calendarStore: explicitCalendarStore,
     isOffline = false,
     enabled = true,
   } = options;
-  const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (activeWorkspace?.storage?.cache ?? null);
+  const calendarStore =
+    explicitCalendarStore !== undefined ? explicitCalendarStore : (appStores?.calendar ?? null);
   const effectiveCapabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const queryKey = CALENDAR_QUERY_KEYS.birthdays(from, to);
   const queryEnabled =
-    (Boolean(apiClient) || Boolean(cacheStore) || Boolean(isOffline)) &&
+    (Boolean(apiClient) || Boolean(calendarStore) || Boolean(isOffline)) &&
     enabled &&
     isValidCivilDate(from) &&
     isValidCivilDate(to) &&
     from <= to;
 
   useSeedQueryFromCache<readonly BirthdayOccurrence[]>({
-    enabled: queryEnabled && Boolean(cacheStore),
+    enabled: queryEnabled && Boolean(calendarStore),
     queryKey,
     queryClient,
+    seedVersion: calendarStore,
     read: async () => {
       const inMemory = collectOverlappingCachedBirthdaysWithCoverage(queryClient, { from, to });
       if (inMemory.fullyCovered) {
         return null;
       }
-      const fromDb = await readCachedBirthdaysFromDb(cacheStore!, { from, to });
+      const fromDb = await calendarStore!.readBirthdaysRange({ from, to });
       const merged = mergeBirthdayOccurrences(inMemory.items ?? [], fromDb);
       return merged.length > 0 ? merged : null;
     },
@@ -2017,8 +1976,8 @@ export function useCalendarBirthdaysQuery(
     queryFn: async ({ signal }) => {
       const readBirthdaysFallback = async (): Promise<readonly BirthdayOccurrence[] | null> => {
         const overlapping = collectOverlappingCachedBirthdays(queryClient, { from, to });
-        const fromDb = cacheStore
-          ? await readCachedBirthdaysFromDb(cacheStore, { from, to }).catch(() => null)
+        const fromDb = calendarStore
+          ? await calendarStore.readBirthdaysRange({ from, to }).catch(() => null)
           : null;
         if (!overlapping && !fromDb) {
           return null;
@@ -2033,11 +1992,14 @@ export function useCalendarBirthdaysQuery(
       const offline = isEffectivelyOffline(isOffline);
       if (offline) {
         const fallback = await readBirthdaysFallback();
-        if (fallback && (fallback.length > 0 || Boolean(cacheStore) || !apiClient)) {
+        if (fallback && (fallback.length > 0 || Boolean(calendarStore))) {
           return fallback;
         }
         if (!apiClient) {
-          return [];
+          if (fallback !== null) {
+            return fallback;
+          }
+          throw new Error('Birthdays are not available offline.');
         }
         try {
           return await fetchBirthdayOccurrencesRange(apiClient, {
@@ -2045,15 +2007,22 @@ export function useCalendarBirthdaysQuery(
             to,
             signal,
             capabilities: effectiveCapabilities,
-            cacheStore,
+            calendarStore,
             backgroundCacheWrite: true,
           });
-        } catch {
-          return fallback ?? [];
+        } catch (err) {
+          if (fallback !== null) {
+            return fallback;
+          }
+          throw err;
         }
       }
       if (!apiClient) {
-        return (await readBirthdaysFallback()) ?? [];
+        const fallback = await readBirthdaysFallback();
+        if (fallback !== null) {
+          return fallback;
+        }
+        throw new Error('Birthdays are not available offline.');
       }
       try {
         return await fetchBirthdayOccurrencesRange(apiClient, {
@@ -2061,13 +2030,13 @@ export function useCalendarBirthdaysQuery(
           to,
           signal,
           capabilities: effectiveCapabilities,
-          cacheStore,
+          calendarStore,
           backgroundCacheWrite: true,
         });
       } catch (err) {
         if (isCalendarNetworkFallbackError(err, isOffline)) {
           const fallback = await readBirthdaysFallback();
-          if (fallback && (fallback.length > 0 || Boolean(cacheStore))) {
+          if (fallback && (fallback.length > 0 || Boolean(calendarStore))) {
             return fallback;
           }
         }
