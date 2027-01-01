@@ -3,6 +3,28 @@ import type { components } from '../src/api/schema';
 
 test.use({ preSeedAdmin: true });
 
+// Mirrors web/src/calendar/schedule.tsx (agendaDay), which omits the year from
+// Agenda day headings when the date falls in the current year of the user's
+// calendar timezone.
+function expectedAgendaDayHeading(
+  year: number,
+  month: number,
+  day: number,
+  timeZone: string,
+): string {
+  const currentYear = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+  }).format(new Date());
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    ...(String(year) !== currentYear && { year: 'numeric' }),
+  }).format(new Date(Date.UTC(year, month - 1, day)));
+}
+
 test('shows live read-only Birthdays and opens the source Contact', async ({
   page,
   context,
@@ -60,7 +82,12 @@ test('shows live read-only Birthdays and opens the source Contact', async ({
   const entry = page.getByRole('button', { name: 'Ada Lovelace’s birthday', exact: true });
   await expect(entry).toBeVisible();
   await expect(page.getByText('All day · Birthdays', { exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Sunday, March 14, 2027' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', {
+      name: expectedAgendaDayHeading(2027, 3, 14, 'Pacific/Honolulu'),
+      exact: true,
+    }),
+  ).toBeVisible();
 
   await visibility.click();
   await expect(visibility).not.toBeChecked();
@@ -104,7 +131,12 @@ test('shows live read-only Birthdays and opens the source Contact', async ({
   });
   await expect(updatedEntry).toBeVisible();
   await expect(entry).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'Wednesday, March 15, 2028' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', {
+      name: expectedAgendaDayHeading(2028, 3, 15, 'Pacific/Honolulu'),
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(
     await context.request.delete(path, {
       headers: { Origin: origin, 'If-Match': changed.headers().etag! },
