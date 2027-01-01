@@ -6216,6 +6216,7 @@ export async function resolveDriveConflictKeepBoth(
             binaryFiles: options.binaryFiles,
             filesystem: options.filesystem,
             pendingUploadsDir: options.pendingUploadsDir,
+            driveStore: options.driveStore,
           },
           driveStagingStore,
         );
@@ -6349,6 +6350,7 @@ export async function resolveDriveConflictKeepBoth(
             binaryFiles: options.binaryFiles,
             filesystem: options.filesystem,
             pendingUploadsDir: options.pendingUploadsDir,
+            driveStore: options.driveStore,
           },
           driveStagingStore,
         );
