@@ -702,7 +702,7 @@ export async function fetchNoteInStore(
           fencedDroppedCount = 1;
           return;
         }
-        if (cleanId !== targetId && deps.writeOrder.isStale(cleanId, fenceToken)) {
+        if (cleanId !== targetId && deps.writeOrder.isRowWriteStale(cleanId, fenceToken)) {
           staleDroppedCount = 1;
           return;
         }

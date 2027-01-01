@@ -2347,6 +2347,98 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       const noteAfterFreshBatch = await stores.notes.readNote('nt_spec');
       expect(noteAfterFreshBatch?.path).toBe('Archive/Spec.md');
       expect(noteAfterFreshBatch?.content).toBe('Post-rename updated spec body');
+
+      // 7. A concurrent `notes/note_pin` upsert or `notes/note` delete arriving via
+      //    `reconcileSyncChanges` WHILE a Drive folder rename replay (`projectReplayedItem`) is
+      //    still pending on the FTS write lane MUST NOT be dropped by the commit-time
+      //    path-rewrite epoch recorded when the rename finishes.
+      await stores.notes.upsertOfflineNotes([
+        {
+          noteId: 'nt_spec_del',
+          title: 'Delete During Rename',
+          name: 'DeleteDuringRename.md',
+          path: 'Archive/DeleteDuringRename.md',
+          relPath: 'DeleteDuringRename.md',
+          parentId: 'fld_projects',
+          noteFolderId: 'fld_projects',
+          inNoteFolder: true,
+          pinned: false,
+          tags: [],
+          headings: [],
+          content: 'Delete me while folder renames',
+          etag: '"etag-del-1"',
+          modifiedAt: '2026-12-20T11:00:00.000Z',
+        },
+      ]);
+
+      const holdFtsTx = createDeferred<void>();
+      const enteredFtsTx = createDeferred<void>();
+      let blockingTx: Promise<void> | null = null;
+      try {
+        blockingTx = env.cache.withTransaction(async () => {
+          enteredFtsTx.resolve();
+          await holdFtsTx.promise;
+        });
+        await enteredFtsTx.promise;
+
+        const rename2Token = stores.drive.captureFenceToken();
+        const rename2Generation = stores.drive.captureGeneration();
+        const pendingRename = stores.drive.projectReplayedItem(
+          makeDriveItem({
+            id: 'fld_projects',
+            kind: 'folder',
+            name: 'Vault',
+            path: 'Vault',
+            write_etag: 'etag_folder_renamed_2',
+          }),
+          {
+            fenceToken: rename2Token,
+            expectedGeneration: rename2Generation,
+          },
+        );
+        await flushMicrotasks(10);
+
+        // Sync batch arrives while `pendingRename` is queued/pending: its `markEpoch` is captured
+        // before `pendingRename` commits its commit-time path-rewrite token.
+        const pendingPinAndDelete = stores.reconcileSyncChanges([
+          {
+            seq: 50,
+            pillar: 'notes',
+            resource_type: 'note_pin',
+            resource_id: 'nt_spec',
+            op: 'upsert',
+          },
+          {
+            seq: 51,
+            pillar: 'notes',
+            resource_type: 'note',
+            resource_id: 'nt_spec_del',
+            op: 'delete',
+          },
+        ]);
+        await flushMicrotasks(10);
+
+        holdFtsTx.resolve();
+        await blockingTx;
+        blockingTx = null;
+        const [rename2Result, syncResult] = await Promise.all([pendingRename, pendingPinAndDelete]);
+
+        expect(rename2Result.ok).toBe(true);
+        expect(rename2Result.pathPrefixRewritten).toBe(true);
+        expect(rename2Result.rewrittenNotesCount).toBe(2);
+        expect(syncResult.ok).toBe(true);
+        expect(syncResult.notesEvicted).toBe(1);
+
+        const finalNote = await stores.notes.readNote('nt_spec');
+        expect(finalNote?.path).toBe('Vault/Spec.md');
+        expect(finalNote?.pinned).toBe(true);
+        expect(await stores.notes.readNote('nt_spec_del')).toBeNull();
+      } finally {
+        holdFtsTx.resolve();
+        if (blockingTx) {
+          await blockingTx;
+        }
+      }
     } finally {
       midRenameBatchGate.resolve(jsonResponse({ items: [], missing_ids: [], truncated_ids: [] }));
       await env.cleanup();

@@ -597,6 +597,7 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
     ]);
 
     // An older Notes hydration batch starts BEFORE the Drive folder rename.
+    const committedBeforeRename = writeOrder.getCommittedToken('nte_proj_1');
     const staleNotesBatchToken = env.core.fences.captureFetchToken();
 
     // Drive replays a folder rename `/Notes/Projects` -> `/Notes/Work` and notifies
@@ -617,7 +618,8 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
     );
     expect(driveRenameRes.ok).toBe(true);
     expect(driveRenameRes.rewrittenNotesCount).toBe(1);
-    expect(writeOrder.getCommittedToken('nte_proj_1')).toBe(driveReplayToken);
+    expect(writeOrder.getPathRewriteCommittedToken('nte_proj_1')).toBe(driveReplayToken);
+    expect(writeOrder.getCommittedToken('nte_proj_1')).toBe(committedBeforeRename);
     expect((await readNoteFromStore({ cache: env.cache }, 'nte_proj_1'))?.path).toBe(
       '/Notes/Work/Spec.md',
     );
@@ -648,7 +650,8 @@ describe('Notes store local projections: upsertOfflineNotes, setNotesPinned, evi
     const midRenameBatchToken = env.core.fences.captureFetchToken();
     const commitTimeToken = env.core.fences.captureFetchToken();
     ops.recordExternalNoteWrite(['nte_proj_1'], commitTimeToken);
-    expect(writeOrder.getCommittedToken('nte_proj_1')).toBe(commitTimeToken);
+    expect(writeOrder.getPathRewriteCommittedToken('nte_proj_1')).toBe(commitTimeToken);
+    expect(writeOrder.getCommittedToken('nte_proj_1')).toBe(committedBeforeRename);
     const midRenameRes = await ops.upsertOfflineNotes(
       [
         makeOfflineNoteInput({
