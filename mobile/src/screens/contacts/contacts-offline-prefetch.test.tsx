@@ -132,7 +132,51 @@ describe('ContactsScreen offline & network-fallback wiring onto stores.contacts 
       offlineQueryClient.clear();
     }
 
-    // Online network failure falls back cleanly to stores.contacts local reads.
+    // Online network failure falls back cleanly to stores.contacts local reads even when
+    // the initial online cache seed returned empty, proving the catch fallback triggers.
+    let booksReadCalls = 0;
+    const fallbackFetchAddressBooks = jest.fn(async () => {
+      throw networkError;
+    });
+    const fallbackFetchGroups = jest.fn(async () => {
+      throw networkError;
+    });
+    const fallbackFetchIndex = jest.fn(async () => {
+      throw networkError;
+    });
+    const fallbackFetchPage = jest.fn(async () => {
+      throw networkError;
+    });
+    const fallbackReadPage = jest.fn(async ({ requireExactAnchorMatch }) => {
+      if (requireExactAnchorMatch) {
+        // Initial online useSeedQueryFromCache read returns empty so contacts can ONLY appear
+        // via the fetchPage catch-fallback branch below.
+        return { items: [], has_more: false, next_cursor: null };
+      }
+      return { items: [ada, maya], has_more: false, next_cursor: null };
+    });
+    const fallbackStores = createTestMobileAppStores({
+      contacts: {
+        readAddressBooks: jest.fn(async () => {
+          booksReadCalls += 1;
+          return booksReadCalls === 1 ? [] : [book];
+        }),
+        readGroups: jest.fn(async () => ({ ab_personal: [group] })),
+        readGroupsIfPresent: jest.fn(async () => null),
+        readIndex: jest.fn(async () => ({
+          total_count: 2,
+          sections: [
+            { letter: 'A', count: 1, offset: 0, start_cursor: 'cur_a' },
+            { letter: 'M', count: 1, offset: 1, start_cursor: 'cur_m' },
+          ],
+        })),
+        readPage: fallbackReadPage,
+        fetchAddressBooks: fallbackFetchAddressBooks,
+        fetchGroups: fallbackFetchGroups,
+        fetchIndex: fallbackFetchIndex,
+        fetchPage: fallbackFetchPage,
+      },
+    });
     const fallbackQueryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
@@ -142,7 +186,7 @@ describe('ContactsScreen offline & network-fallback wiring onto stores.contacts 
           <QueryClientProvider client={fallbackQueryClient}>
             <ContactsScreen
               apiClient={offlineApiClient}
-              contactsStore={stores.contacts}
+              contactsStore={fallbackStores.contacts}
               capabilities={[MOBILE_CAPABILITIES.UNIFIED_CONTACTS]}
               isOffline={false}
             />
@@ -156,6 +200,14 @@ describe('ContactsScreen offline & network-fallback wiring onto stores.contacts 
         expect(screen.getByText('Ada Lovelace')).toBeTruthy();
         expect(screen.getByText('Maya Lin')).toBeTruthy();
       });
+      expect(fallbackFetchAddressBooks).toHaveBeenCalledTimes(1);
+      expect(fallbackFetchPage).toHaveBeenCalledTimes(1);
+      expect(fallbackReadPage).toHaveBeenCalledWith(
+        expect.objectContaining({ requireExactAnchorMatch: true }),
+      );
+      expect(fallbackReadPage).toHaveBeenCalledWith(
+        expect.not.objectContaining({ requireExactAnchorMatch: true }),
+      );
     } finally {
       await fallbackView.unmount();
       fallbackQueryClient.clear();

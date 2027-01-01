@@ -396,23 +396,17 @@ describe('Contacts query hooks & screens wiring onto stores.contacts + useSeedQu
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
 
-    function Probe({
-      store,
-      online,
-    }: {
-      readonly store: ContactsReadThroughStore | null;
-      readonly online: boolean;
-    }) {
-      const books = useAddressBooksQuery(online ? apiClient : null, {
+    function Probe({ store }: { readonly store: ContactsReadThroughStore | null }) {
+      const books = useAddressBooksQuery(apiClient, {
         contactsStore: store,
-        isOffline: !online,
+        isOffline: false,
       });
       return <Text testID="books">{books.data?.[0]?.name ?? 'none'}</Text>;
     }
 
     const view = await render(
       <QueryClientProvider client={queryClient}>
-        <Probe store={null} online />
+        <Probe store={null} />
       </QueryClientProvider>,
     );
 
@@ -420,27 +414,58 @@ describe('Contacts query hooks & screens wiring onto stores.contacts + useSeedQu
       await waitFor(() => {
         expect(screen.getByTestId('books').props.children).toBe('Online Only Personal');
       });
-
-      // Clear QueryClient and verify swapping from null -> real contactsStore triggers seedVersion re-seed offline.
+    } finally {
+      await view.unmount();
       queryClient.clear();
-      const swappedStore = createTestMobileAppStores({
-        contacts: {
-          readAddressBooks: jest.fn(async () => [makeBook('ab_swapped', 'Swapped Store Book')]),
-        },
-      }).contacts;
+    }
 
-      await view.rerender(
-        <QueryClientProvider client={queryClient}>
-          <Probe store={swappedStore} online={false} />
+    // Swapping from an empty contactsStore A to populated contactsStore B while online with
+    // the live fetch still pending must re-seed QueryClient strictly via `seedVersion: contactsStore`.
+    const pendingFetchA = createDeferred<ContactsStoreFetchResult<AddressBook[]>>();
+    const pendingFetchB = createDeferred<ContactsStoreFetchResult<AddressBook[]>>();
+    const readBooksA = jest.fn(async () => []);
+    const readBooksB = jest.fn(async () => [makeBook('ab_swapped', 'Swapped Store Book')]);
+    const storeA = createTestMobileAppStores({
+      contacts: {
+        readAddressBooks: readBooksA,
+        fetchAddressBooks: jest.fn(() => pendingFetchA.promise),
+      },
+    }).contacts;
+    const storeB = createTestMobileAppStores({
+      contacts: {
+        readAddressBooks: readBooksB,
+        fetchAddressBooks: jest.fn(() => pendingFetchB.promise),
+      },
+    }).contacts;
+
+    const seedQC = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const seedView = await render(
+      <QueryClientProvider client={seedQC}>
+        <Probe store={storeA} />
+      </QueryClientProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(readBooksA).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.getByTestId('books').props.children).toBe('none');
+
+      await seedView.rerender(
+        <QueryClientProvider client={seedQC}>
+          <Probe store={storeB} />
         </QueryClientProvider>,
       );
 
       await waitFor(() => {
+        expect(readBooksB).toHaveBeenCalledTimes(1);
         expect(screen.getByTestId('books').props.children).toBe('Swapped Store Book');
       });
     } finally {
-      await view.unmount();
-      queryClient.clear();
+      await seedView.unmount();
+      seedQC.clear();
     }
   });
 
