@@ -31,12 +31,13 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } 
 
 import { formatCapabilityGateMessage } from '../auth/capabilities';
 import { getDefaultDeviceMetadata } from '../auth/oauth';
+import type { CalendarEventDocument } from '../calendar-primitives/types';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalWorkspaceSelector,
   type ForegroundAppState,
 } from '../core';
-import type { CacheStore } from '../storage/cache-db';
 import type { DurableStore, PendingChangeRecord } from '../storage/durable-db';
 import type {
   DriveConflictSnapshot,
@@ -52,6 +53,7 @@ import type {
   DurableWave2StagingStore,
   TaskDescriptionConflictSnapshot,
 } from '../storage/durable-wave2-staging';
+import type { CalendarReadThroughStore } from '../stores/calendar';
 import {
   ConflictCompareSheet,
   HairlineDivider,
@@ -504,7 +506,6 @@ function extractCalendarEventFromObject(
         asNonEmptyString(rawOccurrenceDetails?.conference_url) ??
         null,
       url: asNonEmptyString(obj.url) ?? asNonEmptyString(rawOccurrenceDetails?.url) ?? null,
-      linked_email_id: asNonEmptyString(obj.linked_email_id) ?? null,
     };
   }
 
@@ -551,11 +552,115 @@ function lookupCachedCalendarEventInQueryClient(
   return null;
 }
 
-async function lookupCachedCalendarEventInCacheDb(
-  cacheStore: CacheStore | null | undefined,
+function calendarEventDocumentToCachedSnapshot(
+  doc: CalendarEventDocument,
+): CachedCalendarEventSnapshot {
+  const occurrenceDetails = doc.occurrence_details;
+  const rawAvailability = doc.availability ?? occurrenceDetails?.availability;
+  const availability =
+    rawAvailability === 'busy' || rawAvailability === 'free' ? rawAvailability : null;
+
+  return {
+    calendar_id: asNonEmptyString(doc.calendar_id) ?? null,
+    summary: asNonEmptyString(doc.summary) ?? null,
+    start: asNonEmptyString(doc.start) ?? null,
+    end: asNonEmptyString(doc.end) ?? null,
+    wall_start:
+      asNonEmptyString(doc.wall_start) ?? asNonEmptyString(occurrenceDetails?.wall_start) ?? null,
+    wall_end:
+      asNonEmptyString(doc.wall_end) ?? asNonEmptyString(occurrenceDetails?.wall_end) ?? null,
+    timezone:
+      asNonEmptyString(doc.timezone) ?? asNonEmptyString(occurrenceDetails?.timezone) ?? null,
+    end_timezone:
+      asNonEmptyString(doc.end_timezone) ??
+      asNonEmptyString(occurrenceDetails?.end_timezone) ??
+      null,
+    start_zone: asNonEmptyString(doc.start_zone) ?? null,
+    description:
+      typeof doc.description === 'string' && doc.description.length > 0
+        ? doc.description
+        : typeof occurrenceDetails?.description === 'string' &&
+            occurrenceDetails.description.length > 0
+          ? occurrenceDetails.description
+          : null,
+    location:
+      typeof doc.location === 'string' && doc.location.length > 0
+        ? doc.location
+        : typeof occurrenceDetails?.location === 'string' && occurrenceDetails.location.length > 0
+          ? occurrenceDetails.location
+          : null,
+    availability,
+    attendees:
+      parseAttendeesList(doc.attendees) ?? parseAttendeesList(occurrenceDetails?.attendees) ?? null,
+    conference_url:
+      asNonEmptyString(doc.conference_url) ??
+      asNonEmptyString(occurrenceDetails?.conference_url) ??
+      null,
+    url: asNonEmptyString(doc.url) ?? asNonEmptyString(occurrenceDetails?.url) ?? null,
+  };
+}
+
+function mergeCachedCalendarEventSnapshots(
+  primary: CachedCalendarEventSnapshot | null,
+  fallback: CachedCalendarEventSnapshot | null,
+): CachedCalendarEventSnapshot | null {
+  if (!primary) {
+    return fallback;
+  }
+  if (!fallback) {
+    return primary;
+  }
+  const primaryStart = asNonEmptyString(primary.start);
+  const fallbackStart = asNonEmptyString(fallback.start);
+  const primaryEnd = asNonEmptyString(primary.end);
+  const fallbackEnd = asNonEmptyString(fallback.end);
+  const canFillWallStart = !primaryStart || primaryStart === fallbackStart;
+  const canFillWallEnd = !primaryEnd ? canFillWallStart : primaryEnd === fallbackEnd;
+
+  return {
+    calendar_id:
+      asNonEmptyString(primary.calendar_id) ?? asNonEmptyString(fallback.calendar_id) ?? null,
+    summary: asNonEmptyString(primary.summary) ?? asNonEmptyString(fallback.summary) ?? null,
+    start: primaryStart ?? fallbackStart ?? null,
+    end: primaryEnd ?? (canFillWallStart ? fallbackEnd : undefined) ?? null,
+    wall_start:
+      asNonEmptyString(primary.wall_start) ??
+      (canFillWallStart ? asNonEmptyString(fallback.wall_start) : undefined) ??
+      null,
+    wall_end:
+      asNonEmptyString(primary.wall_end) ??
+      (canFillWallEnd ? asNonEmptyString(fallback.wall_end) : undefined) ??
+      null,
+    timezone: asNonEmptyString(primary.timezone) ?? asNonEmptyString(fallback.timezone) ?? null,
+    end_timezone:
+      asNonEmptyString(primary.end_timezone) ??
+      (canFillWallEnd ? asNonEmptyString(fallback.end_timezone) : undefined) ??
+      null,
+    start_zone:
+      asNonEmptyString(primary.start_zone) ??
+      (canFillWallStart ? asNonEmptyString(fallback.start_zone) : undefined) ??
+      null,
+    description:
+      typeof primary.description === 'string' && primary.description.length > 0
+        ? primary.description
+        : (fallback.description ?? primary.description ?? null),
+    location:
+      typeof primary.location === 'string' && primary.location.length > 0
+        ? primary.location
+        : (fallback.location ?? primary.location ?? null),
+    availability: primary.availability ?? fallback.availability ?? null,
+    attendees: primary.attendees ?? fallback.attendees ?? null,
+    conference_url:
+      asNonEmptyString(primary.conference_url) ?? asNonEmptyString(fallback.conference_url) ?? null,
+    url: asNonEmptyString(primary.url) ?? asNonEmptyString(fallback.url) ?? null,
+  };
+}
+
+async function lookupCachedCalendarEventInStore(
+  calendarStore: CalendarReadThroughStore | null | undefined,
   record: PendingChangeRecord,
 ): Promise<CachedCalendarEventSnapshot | null> {
-  if (!cacheStore) {
+  if (!calendarStore) {
     return null;
   }
   const payload = record.payload as CalendarEventPatchPayload | null | undefined;
@@ -564,51 +669,39 @@ async function lookupCachedCalendarEventInCacheDb(
     return null;
   }
   try {
-    const row = await cacheStore.withDatabase((db) =>
-      db.getFirst<{
-        readonly calendar_id: string;
-        readonly summary: string;
-        readonly location: string;
-        readonly description: string;
-        readonly attendees_json: string;
-        readonly starts_at: string;
-        readonly ends_at: string;
-        readonly wall_start: string;
-        readonly wall_end: string;
-        readonly timezone: string;
-      }>(
-        `SELECT calendar_id, summary, location, description, attendees_json, starts_at, ends_at, wall_start, wall_end, timezone
-         FROM calendar_search_items
-         WHERE event_id = ?
-         ORDER BY recurrence_id ASC
-         LIMIT 1`,
-        [eventId],
-      ),
-    );
-    if (!row) {
-      return null;
-    }
-    let parsedAttendees: readonly string[] | undefined;
-    try {
-      parsedAttendees = parseAttendeesList(JSON.parse(row.attendees_json));
-    } catch {
-      parsedAttendees = undefined;
-    }
-    return {
-      calendar_id: asNonEmptyString(row.calendar_id) ?? null,
-      summary: asNonEmptyString(row.summary) ?? null,
-      start: asNonEmptyString(row.starts_at) ?? null,
-      end: asNonEmptyString(row.ends_at) ?? null,
-      wall_start: asNonEmptyString(row.wall_start) ?? null,
-      wall_end: asNonEmptyString(row.wall_end) ?? null,
-      timezone: asNonEmptyString(row.timezone) ?? null,
-      description: row.description || null,
-      location: row.location || null,
-      attendees: parsedAttendees ?? null,
-    };
+    const doc = await calendarStore.readEventDetail(eventId, {
+      allowMasterFallback: true,
+      fallbackToSearchIndex: true,
+    });
+    return doc ? calendarEventDocumentToCachedSnapshot(doc) : null;
   } catch {
     return null;
   }
+}
+
+async function resolveCachedCalendarEventForRecord(options: {
+  readonly record: PendingChangeRecord;
+  readonly resolveCalendarEventForSaveAsNew?: SyncIssuesSheetProps['resolveCalendarEventForSaveAsNew'];
+  readonly queryClient: QueryClient | null | undefined;
+  readonly calendarStore: CalendarReadThroughStore | null | undefined;
+}): Promise<CachedCalendarEventSnapshot | null> {
+  let customResolved: CachedCalendarEventSnapshot | null = null;
+  if (options.resolveCalendarEventForSaveAsNew) {
+    try {
+      customResolved = await options.resolveCalendarEventForSaveAsNew(options.record);
+    } catch {
+      customResolved = null;
+    }
+  }
+  const queryResolved = lookupCachedCalendarEventInQueryClient(options.queryClient, options.record);
+  const storeResolved = await lookupCachedCalendarEventInStore(
+    options.calendarStore,
+    options.record,
+  );
+  return mergeCachedCalendarEventSnapshots(
+    customResolved,
+    mergeCachedCalendarEventSnapshots(queryResolved, storeResolved),
+  );
 }
 
 function extractRecoverySnapshotFromRecord(
@@ -718,12 +811,13 @@ export function buildDefaultSaveAsNewCalendarEventInput(
       ? patch.conference_url
       : (asNonEmptyString(cached?.conference_url) ?? undefined);
   const url = patch?.url !== undefined ? patch.url : (asNonEmptyString(cached?.url) ?? undefined);
+  // Only forward `linked_email_id` when explicitly set on the offline patch.
+  // Re-submitting a cached `linked_email` on `POST /api/v1/calendar/events` risks
+  // HTTP 404 ("Linked email not found.") if the message was deleted on the server.
   const linkedEmailId =
-    patch?.linked_email_id !== undefined
-      ? typeof patch.linked_email_id === 'string'
-        ? patch.linked_email_id
-        : undefined
-      : (asNonEmptyString(cached?.linked_email_id) ?? undefined);
+    typeof patch?.linked_email_id === 'string'
+      ? asNonEmptyString(patch.linked_email_id)
+      : undefined;
 
   const eventFields: CalendarEventCreateFieldsPayload = {
     calendar_id: calendarId,
@@ -916,8 +1010,8 @@ export interface SyncIssuesSheetProps {
   readonly driveStagingStore?: DurableDriveStagingStore | null;
   /** Live `DurableStore` override for Keep both conflict copy enqueueing (defaults to `useOptionalActiveWorkspace()?.storage?.durable`). */
   readonly durableStore?: DurableStore | null;
-  /** Optional `CacheStore` override for pre-upgrade Calendar 404 lookup (defaults to `useOptionalActiveWorkspace()?.storage?.cache`). */
-  readonly cacheStore?: CacheStore | null;
+  /** Optional `CalendarReadThroughStore` override for pre-upgrade Calendar 404 lookup (defaults to `useOptionalMobileAppStores()?.calendar ?? null`). */
+  readonly calendarStore?: CalendarReadThroughStore | null;
   /** Optional preloaded map of `pendingChangeId -> NoteConflictSnapshot` (Note and Scratchpad). */
   readonly noteConflicts?: Readonly<Record<string, NoteConflictSnapshot>>;
   /** Optional preloaded map of `pendingChangeId -> DriveConflictSnapshot`. */
@@ -995,7 +1089,7 @@ export function SyncIssuesSheet({
   notesStagingStore: explicitNotesStagingStore,
   driveStagingStore: explicitDriveStagingStore,
   durableStore: explicitDurableStore,
-  cacheStore: explicitCacheStore,
+  calendarStore: explicitCalendarStore,
   noteConflicts: providedNoteConflicts,
   driveConflicts: providedDriveConflicts,
   localDeviceName,
@@ -1014,6 +1108,7 @@ export function SyncIssuesSheet({
   testID = 'sync-issues-sheet',
 }: SyncIssuesSheetProps) {
   const workspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const runtimeForegroundState = useOptionalWorkspaceSelector((s) => s.foregroundState);
   const queryClient = useContext(QueryClientContext);
   const { theme, effectiveSurface, isPhone } = useTheme();
@@ -1036,9 +1131,9 @@ export function SyncIssuesSheet({
     explicitDurableStore !== undefined
       ? explicitDurableStore
       : (workspace?.storage?.durable ?? null);
-  const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (workspace?.storage?.cache ?? null);
-  const pendingUploadsDir = workspace?.storage?.layout.pendingUploadsDir ?? undefined;
+  const calendarStore =
+    explicitCalendarStore !== undefined ? explicitCalendarStore : (appStores?.calendar ?? null);
+  const pendingUploadsDir = workspace?.storage?.layout?.pendingUploadsDir ?? undefined;
   const storageFilesystem = useMemo(
     () => (pendingUploadsDir ? createExpoStorageFilesystem() : undefined),
     [pendingUploadsDir],
@@ -1247,8 +1342,9 @@ export function SyncIssuesSheet({
   }, [visible, driveStagingStore, driveConflictIdsKey]);
 
   // B1: Hydrate cached Calendar events (via custom resolver, QueryClient cache, or
-  // cache.db `calendar_search_items`) for any Calendar 404 PATCH items so "Save as new"
-  // merges the offline delta onto the original event's `start` and `calendar_id`.
+  // `stores.calendar.readEventDetail`) for any Calendar 404 PATCH items so "Save as new"
+  // merges the offline delta onto durable `recoverySnapshot` first and falls back to
+  // cached event data (and cached-only fields like `availability`/`conference_url`) cleanly.
   useEffect(() => {
     if (!visible || !calendar404IdsKey) {
       return;
@@ -1269,21 +1365,12 @@ export function SyncIssuesSheet({
       const next: Record<string, CachedCalendarEventSnapshot | null> = {};
       await Promise.all(
         targetRecords.map(async (record) => {
-          let resolved: CachedCalendarEventSnapshot | null = null;
-          if (resolveCalendarEventForSaveAsNew) {
-            try {
-              resolved = await resolveCalendarEventForSaveAsNew(record);
-            } catch {
-              resolved = null;
-            }
-          }
-          if (!resolved) {
-            resolved = lookupCachedCalendarEventInQueryClient(queryClient, record);
-          }
-          if (!resolved) {
-            resolved = await lookupCachedCalendarEventInCacheDb(cacheStore, record);
-          }
-          next[record.id] = resolved;
+          next[record.id] = await resolveCachedCalendarEventForRecord({
+            record,
+            resolveCalendarEventForSaveAsNew,
+            queryClient,
+            calendarStore,
+          });
         }),
       );
       if (!cancelled) {
@@ -1294,7 +1381,7 @@ export function SyncIssuesSheet({
     return () => {
       cancelled = true;
     };
-  }, [visible, calendar404IdsKey, resolveCalendarEventForSaveAsNew, queryClient, cacheStore]);
+  }, [visible, calendar404IdsKey, resolveCalendarEventForSaveAsNew, queryClient, calendarStore]);
 
   const conflictsByPendingId = useMemo(
     () => ({
@@ -1458,8 +1545,15 @@ export function SyncIssuesSheet({
       }
       void runItemAction(record.id, 'save_as_new', async () => {
         const cachedEvent =
-          loadedCalendarEvents[record.id] ??
-          lookupCachedCalendarEventInQueryClient(queryClient, record);
+          record.id in loadedCalendarEvents
+            ? (loadedCalendarEvents[record.id] ??
+              lookupCachedCalendarEventInQueryClient(queryClient, record))
+            : await resolveCachedCalendarEventForRecord({
+                record,
+                resolveCalendarEventForSaveAsNew,
+                queryClient,
+                calendarStore,
+              });
         const input =
           buildSaveAsNewCalendarEventInput?.(record, cachedEvent) ??
           buildDefaultSaveAsNewCalendarEventInput(record, {
@@ -1480,11 +1574,13 @@ export function SyncIssuesSheet({
     [
       buildSaveAsNewCalendarEventInput,
       busyIds,
+      calendarStore,
       defaultCalendarId,
       engine,
       invalidateDomainQueries,
       loadedCalendarEvents,
       queryClient,
+      resolveCalendarEventForSaveAsNew,
       runItemAction,
       stagingStore,
     ],
