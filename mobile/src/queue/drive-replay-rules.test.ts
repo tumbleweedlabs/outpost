@@ -1,3 +1,4 @@
+import { createOutpostClient } from '@outpost/api-client';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -5,6 +6,7 @@ import path from 'node:path';
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
 import { sha256Hex } from '../core/sha256';
 import {
+  createDiskFullGuard,
   createDurableDriveStagingStore,
   openCacheDatabase,
   openDurableDatabase,
@@ -15,6 +17,12 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../storage/node-sqlite-adapter';
+import { createStoreCoreBundle } from '../stores/core';
+import {
+  createDriveReadThroughStore,
+  upsertDriveBulkItemsTx,
+  type DriveReadThroughStore,
+} from '../stores/drive';
 import {
   DRIVE_PENDING_ACTIONS,
   DRIVE_QUEUE_ERROR_CODES,
@@ -23,6 +31,7 @@ import {
   OnlineOnlyDriveActionError,
   assertDriveActionQueueable,
   confirmDriveTrashRevokesShares,
+  discoverCausalDriveDependencies,
   enqueueDriveFileCreate,
   enqueueDriveFileEdit,
   enqueueDriveFolderCreate,
@@ -80,10 +89,84 @@ async function createDriveQueueHarness(options?: {
 
   let capabilities: readonly string[] | undefined = options?.capabilities;
 
+  const requests: RecordedReq[] = [];
+  let handler: (req: RecordedReq) => Response | Promise<Response> = () =>
+    new Response(null, { status: 404 });
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(String(input), init);
+    const url = new URL(request.url);
+    const method = request.method.toUpperCase();
+    let rawBuf = new Uint8Array(0);
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'DELETE') {
+      if (init?.body instanceof Uint8Array) {
+        rawBuf = new Uint8Array(init.body);
+      } else if (typeof init?.body === 'string') {
+        rawBuf = new TextEncoder().encode(init.body);
+      } else if (typeof request.arrayBuffer === 'function') {
+        rawBuf = new Uint8Array(await request.arrayBuffer());
+      } else {
+        rawBuf = new TextEncoder().encode(await request.text());
+      }
+    }
+    let parsedBody: unknown;
+    const contentType = request.headers.get('content-type') ?? '';
+    if (rawBuf.byteLength > 0 && contentType.includes('json')) {
+      parsedBody = JSON.parse(new TextDecoder().decode(rawBuf)) as unknown;
+    }
+    const recorded: RecordedReq = {
+      method,
+      pathname: url.pathname,
+      searchParams: url.searchParams,
+      headers: request.headers,
+      body: parsedBody,
+      rawBody: rawBuf,
+    };
+    requests.push(recorded);
+    return handler(recorded);
+  };
+
+  const teardownCallbacks: (() => void | Promise<void>)[] = [];
+  const storeCore = createStoreCoreBundle({
+    storage: { cache: cacheStore, durable: durableStore },
+    createDiskFullGuard: (guardOptions) => createDiskFullGuard(guardOptions),
+    registerSessionTeardown: (fn) => {
+      teardownCallbacks.push(fn);
+      return () => {
+        const idx = teardownCallbacks.indexOf(fn);
+        if (idx >= 0) teardownCallbacks.splice(idx, 1);
+      };
+    },
+  });
+  const apiClient = createOutpostClient({
+    baseUrl: 'https://outpost.example.test',
+    fetch: fetchImpl,
+  });
+  const rawDriveStore = createDriveReadThroughStore({
+    core: storeCore,
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => capabilities ?? [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+  });
+  const readParentMapCalls: number[] = [];
+  const readParentIdCalls: string[] = [];
+  const driveStore: DriveReadThroughStore = {
+    ...rawDriveStore,
+    readParentMap: async () => {
+      readParentMapCalls.push(Date.now());
+      return rawDriveStore.readParentMap();
+    },
+    readParentId: async (itemId: string) => {
+      readParentIdCalls.push(itemId);
+      return rawDriveStore.readParentId(itemId);
+    },
+  };
+
   const registry = createPendingChangesRegistry();
   registerDriveReplayRules(registry, {
     durableStore,
     cacheStore,
+    driveStore,
     driveStagingStore,
     binaryFiles,
     filesystem,
@@ -93,10 +176,6 @@ async function createDriveQueueHarness(options?: {
     getLocalDeviceName: () => 'Pixel 9',
     ...(capabilities !== undefined ? { getCapabilities: () => capabilities } : {}),
   });
-
-  const requests: RecordedReq[] = [];
-  let handler: (req: RecordedReq) => Response | Promise<Response> = () =>
-    new Response(null, { status: 404 });
 
   let now = Date.parse('2026-12-23T10:00:00.000Z');
   const engine = createPendingChangesEngine({
@@ -127,38 +206,7 @@ async function createDriveQueueHarness(options?: {
       setTimeout: () => ({ id: 1 }) as unknown as ReturnType<typeof setTimeout>,
       clearTimeout: () => undefined,
     },
-    fetchImpl: async (input, init) => {
-      const request = input instanceof Request ? input : new Request(String(input), init);
-      const url = new URL(request.url);
-      const method = request.method.toUpperCase();
-      let rawBuf = new Uint8Array(0);
-      if (method !== 'GET' && method !== 'HEAD' && method !== 'DELETE') {
-        if (init?.body instanceof Uint8Array) {
-          rawBuf = new Uint8Array(init.body);
-        } else if (typeof init?.body === 'string') {
-          rawBuf = new TextEncoder().encode(init.body);
-        } else if (typeof request.arrayBuffer === 'function') {
-          rawBuf = new Uint8Array(await request.arrayBuffer());
-        } else {
-          rawBuf = new TextEncoder().encode(await request.text());
-        }
-      }
-      let parsedBody: unknown;
-      const contentType = request.headers.get('content-type') ?? '';
-      if (rawBuf.byteLength > 0 && contentType.includes('json')) {
-        parsedBody = JSON.parse(new TextDecoder().decode(rawBuf)) as unknown;
-      }
-      const recorded: RecordedReq = {
-        method,
-        pathname: url.pathname,
-        searchParams: url.searchParams,
-        headers: request.headers,
-        body: parsedBody,
-        rawBody: rawBuf,
-      };
-      requests.push(recorded);
-      return handler(recorded);
-    },
+    fetchImpl,
   });
 
   await engine.start();
@@ -167,6 +215,9 @@ async function createDriveQueueHarness(options?: {
     engine,
     durableStore,
     cacheStore,
+    driveStore,
+    readParentMapCalls,
+    readParentIdCalls,
     driveStagingStore,
     binaryFiles,
     filesystem,
@@ -183,6 +234,9 @@ async function createDriveQueueHarness(options?: {
     },
     async cleanup() {
       await engine.stop();
+      for (const fn of [...teardownCallbacks]) {
+        await fn();
+      }
       await cacheStore.close();
       await durableStore.close();
       await rm(dir, { recursive: true, force: true });
@@ -2786,6 +2840,414 @@ describe('Drive unified offline replay rules (#1287)', () => {
       expect(serverRelPath).toBeTruthy();
       const serverBasename = serverRelPath!.split('/').pop()!;
       expect(new TextEncoder().encode(serverBasename).byteLength + 41).toBeLessThanOrEqual(255);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('resolves two-table Drive ancestry via driveStore.readParentMap() across bulk-only links, bulk-over-search precedence, and "" vs null root normalization across all 6 enqueueDrive* helpers', async () => {
+    const harness = await createDriveQueueHarness();
+    try {
+      await harness.engine.stop();
+
+      // Seed bulk-only (`drive_cached_items`) folder hierarchy:
+      //   fld_bulk_root (parent_id = '' -> root) -> fld_bulk_mid (parent_id = 'fld_bulk_root')
+      // Plus a moved folder `fld_moved_root` that still has a STALE search row under `fld_old_parent`,
+      // while `drive_cached_items` has `parent_id = ''` (Drive root). Bulk must take precedence!
+      await harness.cacheStore.withDatabase(async (db) => {
+        await upsertDriveBulkItemsTx(
+          db,
+          [
+            {
+              id: 'fld_bulk_root',
+              kind: 'folder',
+              name: 'BulkRoot',
+              path: 'BulkRoot',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T09:00:00.000Z',
+            },
+            {
+              id: 'fld_bulk_mid',
+              kind: 'folder',
+              name: 'BulkMid',
+              path: 'BulkRoot/BulkMid',
+              parent_id: 'fld_bulk_root',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T09:00:00.000Z',
+            },
+            {
+              id: 'fld_moved_root',
+              kind: 'folder',
+              name: 'MovedToRoot',
+              path: 'MovedToRoot',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T09:00:00.000Z',
+            },
+          ],
+          { now: '2026-12-23T09:00:00.000Z' },
+        );
+      });
+
+      // Seed search-only link `fld_search_leaf` under bulk-only `fld_bulk_mid` (spanning BOTH tables),
+      // plus stale search parent for `fld_moved_root` -> `fld_old_parent` (must be overridden by bulk '').
+      await upsertDriveSearchItems(harness.cacheStore, [
+        {
+          itemId: 'fld_search_leaf',
+          parentId: 'fld_bulk_mid',
+          kind: 'folder',
+          name: 'SearchLeaf',
+          path: 'BulkRoot/BulkMid/SearchLeaf',
+        },
+        {
+          itemId: 'fld_moved_root',
+          parentId: 'fld_old_parent',
+          kind: 'folder',
+          name: 'MovedToRoot',
+          path: 'OldParent/MovedToRoot',
+        },
+      ]);
+
+      // Queue an ancestor folder rename on `fld_bulk_root`.
+      const ancestorRename = await enqueueDriveItemRename(
+        harness.engine,
+        {
+          itemId: 'fld_bulk_root',
+          kind: 'folder',
+          name: 'BulkRootRenamed',
+          previousName: 'BulkRoot',
+          parentId: null,
+          expectedWriteEtag: '"v1:bulk-root"',
+          driveStore: harness.driveStore,
+        },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+
+      // Every enqueueDrive* helper operating inside `fld_search_leaf` (which traverses
+      // search -> bulk -> bulk root) must discover `ancestorRename.id` via `driveStore`!
+      const folderCreate = await enqueueDriveFolderCreate(
+        harness.engine,
+        harness.durableStore,
+        {
+          name: 'DeepChildFolder',
+          parentId: 'fld_search_leaf',
+          driveStore: harness.driveStore,
+        },
+        harness.driveStagingStore,
+      );
+      expect(folderCreate.record.dependsOnIds).toContain(ancestorRename.id);
+
+      const fileCreate = await enqueueDriveFileCreate(
+        harness.engine,
+        harness.durableStore,
+        {
+          name: 'deep.txt',
+          parentId: 'fld_search_leaf',
+          textContent: 'hello',
+          driveStore: harness.driveStore,
+        },
+        harness.driveStagingStore,
+      );
+      expect(fileCreate.record.dependsOnIds).toContain(ancestorRename.id);
+
+      const fileEdit = await enqueueDriveFileEdit(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_deep_edit',
+          name: 'edit.txt',
+          parentId: 'fld_search_leaf',
+          textContent: 'updated',
+          baseWriteEtag: '"v1:edit"',
+        },
+        harness.driveStagingStore,
+        harness.driveStore,
+      );
+      expect(fileEdit.dependsOnIds).toContain(ancestorRename.id);
+
+      const itemRename = await enqueueDriveItemRename(
+        harness.engine,
+        {
+          itemId: 'itm_deep_rename',
+          kind: 'file',
+          name: 'after.txt',
+          previousName: 'before.txt',
+          parentId: 'fld_search_leaf',
+          expectedWriteEtag: '"v1:ren"',
+        },
+        harness.durableStore,
+        harness.driveStagingStore,
+        harness.driveStore,
+      );
+      expect(itemRename.dependsOnIds).toContain(ancestorRename.id);
+
+      const itemMove = await enqueueDriveItemMove(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_deep_move',
+          kind: 'file',
+          name: 'moved.txt',
+          sourceParentId: null,
+          destinationId: 'fld_search_leaf',
+          expectedWriteEtag: '"v1:mov"',
+          driveStore: harness.driveStore,
+        },
+        harness.driveStagingStore,
+      );
+      expect(itemMove.dependsOnIds).toContain(ancestorRename.id);
+
+      // Enqueue an edit inside `fld_moved_root` (bulk says root '', search stale says `fld_old_parent`).
+      const movedRootEdit = await enqueueDriveFileEdit(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_under_moved_root',
+          name: 'moved-root-note.txt',
+          parentId: 'fld_moved_root',
+          textContent: 'safe at root',
+          baseWriteEtag: '"v1:mr"',
+          driveStore: harness.driveStore,
+        },
+        harness.driveStagingStore,
+      );
+
+      // Trashing `fld_old_parent` must NOT depend on `movedRootEdit` (bulk '' root overrides stale search link),
+      // while trashing `fld_bulk_root` MUST depend on `fileEdit` across both tables!
+      const trashOldParent = await enqueueDriveItemTrash(
+        harness.engine,
+        {
+          itemId: 'fld_old_parent',
+          name: 'OldParent',
+          kind: 'folder',
+          driveStore: harness.driveStore,
+        },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      expect(trashOldParent.dependsOnIds ?? []).not.toContain(movedRootEdit.id);
+
+      const trashBulkRoot = await enqueueDriveItemTrash(
+        harness.engine,
+        {
+          itemId: 'fld_bulk_root',
+          name: 'BulkRoot',
+          kind: 'folder',
+          driveStore: harness.driveStore,
+        },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      expect(trashBulkRoot.dependsOnIds).toContain(fileEdit.id);
+
+      // Direct `discoverCausalDriveDependencies` with `driveStore` also works identically.
+      const directDeps = await discoverCausalDriveDependencies(
+        harness.durableStore,
+        {
+          action: DRIVE_PENDING_ACTIONS.ITEM_TRASH,
+          entityId: 'fld_bulk_root',
+          kind: 'folder',
+        },
+        harness.driveStagingStore,
+        undefined,
+        harness.driveStore,
+      );
+      expect(directDeps).toContain(fileEdit.id);
+      expect(harness.readParentMapCalls.length).toBeGreaterThan(0);
+
+      // Replay-time safety net on `fld_old_parent` Trash must recognize `fld_moved_root` as a
+      // known root (normalized from bulk `''` -> `null`) and issue ZERO `GET /api/v1/drive/items/fld_moved_root`!
+      // Discard the other rows so only `movedRootEdit` (held by 409) and `trashOldParent` remain.
+      for (const id of [
+        trashBulkRoot.id,
+        itemMove.id,
+        itemRename.id,
+        fileEdit.id,
+        fileCreate.record.id,
+        folderCreate.record.id,
+        ancestorRename.id,
+      ]) {
+        await harness.engine.discardItem(id);
+      }
+
+      const getPaths: string[] = [];
+      let trashedOldParent = false;
+      harness.setFetchHandler((req) => {
+        if (req.method === 'GET' && req.pathname.startsWith('/api/v1/drive/items/')) {
+          getPaths.push(req.pathname);
+          return json({ id: 'unexpected', kind: 'folder', parent_id: null });
+        }
+        if (req.pathname === '/api/v1/drive/items/upload' && req.method === 'POST') {
+          return json({ code: 'storage_job_conflict', detail: 'Busy' }, 409);
+        }
+        if (req.pathname === '/api/v1/drive/trash/impact' && req.method === 'POST') {
+          return json({ active_share_count: 0, affected_item_count: 0 });
+        }
+        if (req.pathname === '/api/v1/drive/trash' && req.method === 'POST') {
+          trashedOldParent = true;
+          return new Response(null, { status: 204 });
+        }
+        return json({ title: `Unexpected ${req.method} ${req.pathname}` }, 500);
+      });
+
+      await harness.engine.start();
+      await harness.engine.flush();
+      expect(trashedOldParent).toBe(true);
+      // `fld_moved_root` was normalized from bulk `''` -> `null` into `knownRoots`, so
+      // Trash's replay-time ancestor walk stopped immediately without fetching any folder!
+      expect(getPaths.filter((p) => p.startsWith('/api/v1/drive/items/fld_'))).toEqual([]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('resolves missing-parent fallback through driveStore.readParentId() for bulk-only parent chains and normalized bulk root ("")', async () => {
+    const harness = await createDriveQueueHarness();
+    try {
+      await harness.engine.stop();
+
+      // Seed ONLY `drive_cached_items` (zero `drive_search_items` rows):
+      //   fld_gp_survives (parent_id = '') -> fld_deleted_bulk (parent_id = 'fld_gp_survives')
+      //   fld_deleted_at_root (parent_id = '')
+      await harness.cacheStore.withDatabase(async (db) => {
+        await upsertDriveBulkItemsTx(
+          db,
+          [
+            {
+              id: 'fld_gp_survives',
+              kind: 'folder',
+              name: 'Grandparent',
+              path: 'Grandparent',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T09:00:00.000Z',
+            },
+            {
+              id: 'fld_deleted_bulk',
+              kind: 'folder',
+              name: 'DeletedParent',
+              path: 'Grandparent/DeletedParent',
+              parent_id: 'fld_gp_survives',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T09:00:00.000Z',
+            },
+            {
+              id: 'fld_deleted_at_root',
+              kind: 'folder',
+              name: 'DeletedRootChild',
+              path: 'DeletedRootChild',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T09:00:00.000Z',
+            },
+          ],
+          { now: '2026-12-23T09:00:00.000Z' },
+        );
+      });
+
+      const uploadedParentsByName = new Map<string, (string | null)[]>();
+
+      harness.setFetchHandler((req) => {
+        if (req.method === 'GET' && req.pathname === '/api/v1/drive/items/fld_deleted_bulk') {
+          return json({ code: 'not_found' }, 404);
+        }
+        if (req.method === 'GET' && req.pathname === '/api/v1/drive/items/fld_gp_survives') {
+          return json({
+            id: 'fld_gp_survives',
+            kind: 'folder',
+            name: 'Grandparent',
+            parent_id: null,
+          });
+        }
+        if (req.method === 'GET' && req.pathname === '/api/v1/drive/items/fld_deleted_at_root') {
+          return json({ code: 'not_found' }, 404);
+        }
+        if (req.method === 'POST' && req.pathname === '/api/v1/drive/items/upload') {
+          const parentParam = req.searchParams.get('parent_id');
+          const name = req.searchParams.get('name') ?? 'file.txt';
+          const list = uploadedParentsByName.get(name) ?? [];
+          list.push(parentParam);
+          uploadedParentsByName.set(name, list);
+          if (parentParam === 'fld_deleted_bulk' || parentParam === 'fld_deleted_at_root') {
+            return json({ code: 'not_found', detail: 'Parent folder not found' }, 404);
+          }
+          return json(
+            {
+              id: `srv_${name}`,
+              kind: 'file',
+              name,
+              parent_id: parentParam,
+              path: name,
+              size_bytes: 5,
+              write_etag: '"v1:created"',
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T10:00:00.000Z',
+            },
+            201,
+          );
+        }
+        return json({ title: `Unexpected ${req.method} ${req.pathname}` }, 500);
+      });
+
+      await enqueueDriveFileCreate(
+        harness.engine,
+        harness.durableStore,
+        {
+          name: 'RecoveredToGrandparent.txt',
+          parentId: 'fld_deleted_bulk',
+          textContent: 'hello',
+          conflictCopy: {
+            baseName: 'RecoveredToGrandparent.txt',
+            deviceName: 'Pixel 9',
+            dateIso: '2026-12-23',
+            attempt: 0,
+          },
+          driveStore: harness.driveStore,
+        },
+        harness.driveStagingStore,
+      );
+      await enqueueDriveFileCreate(
+        harness.engine,
+        harness.durableStore,
+        {
+          name: 'RecoveredToRoot.txt',
+          parentId: 'fld_deleted_at_root',
+          textContent: 'world',
+          conflictCopy: {
+            baseName: 'RecoveredToRoot.txt',
+            deviceName: 'Pixel 9',
+            dateIso: '2026-12-23',
+            attempt: 0,
+          },
+          driveStore: harness.driveStore,
+        },
+        harness.driveStagingStore,
+      );
+
+      await harness.engine.start();
+      const snap = await harness.engine.flush();
+      expect(snap.counts.total).toBe(0);
+      expect(harness.readParentIdCalls).toContain('fld_deleted_bulk');
+      expect(harness.readParentIdCalls).toContain('fld_deleted_at_root');
+      expect(uploadedParentsByName.get('RecoveredToGrandparent.txt')).toEqual([
+        'fld_deleted_bulk',
+        'fld_gp_survives',
+      ]);
+      expect(uploadedParentsByName.get('RecoveredToRoot.txt')).toEqual([
+        'fld_deleted_at_root',
+        null,
+      ]);
     } finally {
       await harness.cleanup();
     }
