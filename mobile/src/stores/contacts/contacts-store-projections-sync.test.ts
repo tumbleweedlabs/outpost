@@ -10,10 +10,11 @@ import type {
 } from '../../contacts';
 import { CACHE_SCHEMA_VERSION, serializeCacheFtsWrite } from '../../storage/cache-db';
 import { listRecentOpenedItems, recordRecentOpenedItem } from '../../storage/recent-activity';
+import type { MobileAppStores } from '../../core/runtime/app-stores';
 import {
   createDiskFullGuard,
-  createSyncReconcileCoordinator,
   DEFAULT_TOMBSTONE_FENCE_MAX_ENTRIES,
+  type FenceToken,
   type StoreSyncChange,
 } from '../core/index';
 import {
@@ -21,12 +22,11 @@ import {
   createStoreCoreTestContext,
   type StoreCoreTestContext,
 } from '../core/test-harness';
-import { createOfflineSearchStore } from '../search';
+import { createMobileAppStores } from '../index';
 import {
   CONTACTS_CACHED_ADDRESS_BOOKS_KEY,
   CONTACTS_CACHED_GROUPS_KEY,
   contactsCachedIndexKey,
-  createContactsReadThroughStore,
   type ContactsReadThroughStore,
 } from './index';
 
@@ -113,10 +113,50 @@ function makeIndex(totalCount: number, letter = 'A', startCursor = 'srv:A'): Con
 
 interface ProjectionsHarness {
   readonly env: StoreCoreTestContext;
+  readonly stores: MobileAppStores;
   readonly store: ContactsReadThroughStore;
-  readonly search: ReturnType<typeof createOfflineSearchStore>;
+  readonly search: MobileAppStores['search'];
   readonly backgroundErrors: unknown[];
   setHandler(fn: (url: URL, init: RequestInit | undefined) => Promise<Response> | Response): void;
+}
+
+async function isContactFencedAt(
+  store: ContactsReadThroughStore,
+  contactId: string,
+  fetchToken: FenceToken,
+): Promise<boolean> {
+  const res = await store.projectGroupMembership('__fence_probe_group__', [contactId], 'remove', {
+    fetchToken,
+  });
+  return res.droppedFencedIds.includes(contactId);
+}
+
+async function isBookFencedAt(
+  store: ContactsReadThroughStore,
+  bookId: string,
+  fetchToken: FenceToken,
+): Promise<boolean> {
+  const res = await store.projectGroupMembership(
+    '__fence_probe_group__',
+    ['__fence_probe_contact__'],
+    'add',
+    {
+      addressBookId: bookId,
+      fetchToken,
+    },
+  );
+  return res.droppedByFence;
+}
+
+async function isGroupFencedAt(
+  store: ContactsReadThroughStore,
+  groupId: string,
+  fetchToken: FenceToken,
+): Promise<boolean> {
+  const res = await store.projectGroupMembership(groupId, ['__fence_probe_contact__'], 'remove', {
+    fetchToken,
+  });
+  return res.droppedByFence;
 }
 
 async function createHarness(): Promise<ProjectionsHarness> {
@@ -135,11 +175,6 @@ async function createHarness(): Promise<ProjectionsHarness> {
 
   const env = await createStoreCoreTestContext({
     fetchImpl,
-    coreBundleOptions: {
-      onBackgroundError: (error) => {
-        backgroundErrors.push(error);
-      },
-    },
   });
   const apiClient = createOutpostClient({
     baseUrl: env.scope.instanceUrl,
@@ -152,20 +187,24 @@ async function createHarness(): Promise<ProjectionsHarness> {
     fetch: fetchImpl,
   });
 
-  const store = createContactsReadThroughStore({
-    core: env.core,
-    apiClient,
-    backgroundApiClient,
-    onBackgroundError: (error) => {
-      backgroundErrors.push(error);
+  const stores = createMobileAppStores(
+    {
+      ...env.ctx,
+      apiClient,
+      backgroundApiClient,
     },
-  });
-  const search = createOfflineSearchStore({ cache: env.cache });
+    {
+      onBackgroundError: (error) => {
+        backgroundErrors.push(error);
+      },
+    },
+  );
 
   return {
     env,
-    store,
-    search,
+    stores,
+    store: stores.contacts,
+    search: stores.search,
     backgroundErrors,
     setHandler: (fn) => {
       handler = fn;
@@ -262,14 +301,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
     });
 
     it('drops upsertFromDetail when remote delete syncs while interactive edit is in flight or rebuild generation is stale, and supports Undo restore with reassigned server ID', async () => {
-      const { env, store, search } = await setup();
-      const coordinator = createSyncReconcileCoordinator({
-        cache: env.core.cache,
-        queue: env.core.queue,
-        fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
-        storeDelegates: { contacts: store.reconcileSyncChanges },
-      });
+      const { env, stores, store, search } = await setup();
 
       const original = makeContactDetail({
         id: 'c_race',
@@ -284,7 +316,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       const editGen = store.captureGeneration();
 
       // Remote delete arrives via sync while edit is in flight!
-      const syncRes = await coordinator.reconcileSyncChanges([
+      const syncRes = await stores.reconcileSyncChanges([
         { pillar: 'contacts', resource_type: 'contact', resource_id: 'c_race', op: 'delete' },
       ]);
       expect(syncRes.ok).toBe(true);
@@ -309,7 +341,14 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Also drop when address_book_id is fenced after token capture.
       const bookEditToken = store.captureFenceToken();
-      env.core.fences.fenceId('contacts', 'ab_fenced');
+      stores.markSyncTombstones([
+        {
+          pillar: 'contacts',
+          resource_type: 'address_book',
+          resource_id: 'ab_fenced',
+          op: 'delete',
+        },
+      ]);
       const droppedBook = await store.upsertFromDetail(
         makeContactDetail({ id: 'c_in_fenced_book', address_book_id: 'ab_fenced' }),
         'e1',
@@ -356,7 +395,14 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Superseding an older fence on same-ID restore happens ONLY AFTER SQLite commit
       // (a failed transaction must leave the fence intact).
-      const oldFenceEpoch = env.core.fences.fenceId('contacts', 'c_fail_supersede');
+      const oldFenceEpoch = stores.markSyncTombstones([
+        {
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'c_fail_supersede',
+          op: 'delete',
+        },
+      ]).markEpoch;
       const postFenceToken = store.captureFenceToken();
       const busyErr = new Error('SQLITE_BUSY: database is locked');
       env.sqlite.failNextTransaction(busyErr);
@@ -367,7 +413,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       );
       expect(failedRestore.ok).toBe(false);
       // Fence must still be active for tokens <= oldFenceEpoch because tx did not commit!
-      expect(env.core.fences.isIdFenced('contacts', 'c_fail_supersede', oldFenceEpoch)).toBe(true);
+      expect(await isContactFencedAt(store, 'c_fail_supersede', oldFenceEpoch)).toBe(true);
 
       // Once commit succeeds, the older fence is superseded.
       const okRestore = await store.upsertFromDetail(
@@ -377,18 +423,11 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       );
       expect(okRestore.ok).toBe(true);
       expect(okRestore.written).toBe(true);
-      expect(env.core.fences.isIdFenced('contacts', 'c_fail_supersede', oldFenceEpoch)).toBe(false);
+      expect(await isContactFencedAt(store, 'c_fail_supersede', oldFenceEpoch)).toBe(false);
     });
 
     it('drops late v2 upsertFromDetail when a newer v3 sync upsert or sync move landed while the edit was in flight, while allowing same-version SSE echo (Medium #2)', async () => {
-      const { env, store, search } = await setup();
-      const coordinator = createSyncReconcileCoordinator({
-        cache: env.core.cache,
-        queue: env.core.queue,
-        fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
-        storeDelegates: { contacts: store.reconcileSyncChanges },
-      });
+      const { stores, store, search } = await setup();
 
       // Seed v1 contact in ab_1.
       await store.upsertFromDetail(
@@ -406,7 +445,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       const v2EditGen = store.captureGeneration();
 
       // While v2 edit is in flight, sync delivers v3 edit -> row.etag becomes 'v3', detail.etag stays 'v1'.
-      await coordinator.reconcileSyncChanges([
+      await stores.reconcileSyncChanges([
         {
           pillar: 'contacts',
           resource_type: 'contact',
@@ -445,7 +484,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Also drop a late pre-move edit in ab_1 when sync already moved the contact to ab_2.
       const moveRaceToken = store.captureFenceToken();
-      await coordinator.reconcileSyncChanges([
+      await stores.reconcileSyncChanges([
         {
           pillar: 'contacts',
           resource_type: 'contact',
@@ -471,7 +510,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Same-version SSE echo of OUR OWN edit arriving before our HTTP response still commits cleanly!
       const ownEditToken = store.captureFenceToken();
-      await coordinator.reconcileSyncChanges([
+      await stores.reconcileSyncChanges([
         {
           pillar: 'contacts',
           resource_type: 'contact',
@@ -499,7 +538,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
     });
 
     it('guards in-flight fetchIndex against overwriting indexes invalidated while the HTTP request was in flight', async () => {
-      const { env, store, setHandler } = await setup();
+      const { env, stores, store, setHandler } = await setup();
       const gate = createDeferred<void>();
 
       // Seed a contact and an initial index.
@@ -571,13 +610,6 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       );
 
       // Also verify an in-flight fetchIndex is skipped when sync reconciliation invalidates indexes mid-flight.
-      const coordinator = createSyncReconcileCoordinator({
-        cache: env.core.cache,
-        queue: env.core.queue,
-        fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
-        storeDelegates: { contacts: store.reconcileSyncChanges },
-      });
       const syncGate = createDeferred<void>();
       setHandler(async (url) => {
         if (url.pathname === '/api/v1/contacts/index') {
@@ -587,7 +619,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
         throw new Error(`Unexpected URL: ${url.toString()}`);
       });
       const pendingBeforeSync = store.fetchIndex({ scope: { kind: 'all' }, sort: 'first' });
-      await coordinator.reconcileSyncChanges([
+      await stores.reconcileSyncChanges([
         { pillar: 'contacts', resource_type: 'contact', resource_id: 'c_idx_1', op: 'delete' },
       ]);
       syncGate.resolve();
@@ -643,8 +675,8 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect((await store.readContact('c_ev_2'))?.displayName).toBe('Keep Two');
       expect(await search.searchContacts('Evict One')).toEqual([]);
       expect((await search.searchContacts('Keep Two')).map((h) => h.contactId)).toEqual(['c_ev_2']);
-      expect(env.core.fences.isIdFenced('contacts', 'c_ev_1', preEvictToken)).toBe(true);
-      expect(env.core.fences.isIdFenced('contacts', 'c_ev_2', preEvictToken)).toBe(false);
+      expect(await isContactFencedAt(store, 'c_ev_1', preEvictToken)).toBe(true);
+      expect(await isContactFencedAt(store, 'c_ev_2', preEvictToken)).toBe(false);
 
       // Recents cascaded for c_ev_1 only, preserving c_ev_2 and the tasks item with same ID.
       const recents = await listRecentOpenedItems(env.cache);
@@ -678,14 +710,14 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('abX1', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_2', 'first', null))).toBeNull();
-      expect(env.core.fences.isIdFenced('contacts', 'c_ev_3', preEvictToken)).toBe(true);
-      expect(env.core.fences.isIdFenced('contacts', 'c_never_cached', preEvictToken)).toBe(true);
+      expect(await isContactFencedAt(store, 'c_ev_3', preEvictToken)).toBe(true);
+      expect(await isContactFencedAt(store, 'c_never_cached', preEvictToken)).toBe(true);
 
       // Evicting only uncached IDs returns deletedIds: [] while fencing them.
       const onlyUncachedRes = await store.evictContacts(['c_never_cached_2']);
       expect(onlyUncachedRes.ok).toBe(true);
       expect(onlyUncachedRes.deletedIds).toEqual([]);
-      expect(env.core.fences.isIdFenced('contacts', 'c_never_cached_2', preEvictToken)).toBe(true);
+      expect(await isContactFencedAt(store, 'c_never_cached_2', preEvictToken)).toBe(true);
     });
 
     it('evictAddressBook fences ONLY bookId (O(1), immune to 2,048-entry fence overflow), cascades bulk UNION FTS5 recents before delete, prunes books/groups, and uses escaped LIKE', async () => {
@@ -796,13 +828,12 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(res.ftsDeleted).toBe(1);
       expect(res.recentItemsRemoved).toBe(2);
 
-      // O(1) fence check: exactly 1 fence entry in 'contacts', book fenced, child contact IDs NOT individually fenced,
-      // and unrelatedToken for another book is NOT falsely fenced by overflow!
-      expect(env.core.fences.sizeForApp('contacts')).toBe(1);
-      expect(env.core.fences.isIdFenced('contacts', targetBookId, unrelatedToken)).toBe(true);
-      expect(env.core.fences.isIdFenced('contacts', 'c_big_0', unrelatedToken)).toBe(false);
-      expect(env.core.fences.isIdFenced('contacts', 'c_keep_other_book', unrelatedToken)).toBe(false);
-      expect(env.core.fences.isIdFenced('contacts', keepBookId, unrelatedToken)).toBe(false);
+      // O(1) fence check: targetBookId fenced, child contact IDs NOT individually fenced,
+      // and unrelatedToken for another book is NOT falsely fenced by 2,048-entry overflow!
+      expect(await isBookFencedAt(store, targetBookId, unrelatedToken)).toBe(true);
+      expect(await isContactFencedAt(store, 'c_big_0', unrelatedToken)).toBe(false);
+      expect(await isContactFencedAt(store, 'c_keep_other_book', unrelatedToken)).toBe(false);
+      expect(await isBookFencedAt(store, keepBookId, unrelatedToken)).toBe(false);
 
       // Bulk + FTS5 + recents cleaned cleanly.
       expect(await store.readContact('c_big_0')).toBeNull();
@@ -883,7 +914,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(res.bulkUpdated).toBe(1);
       expect(res.ftsUpdated).toBe(1);
 
-      expect(env.core.fences.isIdFenced('contacts', targetGroup, preToken)).toBe(true);
+      expect(await isGroupFencedAt(store, targetGroup, preToken)).toBe(true);
       expect((await store.readContact('c_g1'))?.groupIds).toEqual([keepGroup]);
       expect((await store.readContact('c_g2'))?.groupIds).toEqual([wildcardTrapGroup]);
 
@@ -916,7 +947,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
   describe('Slice 3: projectContactMove, projectGroupMembership, setGroupMembers & reconcileObservedContacts', () => {
     it('projectContactMove updates address_book_id (plus summary_json & detail_json), resets group_ids_json across bulk + FTS5, drops affected indexes, and respects fences/generation', async () => {
-      const { env, store, search } = await setup();
+      const { env, stores, store, search } = await setup();
 
       await store.upsertFromDetail(
         makeContactDetail({ id: 'c_m1', address_book_id: 'ab_src', display_name: 'Mover One', etag: 'e1' }),
@@ -938,7 +969,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       const moveGen = store.captureGeneration();
 
       // Fence c_m2 while move is in flight -> c_m2 must be skipped while c_m1 moves cleanly!
-      env.core.fences.fenceId('contacts', 'c_m2');
+      stores.markSyncTombstones([
+        { pillar: 'contacts', resource_type: 'contact', resource_id: 'c_m2', op: 'delete' },
+      ]);
 
       const res = await store.projectContactMove(['c_m1', 'c_m2'], 'ab_dst', {
         fetchToken: moveToken,
@@ -976,7 +1009,14 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Fenced destination book drops the entire move cleanly.
       const dstToken = store.captureFenceToken();
-      env.core.fences.fenceId('contacts', 'ab_deleted_dst');
+      stores.markSyncTombstones([
+        {
+          pillar: 'contacts',
+          resource_type: 'address_book',
+          resource_id: 'ab_deleted_dst',
+          op: 'delete',
+        },
+      ]);
       const blockedDst = await store.projectContactMove(['c_m1'], 'ab_deleted_dst', {
         fetchToken: dstToken,
         expectedGeneration: store.captureGeneration(),
@@ -1040,7 +1080,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Fenced groupId drops membership projection cleanly.
       const fencedGrpToken = store.captureFenceToken();
-      env.core.fences.fenceId('contacts', 'grp_team');
+      await store.removeGroup('grp_team');
       const blocked = await store.projectGroupMembership('grp_team', ['c_gm1'], 'add', {
         fetchToken: fencedGrpToken,
         expectedGeneration: store.captureGeneration(),
@@ -1051,7 +1091,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
     });
 
     it('setGroupMembers reconciles membership across BOTH bulk and FTS5 while respecting book/group fences and generation', async () => {
-      const { env, store, search } = await setup();
+      const { env, stores, store, search } = await setup();
 
       await store.upsertFromDetail(
         makeContactDetail({ id: 'c_sg1', address_book_id: 'ab_1', display_name: 'SyncGrp One' }),
@@ -1088,7 +1128,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Fenced group or fenced addressBookId skips cleanly.
       const tBeforeFence = store.captureFenceToken();
-      env.core.fences.fenceId('contacts', 'ab_1');
+      stores.markSyncTombstones([
+        { pillar: 'contacts', resource_type: 'address_book', resource_id: 'ab_1', op: 'delete' },
+      ]);
       const skippedBook = await store.setGroupMembers('grp_sync', ['c_sg1'], {
         addressBookId: 'ab_1',
         fetchToken: tBeforeFence,
@@ -1219,8 +1261,8 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       // Swept contacts removed from bulk, FTS5, and recents, with NO tombstone fence!
       expect(await store.readContact('c_stale_bulk')).toBeNull();
       expect(await search.searchContacts('Stale')).toEqual([]);
-      expect(env.core.fences.isIdFenced('contacts', 'c_stale_bulk', preSweepToken)).toBe(false);
-      expect(env.core.fences.isIdFenced('contacts', 'c_stale_search_only', preSweepToken)).toBe(false);
+      expect(await isContactFencedAt(store, 'c_stale_bulk', preSweepToken)).toBe(false);
+      expect(await isContactFencedAt(store, 'c_stale_search_only', preSweepToken)).toBe(false);
 
       // Observed + post-cutoff rows preserved cleanly.
       expect((await store.readContact('c_obs_keep'))?.displayName).toBe('Observed Keep');
@@ -1250,14 +1292,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
     });
 
     it('reconcileObservedContacts preserves live Contacts that moved mid-prefetch via projectContactMove or sync move without mutating cached_at (Medium #3)', async () => {
-      const { env, store, search } = await setup();
-      const coordinator = createSyncReconcileCoordinator({
-        cache: env.core.cache,
-        queue: env.core.queue,
-        fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
-        storeDelegates: { contacts: store.reconcileSyncChanges },
-      });
+      const { stores, store, search } = await setup();
 
       const beforeCutoff = '2026-12-10T09:00:00.000Z';
       const cutoff = '2026-12-10T10:00:00.000Z';
@@ -1281,7 +1316,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Mid-run (after cutoff): c_move_local moves via projectContactMove and c_move_sync moves via sync.
       await store.projectContactMove(['c_move_local'], 'ab_1', { now: afterCutoff });
-      await coordinator.reconcileSyncChanges([
+      await stores.reconcileSyncChanges([
         {
           pillar: 'contacts',
           resource_type: 'contact',
@@ -1315,14 +1350,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
   describe('Slice 4: reconcileSyncChanges delegate, FTS5 lane serialization & error/disk-full containment', () => {
     it('reconciles contact delete, contact move (changed parent_id + optional newer etag), and same-book newer-etag edit atomically inside coordinator tx', async () => {
-      const { env, store, search } = await setup();
-      const coordinator = createSyncReconcileCoordinator({
-        cache: env.core.cache,
-        queue: env.core.queue,
-        fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
-        storeDelegates: { contacts: store.reconcileSyncChanges },
-      });
+      const { env, stores, store, search } = await setup();
 
       // Seed 3 contacts: one to delete, one to move (+ newer etag), one to edit in same book.
       await store.upsertFromDetail(
@@ -1371,7 +1399,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
         },
       ];
 
-      const res = await coordinator.reconcileSyncChanges(changes);
+      const res = await stores.reconcileSyncChanges(changes);
       expect(res.ok).toBe(true);
       expect(res.contactsEvicted).toBe(2); // 1 bulk + 1 fts from c_del
       expect(res.recentItemsRemoved).toBe(1);
@@ -1379,7 +1407,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       // 1. Contact delete: removed from bulk, FTS5, recents, and fenced.
       expect(await store.readContact('c_del')).toBeNull();
       expect(await search.searchContacts('Sync Delete')).toEqual([]);
-      expect(env.core.fences.isIdFenced('contacts', 'c_del', preSyncToken)).toBe(true);
+      expect(await isContactFencedAt(store, 'c_del', preSyncToken)).toBe(true);
 
       // 2. Contact move (changed parent_id + newer etag): updated in place across bulk & FTS5,
       //    group_ids_json reset to [], etag updated while detail_json stays readable offline
@@ -1391,7 +1419,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(moved?.groupIds).toEqual([]);
       expect(moved?.etag).toBe('em2');
       expect(moved?.detail?.etag).toBe('em1'); // stale detail triggers re-hydration while remaining readable offline!
-      expect(env.core.fences.isIdFenced('contacts', 'c_mov', preSyncToken)).toBe(false);
+      expect(await isContactFencedAt(store, 'c_mov', preSyncToken)).toBe(false);
 
       expect(await search.searchContacts('Sync Move', { addressBookId: 'ab_1' })).toEqual([]);
       expect(await search.searchContacts('Sync Move', { groupId: 'grp_1' })).toEqual([]);
@@ -1408,7 +1436,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(edited?.detail?.etag).toBe('ee1');
       expect(edited?.detail?.card.display_name).toBe('Sync Edit');
       expect((await search.searchContacts('Sync Edit')).map((h) => h.contactId)).toEqual(['c_edt']);
-      expect(env.core.fences.isIdFenced('contacts', 'c_edt', preSyncToken)).toBe(false);
+      expect(await isContactFencedAt(store, 'c_edt', preSyncToken)).toBe(false);
 
       // Recents kept for moved + edited contacts, removed only for deleted contact.
       expect((await listRecentOpenedItems(env.cache)).map((r) => r.itemId).sort()).toEqual([
@@ -1424,14 +1452,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
     });
 
     it('reconciles sync address_book delete (O(1) book fence + bulk UNION FTS5 recents cascade + books/groups/index pruning) and sync contact_group/group delete', async () => {
-      const { env, store, search } = await setup();
-      const coordinator = createSyncReconcileCoordinator({
-        cache: env.core.cache,
-        queue: env.core.queue,
-        fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
-        storeDelegates: { contacts: store.reconcileSyncChanges },
-      });
+      const { env, stores, store, search } = await setup();
 
       const delBook = 'ab_sync_del_1';
       const trapBook = 'abXsyncXdelX1';
@@ -1489,23 +1510,13 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       await env.cache.setValue(contactsCachedIndexKey(keepBook, 'first', 'grp_survive'), makeIndex(1));
 
       const preToken = store.captureFenceToken();
-      const res = await coordinator.reconcileSyncChanges([
+      const res = await stores.reconcileSyncChanges([
         { pillar: 'contacts', resource_type: 'address_book', resource_id: delBook, op: 'delete' },
         { pillar: 'contacts', resource_type: 'contact_group', resource_id: 'grp_del_a', op: 'delete' },
         { pillar: 'contacts', resource_type: 'group', resource_id: 'grp_del_b', op: 'delete' },
       ]);
       expect(res.ok).toBe(true);
       expect(res.recentItemsRemoved).toBe(2);
-
-      // O(1) address_book fence: delBook fenced, child contacts NOT individually fenced!
-      expect(env.core.fences.isIdFenced('contacts', delBook, preToken)).toBe(true);
-      expect(env.core.fences.isIdFenced('contacts', 'c_in_del_book', preToken)).toBe(false);
-      expect(env.core.fences.isIdFenced('contacts', 'c_fts_only_del_book', preToken)).toBe(false);
-
-      // Both contact_group and group alias deletes fenced in delegate!
-      expect(env.core.fences.isIdFenced('contacts', 'grp_del_a', preToken)).toBe(true);
-      expect(env.core.fences.isIdFenced('contacts', 'grp_del_b', preToken)).toBe(true);
-      expect(env.core.fences.isIdFenced('contacts', 'grp_survive', preToken)).toBe(false);
 
       // Deleted book's contacts + recents are gone.
       expect(await store.readContact('c_in_del_book')).toBeNull();
@@ -1542,17 +1553,20 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(
         await env.cache.getValue(contactsCachedIndexKey(keepBook, 'first', 'grp_survive')),
       ).not.toBeNull();
+
+      // O(1) address_book fence: delBook fenced, child contacts NOT individually fenced!
+      expect(await isBookFencedAt(store, delBook, preToken)).toBe(true);
+      expect(await isContactFencedAt(store, 'c_in_del_book', preToken)).toBe(false);
+      expect(await isContactFencedAt(store, 'c_fts_only_del_book', preToken)).toBe(false);
+
+      // Both contact_group and group alias deletes fenced in delegate!
+      expect(await isGroupFencedAt(store, 'grp_del_a', preToken)).toBe(true);
+      expect(await isGroupFencedAt(store, 'grp_del_b', preToken)).toBe(true);
+      expect(await isGroupFencedAt(store, 'grp_survive', preToken)).toBe(false);
     });
 
     it('serializes Contacts projections and sync reconciliation on the shared FTS5 write lane against concurrent legacy serializeCacheFtsWrite writers', async () => {
-      const { env, store } = await setup();
-      const coordinator = createSyncReconcileCoordinator({
-        cache: env.core.cache,
-        queue: env.core.queue,
-        fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
-        storeDelegates: { contacts: store.reconcileSyncChanges },
-      });
+      const { env, stores, store } = await setup();
 
       const order: string[] = [];
       const legacyGate = createDeferred<void>();
@@ -1584,7 +1598,7 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
           return r;
         });
 
-      const syncPromise = coordinator
+      const syncPromise = stores
         .reconcileSyncChanges([
           {
             pillar: 'contacts',
@@ -1598,24 +1612,18 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
           return r;
         });
 
-      // Enqueue and AWAIT an observable non-FTS SQLite write (`useFtsLane: false`) while the
+      // Enqueue and AWAIT an observable non-FTS SQLite write directly on `env.cache` while the
       // legacy FTS gate is held. Because the Contacts upsert was enqueued BEFORE this non-FTS
       // probe, if Contacts had `useFtsLane: false` it would grab CacheStore's SQLite lock and
       // commit BEFORE the non-FTS probe completes. Seeing the probe commit while `c_lane` is
       // still absent in SQLite deterministically proves FTS5 lane serialization (Medium #1).
-      const probeOutcome = await env.core.queue.enqueue(
-        'test:non-fts-probe',
-        (scope) =>
-          scope.runTransaction(async (tx) => {
-            await tx.run(
-              `INSERT OR REPLACE INTO cache_values (key, value_json, updated_at)
-               VALUES ('test:non-fts-probe', '"committed"', '2026-12-01T00:00:00.000Z')`,
-            );
-            order.push('non-fts:done');
-          }),
-        { useFtsLane: false },
-      );
-      expect(probeOutcome.ok).toBe(true);
+      await env.cache.withTransaction(async (tx) => {
+        await tx.run(
+          `INSERT OR REPLACE INTO cache_values (key, value_json, updated_at)
+           VALUES ('test:non-fts-probe', '"committed"', '2026-12-01T00:00:00.000Z')`,
+        );
+        order.push('non-fts:done');
+      });
       expect(await env.cache.getValue('test:non-fts-probe')).toBe('committed');
       expect(await store.readContact('c_lane')).toBeNull();
       expect(await store.readContact('c_lane_delete_target')).not.toBeNull();

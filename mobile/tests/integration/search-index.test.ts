@@ -567,7 +567,8 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
 
       await waitForSnapshot(engine, (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq);
 
-      // 7. Offline search must NEVER return deleted or moved items.
+      // 7. Offline search must NEVER return deleted items; moved contacts update address_book_id
+      //    in place (absent from old book, present in destination book and All Contacts).
       const mailAfterLive = await stores.search.searchMail('cafe');
       assert.deepEqual(
         mailAfterLive.map((h) => h.messageId),
@@ -576,10 +577,38 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
 
       const contactsAfterLive = await stores.search.searchContacts('fjord');
       assert.deepEqual(
-        contactsAfterLive.map((c) => c.contactId),
+        contactsAfterLive.map((c) => c.contactId).sort(),
+        [contactStay.id, contactMove.id].sort(),
+      );
+      assert.deepEqual(
+        (await stores.search.searchContacts('fjord', { addressBookId: workBook.id })).map(
+          (c) => c.contactId,
+        ),
         [contactStay.id],
       );
-      assert.deepEqual(await stores.search.searchContacts('chloe'), []);
+      assert.deepEqual(
+        (await stores.search.searchContacts('fjord', { addressBookId: archiveBook.id })).map(
+          (c) => c.contactId,
+        ),
+        [contactMove.id],
+      );
+      assert.deepEqual(
+        await stores.search.searchContacts('chloe', { addressBookId: workBook.id }),
+        [],
+      );
+      const chloeInArchive = await stores.search.searchContacts('chloe', {
+        addressBookId: archiveBook.id,
+      });
+      assert.deepEqual(
+        chloeInArchive.map((c) => c.contactId),
+        [contactMove.id],
+      );
+      const chloeAllContacts = await stores.search.searchContacts('chloe');
+      assert.deepEqual(
+        chloeAllContacts.map((c) => c.contactId),
+        [contactMove.id],
+      );
+      assert.equal(chloeAllContacts[0]?.addressBookId, archiveBook.id);
       assert.deepEqual(await stores.search.searchContacts('soren'), []);
 
       // Deleted items were also removed from recently opened items.
