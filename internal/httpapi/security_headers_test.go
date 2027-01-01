@@ -103,6 +103,7 @@ func TestHTMLSecurityHeadersRouterCoverage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			req := httptest.NewRequest(tc.method, "http://example.test"+tc.path, nil)
+			req.RemoteAddr = "127.0.0.1:12345"
 			rec := httptest.NewRecorder()
 			router.Handler.ServeHTTP(rec, req)
 

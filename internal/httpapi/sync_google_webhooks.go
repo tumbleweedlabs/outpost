@@ -24,7 +24,7 @@ const (
 // notification only makes the account due for its normal incremental sync.
 // The Workspace always comes from the stored channel, never the request.
 //
-// Explicitly exempt from Enforce-mode HTTPS refusal: Google webhook deliveries
+// Explicitly exempt from mandatory HTTPS refusal: Google webhook deliveries
 // are authenticated via stored channel tokens rather than User credentials.
 func registerGoogleWebhooks(root chi.Router, deps Dependencies) {
 	limiter := auth.NewLoginRateLimiter(deps.Clock, auth.RateLimitConfig{

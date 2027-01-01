@@ -23,12 +23,11 @@ const (
 	// HTTP carrying forwarding headers from a peer outside OUTPOST_TRUSTED_PROXIES.
 	HTTPSRefusedReasonUntrustedProxy = "untrusted_proxy"
 	// HTTPSRefusedReasonPublicURLNotHTTPS indicates OUTPOST_PUBLIC_URL uses
-	// non-loopback http:// while OUTPOST_HTTPS_ENFORCEMENT=enforce (limited
-	// start state).
+	// non-loopback http:// (limited start state).
 	HTTPSRefusedReasonPublicURLNotHTTPS = "public_url_not_https"
 )
 
-// HTTPSDecision summarizes the Enforce-mode HTTPS policy evaluation for a
+// HTTPSDecision summarizes the mandatory HTTPS policy evaluation for a
 // single HTTP request.
 type HTTPSDecision struct {
 	Allowed             bool
@@ -46,7 +45,7 @@ type HTTPSProxyDiagnostic struct {
 	Warning                bool   `json:"warning" doc:"True when Outpost detects an untrusted reverse proxy or non-loopback plain HTTP configuration."`
 	Message                string `json:"message,omitempty" doc:"Plain-English explanation of the detected HTTPS or reverse-proxy issue."`
 	Fix                    string `json:"fix,omitempty" doc:"Actionable configuration fix naming OUTPOST_TRUSTED_PROXIES or OUTPOST_PUBLIC_URL."`
-	Enforcement            string `json:"enforcement" enum:"warn,enforce" doc:"Effective OUTPOST_HTTPS_ENFORCEMENT policy (warn or enforce)."`
+	Enforcement            string `json:"enforcement" enum:"warn,enforce" doc:"Effective HTTPS enforcement policy (always enforce)."`
 	PublicURL              string `json:"public_url" doc:"Canonical configured OUTPOST_PUBLIC_URL."`
 	DirectTLS              bool   `json:"direct_tls" doc:"True when direct TLS certificate and key files are configured."`
 	TrustedProxiesCount    int    `json:"trusted_proxies_count" minimum:"0" doc:"Number of configured OUTPOST_TRUSTED_PROXIES IP/CIDR entries."`
@@ -129,12 +128,8 @@ func hasForwardedProxyHeader(h http.Header) bool {
 	return false
 }
 
-// EvaluateHTTPSPolicy evaluates Outpost's Enforce-mode HTTPS policy for r.
-//
-// In Warn mode (!cfg.HTTPSEnforced()), Allowed is always true and RefusedReason
-// is empty.
-//
-// In Enforce mode:
+// EvaluateHTTPSPolicy evaluates Outpost's mandatory HTTPS enforcement policy
+// for r:
 //   - Limited-state refusal: when OUTPOST_PUBLIC_URL is non-loopback http://,
 //     the request is refused with RefusedReason="public_url_not_https" even if
 //     r arrived over TLS.
@@ -185,7 +180,7 @@ func decideHTTPSPolicy(cfg *config.Config, secure, sameMachine, untrustedProxy, 
 		UntrustedProxyHint:  untrustedProxy,
 		FromTrustedProxy:    fromTrustedProxy,
 	}
-	if cfg == nil || !cfg.HTTPSEnforced() {
+	if cfg == nil {
 		return d
 	}
 	if cfg.InLimitedHTTPState() {
@@ -237,7 +232,7 @@ func enforceHTTPSProblem(r *http.Request, cfg *config.Config) *Problem {
 	return NewHTTPSRequiredProblem(ctx, decision)
 }
 
-// RequireHTTPSMiddleware enforces Outpost's Enforce-mode HTTPS policy on raw
+// RequireHTTPSMiddleware enforces Outpost's mandatory HTTPS policy on raw
 // chi handlers, writing HTTP 403 RFC 9457 Problem Details (code: https_required)
 // when the request is refused.
 func RequireHTTPSMiddleware(cfgFn func() *config.Config) func(http.Handler) http.Handler {
@@ -304,23 +299,18 @@ func BuildHTTPSProxyDiagnosticContext(ctx context.Context, cfg *config.Config) H
 }
 
 func buildHTTPSProxyDiagnosticFromDecision(decision HTTPSDecision, cfg *config.Config) HTTPSProxyDiagnostic {
-	enforcement := config.HTTPSEnforcementWarn
+	enforcement := config.HTTPSEnforcementEnforce
 	publicURL := canonicalPublicURL(cfg)
 	hasDirectTLS := false
 	trustedCount := 0
 	isHTTPS := false
 	isNonLoopbackHTTP := false
-	enforced := false
 
 	if cfg != nil {
-		if cfg.HTTPSEnforcement != "" {
-			enforcement = cfg.HTTPSEnforcement
-		}
 		hasDirectTLS = strings.TrimSpace(cfg.TLSCertFile) != "" && strings.TrimSpace(cfg.TLSKeyFile) != ""
 		trustedCount = len(cfg.TrustedProxies)
 		isHTTPS = cfg.IsHTTPS()
 		isNonLoopbackHTTP = cfg.IsNonLoopbackHTTP()
-		enforced = cfg.HTTPSEnforced()
 	}
 
 	diag := HTTPSProxyDiagnostic{
@@ -336,11 +326,7 @@ func buildHTTPSProxyDiagnosticFromDecision(decision HTTPSDecision, cfg *config.C
 		diag.Status = "insecure_http"
 		diag.Warning = true
 		diag.UntrustedProxyDetected = decision.UntrustedProxyHint
-		if enforced {
-			diag.Message = "OUTPOST_PUBLIC_URL uses plain http:// on a non-loopback host while HTTPS enforcement is enabled; sign-in, authenticated requests, and Share Links are refused."
-		} else {
-			diag.Message = "OUTPOST_PUBLIC_URL uses plain http:// on a non-loopback host. The next release will refuse plain-HTTP sign-in and authenticated requests."
-		}
+		diag.Message = "OUTPOST_PUBLIC_URL uses plain http:// on a non-loopback host; sign-in, authenticated requests, and Share Links are refused."
 		diag.Fix = "Set OUTPOST_PUBLIC_URL to an https:// address, and configure either direct TLS (tls.cert_file and tls.key_file) or OUTPOST_TRUSTED_PROXIES for your TLS-terminating reverse proxy."
 		return diag
 	}
@@ -359,7 +345,7 @@ func buildHTTPSProxyDiagnosticFromDecision(decision HTTPSDecision, cfg *config.C
 			diag.Message = "OUTPOST_PUBLIC_URL uses https:// without direct TLS or OUTPOST_TRUSTED_PROXIES configured, so requests behind a reverse proxy appear as plain HTTP."
 			diag.Fix = "Set OUTPOST_TRUSTED_PROXIES to your reverse proxy's IP or CIDR (and forward X-Forwarded-Proto: https), or configure tls.cert_file and tls.key_file for direct HTTPS."
 		} else {
-			diag.Message = "This request arrived from a trusted reverse proxy without X-Forwarded-Proto: https, so Outpost sees plain HTTP and will refuse requests when OUTPOST_HTTPS_ENFORCEMENT=enforce."
+			diag.Message = "This request arrived from a trusted reverse proxy without X-Forwarded-Proto: https, so Outpost sees plain HTTP and refuses sign-in and authenticated requests."
 			diag.Fix = "Configure your reverse proxy to forward X-Forwarded-Proto: https on HTTPS requests so Outpost verifies HTTPS."
 		}
 		return diag

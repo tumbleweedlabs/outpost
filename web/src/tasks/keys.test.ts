@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { Task } from './api/types';
 import {
   captureQuickAddReturnTarget,
+  decideKeyboardMoveAction,
+  resolveQueuedKeyboardMove,
   resolveQuickAddReturnTarget,
   resolveTaskKeyCommand,
   stepHorizontal,
   stepVertical,
+  type QueuedTaskMove,
   type QuickAddFocusElementLike,
   type QuickAddSurfaceLike,
   type TaskKeyEventLike,
@@ -288,5 +291,141 @@ describe('Tasks quick-add focus capture and restoration (#842)', () => {
     expect(resolveQuickAddReturnTarget({ element: null, columnID: 'col_deleted' }, surface)).toBe(
       inboxAdd,
     );
+  });
+});
+
+describe('Tasks Shift+Arrow move queuing during in-flight Undo (#1424)', () => {
+  const activeTask = { id: 'tsk_1', parent_id: '' };
+  const subtask = { id: 'tsk_sub', parent_id: 'tsk_1' };
+  const moveRight = { type: 'move-column', direction: 'right' } as const;
+  const reorderDown = { type: 'reorder-vertical', direction: 'down' } as const;
+
+  it('runs immediately when idle, drops during regular moveInFlight/movePending, and queues during Undo', () => {
+    expect(
+      decideKeyboardMoveAction({
+        moveInFlight: false,
+        movePending: false,
+        undoInFlight: false,
+        undoPending: false,
+        moveEpoch: 1,
+        activeTask,
+        command: moveRight,
+      }),
+    ).toEqual({ type: 'run' });
+
+    // Regular in-flight move suppresses duplicate/overlapping Shift+Arrow presses.
+    expect(
+      decideKeyboardMoveAction({
+        moveInFlight: true,
+        movePending: true,
+        undoInFlight: false,
+        undoPending: false,
+        moveEpoch: 1,
+        activeTask,
+        command: moveRight,
+      }),
+    ).toEqual({ type: 'drop' });
+
+    // Non-undo pending move also suppresses overlapping keyboard moves.
+    expect(
+      decideKeyboardMoveAction({
+        moveInFlight: false,
+        movePending: true,
+        undoInFlight: false,
+        undoPending: false,
+        moveEpoch: 1,
+        activeTask,
+        command: moveRight,
+      }),
+    ).toEqual({ type: 'drop' });
+
+    // In-flight Undo (both pre-move getTaskRequest phase and movePending phase) queues the shortcut.
+    expect(
+      decideKeyboardMoveAction({
+        moveInFlight: false,
+        movePending: false,
+        undoInFlight: true,
+        undoPending: true,
+        moveEpoch: 3,
+        activeTask,
+        command: moveRight,
+      }),
+    ).toEqual({ type: 'queue', queued: { taskID: 'tsk_1', command: moveRight, epoch: 3 } });
+
+    expect(
+      decideKeyboardMoveAction({
+        moveInFlight: false,
+        movePending: true,
+        undoInFlight: true,
+        undoPending: true,
+        moveEpoch: 3,
+        activeTask,
+        command: reorderDown,
+      }),
+    ).toEqual({ type: 'queue', queued: { taskID: 'tsk_1', command: reorderDown, epoch: 3 } });
+
+    // Subtasks and missing selection are always dropped.
+    expect(
+      decideKeyboardMoveAction({
+        moveInFlight: false,
+        movePending: false,
+        undoInFlight: true,
+        undoPending: true,
+        moveEpoch: 3,
+        activeTask: subtask,
+        command: moveRight,
+      }),
+    ).toEqual({ type: 'drop' });
+  });
+
+  it('waits until Undo settles, executes on success, and discards on failure or context change', () => {
+    const queued: QueuedTaskMove = { taskID: 'tsk_1', command: moveRight, epoch: 3 };
+    const base = {
+      queued,
+      moveInFlight: false,
+      movePending: false,
+      undoInFlight: false,
+      undoPending: false,
+      lastUndoSucceeded: true,
+      moveEpoch: 3,
+      blocked: false,
+      activeID: 'tsk_1',
+      activeTask,
+      canReorderVertical: true,
+      canMoveColumn: true,
+    };
+
+    expect(resolveQueuedKeyboardMove({ ...base, queued: null })).toBe('idle');
+    expect(resolveQueuedKeyboardMove({ ...base, undoInFlight: true, undoPending: true })).toBe(
+      'wait',
+    );
+    expect(resolveQueuedKeyboardMove({ ...base, movePending: true })).toBe('wait');
+    expect(resolveQueuedKeyboardMove(base)).toBe('execute');
+
+    // Discards when Undo failed or another move/toggle started while queued.
+    expect(resolveQueuedKeyboardMove({ ...base, lastUndoSucceeded: false })).toBe('discard');
+    expect(resolveQueuedKeyboardMove({ ...base, moveEpoch: 4 })).toBe('discard');
+    // Discards when overlay/phone/archive/bulk-selection blocks shortcuts (even mid-undo).
+    expect(resolveQueuedKeyboardMove({ ...base, undoPending: true, blocked: true })).toBe(
+      'discard',
+    );
+    // Discards when selection moved to another task or cleared (even mid-undo).
+    expect(resolveQueuedKeyboardMove({ ...base, undoPending: true, activeID: 'tsk_2' })).toBe(
+      'discard',
+    );
+    expect(resolveQueuedKeyboardMove({ ...base, undoPending: true, activeID: null })).toBe(
+      'discard',
+    );
+    // Discards when the task is no longer eligible or capability flipped off.
+    expect(resolveQueuedKeyboardMove({ ...base, activeTask: undefined })).toBe('discard');
+    expect(resolveQueuedKeyboardMove({ ...base, activeTask: subtask })).toBe('discard');
+    expect(resolveQueuedKeyboardMove({ ...base, canMoveColumn: false })).toBe('discard');
+    expect(
+      resolveQueuedKeyboardMove({
+        ...base,
+        queued: { taskID: 'tsk_1', command: reorderDown, epoch: 3 },
+        canReorderVertical: false,
+      }),
+    ).toBe('discard');
   });
 });

@@ -1359,13 +1359,6 @@ type publicURLCheckState struct {
 	transportInvalid  bool
 }
 
-func effectiveHTTPSEnforcement(cfg *config.Config) string {
-	if cfg != nil && strings.TrimSpace(cfg.HTTPSEnforcement) != "" {
-		return cfg.HTTPSEnforcement
-	}
-	return config.HTTPSEnforcementWarn
-}
-
 func resolveTrustedProxyPrefixes(cfg *config.Config) ([]netip.Prefix, error) {
 	if cfg == nil || len(cfg.TrustedProxies) == 0 {
 		return nil, nil
@@ -1398,7 +1391,7 @@ func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, key
 	const id = "public_url_proxy"
 
 	hasDirectTLS := strings.TrimSpace(cfg.TLSCertFile) != "" || strings.TrimSpace(cfg.TLSKeyFile) != ""
-	policy := effectiveHTTPSEnforcement(cfg)
+	const policy = config.HTTPSEnforcementEnforce
 
 	u := cfg.ParsedPublicURL()
 	if u == nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) || u.Hostname() == "" {
@@ -1484,36 +1477,20 @@ func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, key
 	}
 
 	if cfg.IsHTTPS() && !hasTrustedProxies {
-		if cfg.HTTPSEnforced() {
-			return Check{
-				ID:      id,
-				Status:  StatusFail,
-				Message: fmt.Sprintf("OUTPOST_PUBLIC_URL (%s) uses https:// without direct TLS or OUTPOST_TRUSTED_PROXIES (https_enforcement=%s); requests from a reverse proxy appear as untrusted plain HTTP and Outpost will refuse sign-in, authenticated requests, and Share Links", cfg.PublicURL, policy),
-				Fix:     "Set OUTPOST_TRUSTED_PROXIES to your reverse proxy's IP or CIDR (for example 127.0.0.1 or the Docker bridge subnet) and forward X-Forwarded-Proto: https, or configure tls.cert_file and tls.key_file for direct HTTPS.",
-			}, state
-		}
 		return Check{
 			ID:      id,
-			Status:  StatusWarning,
-			Message: fmt.Sprintf("OUTPOST_PUBLIC_URL (%s) uses https:// without direct TLS or OUTPOST_TRUSTED_PROXIES (https_enforcement=%s); Outpost ignores X-Forwarded-Proto from untrusted proxies so client addresses appear as the proxy's, HSTS is skipped, reverse-proxy HTTPS is not verified, and the next release will refuse sign-in", cfg.PublicURL, policy),
+			Status:  StatusFail,
+			Message: fmt.Sprintf("OUTPOST_PUBLIC_URL (%s) uses https:// without direct TLS or OUTPOST_TRUSTED_PROXIES (https_enforcement=%s); requests from a reverse proxy appear as untrusted plain HTTP and Outpost will refuse sign-in, authenticated requests, and Share Links", cfg.PublicURL, policy),
 			Fix:     "Set OUTPOST_TRUSTED_PROXIES to your reverse proxy's IP or CIDR (for example 127.0.0.1 or the Docker bridge subnet) and forward X-Forwarded-Proto: https, or configure tls.cert_file and tls.key_file for direct HTTPS.",
 		}, state
 	}
 
 	if cfg.IsNonLoopbackHTTP() {
-		if cfg.InLimitedHTTPState() {
-			return Check{
-				ID:      id,
-				Status:  StatusFail,
-				Message: fmt.Sprintf("OUTPOST_PUBLIC_URL (%s) uses plain http:// on a non-loopback host with OUTPOST_HTTPS_ENFORCEMENT=enforce; Outpost is in a limited start state refusing sign-in, authenticated requests, and Share Links until OUTPOST_PUBLIC_URL is changed to https://", cfg.PublicURL),
-				Fix:     "Change OUTPOST_PUBLIC_URL to https:// behind a TLS reverse proxy with OUTPOST_TRUSTED_PROXIES (or configure direct TLS with tls.cert_file and tls.key_file), and restart Outpost.",
-			}, state
-		}
 		return Check{
 			ID:      id,
-			Status:  StatusWarning,
-			Message: fmt.Sprintf("OUTPOST_PUBLIC_URL (%s) uses plain http:// on a non-loopback host (https_enforcement=%s); session cookies omit Secure, HSTS is disabled, and the next release will refuse plain-HTTP sign-in", cfg.PublicURL, policy),
-			Fix:     "Change OUTPOST_PUBLIC_URL to https:// behind a TLS reverse proxy with OUTPOST_TRUSTED_PROXIES (or configure direct TLS with tls.cert_file and tls.key_file), or opt in early with OUTPOST_HTTPS_ENFORCEMENT=enforce.",
+			Status:  StatusFail,
+			Message: fmt.Sprintf("OUTPOST_PUBLIC_URL (%s) uses plain http:// on a non-loopback host; Outpost is in a limited start state refusing sign-in, authenticated requests, and Share Links until OUTPOST_PUBLIC_URL is changed to https://", cfg.PublicURL),
+			Fix:     "Change OUTPOST_PUBLIC_URL to https:// behind a TLS reverse proxy with OUTPOST_TRUSTED_PROXIES (or configure direct TLS with tls.cert_file and tls.key_file), and restart Outpost.",
 		}, state
 	}
 
@@ -1543,8 +1520,7 @@ func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, key
 }
 
 // checkMCPTransport verifies MCP's mandatory off-loopback verified HTTPS
-// requirement when MCP is enabled. MCP rejects untrusted-proxy and
-// non-loopback plain-HTTP traffic even while OUTPOST_HTTPS_ENFORCEMENT=warn.
+// requirement when MCP is enabled.
 func checkMCPTransport(cfg *config.Config, state publicURLCheckState) (Check, bool) {
 	const id = "mcp_transport"
 	if cfg == nil || !cfg.MCP.Enabled {
@@ -1784,21 +1760,13 @@ func checkLiveHTTPSReachability(ctx context.Context, cfg *config.Config, baseCli
 		// Outpost's HSTSMiddleware emits Strict-Transport-Security only when
 		// httpx.IsSecureRequest is true (trusted proxy + X-Forwarded-Proto: https).
 		// Missing HSTS therefore flags a wrong/untrusted OUTPOST_TRUSTED_PROXIES
-		// allowlist or missing X-Forwarded-Proto even in warn mode.
+		// allowlist or missing X-Forwarded-Proto.
 		if !hasDirectTLS && !httpx.IsLoopbackHost(u.Hostname()) && strings.TrimSpace(resp.Header.Get("Strict-Transport-Security")) == "" {
-			if cfg.HTTPSEnforced() {
-				return Check{
-					ID:      id,
-					Status:  StatusFail,
-					Message: fmt.Sprintf("Live HTTPS probe to %s reached %s, but Strict-Transport-Security is missing; Outpost does not see this reverse-proxy request as verified HTTPS", probeURL, ver),
-					Fix:     "Verify OUTPOST_TRUSTED_PROXIES includes your reverse proxy's actual IP or subnet CIDR and that the proxy forwards X-Forwarded-Proto: https.",
-				}
-			}
 			return Check{
 				ID:      id,
-				Status:  StatusWarning,
-				Message: fmt.Sprintf("Live HTTPS probe to %s reached %s, but Strict-Transport-Security is missing; Outpost may not trust the reverse proxy or may not be receiving X-Forwarded-Proto: https", probeURL, ver),
-				Fix:     "Verify OUTPOST_TRUSTED_PROXIES includes your reverse proxy's actual IP or subnet CIDR and that the proxy forwards X-Forwarded-Proto: https (otherwise the next release or OUTPOST_HTTPS_ENFORCEMENT=enforce will refuse sign-in as untrusted_proxy).",
+				Status:  StatusFail,
+				Message: fmt.Sprintf("Live HTTPS probe to %s reached %s, but Strict-Transport-Security is missing; Outpost does not see this reverse-proxy request as verified HTTPS", probeURL, ver),
+				Fix:     "Verify OUTPOST_TRUSTED_PROXIES includes your reverse proxy's actual IP or subnet CIDR and that the proxy forwards X-Forwarded-Proto: https.",
 			}
 		}
 		return Check{
@@ -1816,19 +1784,11 @@ func checkLiveHTTPSReachability(ctx context.Context, cfg *config.Config, baseCli
 		}
 	}
 
-	if cfg.InLimitedHTTPState() {
-		return Check{
-			ID:      id,
-			Status:  StatusFail,
-			Message: fmt.Sprintf("Live probe to %s reached %s over plain HTTP on a non-loopback host with OUTPOST_HTTPS_ENFORCEMENT=enforce; Instance is in a limited start state refusing sign-in, authenticated requests, and Share Links", probeURL, ver),
-			Fix:     "Serve Outpost over HTTPS behind a TLS reverse proxy (with OUTPOST_TRUSTED_PROXIES) or direct TLS, change OUTPOST_PUBLIC_URL to https://, and restart Outpost.",
-		}
-	}
 	return Check{
 		ID:      id,
-		Status:  StatusWarning,
-		Message: fmt.Sprintf("Live probe to %s reached %s over plain HTTP on a non-loopback host (https_enforcement=%s); the next release will refuse plain-HTTP sign-in", probeURL, ver, effectiveHTTPSEnforcement(cfg)),
-		Fix:     "Change OUTPOST_PUBLIC_URL to https:// behind a TLS reverse proxy with OUTPOST_TRUSTED_PROXIES (or direct TLS), or opt in early with OUTPOST_HTTPS_ENFORCEMENT=enforce.",
+		Status:  StatusFail,
+		Message: fmt.Sprintf("Live probe to %s reached %s over plain HTTP on a non-loopback host; Instance is in a limited start state refusing sign-in, authenticated requests, and Share Links", probeURL, ver),
+		Fix:     "Serve Outpost over HTTPS behind a TLS reverse proxy (with OUTPOST_TRUSTED_PROXIES) or direct TLS, change OUTPOST_PUBLIC_URL to https://, and restart Outpost.",
 	}
 }
 

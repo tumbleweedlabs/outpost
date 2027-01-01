@@ -5,7 +5,7 @@ import { HTTPSProxyDiagnosticNotice, type HTTPSProxyDiagnostic } from './notices
 const baseDiagnostic: HTTPSProxyDiagnostic = {
   status: 'ok',
   warning: false,
-  enforcement: 'warn',
+  enforcement: 'enforce',
   public_url: 'https://outpost.example',
   direct_tls: false,
   trusted_proxies_count: 1,

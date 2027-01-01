@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { APIError } from '../api/result';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
@@ -77,12 +77,54 @@ export function useTasksMutations({
   const dismissDeletedBlocker = useDismissDeletedBlocker(userID);
   const keepAfterEventDeleted = useKeepTaskAfterEventDeleted(userID);
 
+  const undoInFlightCountRef = useRef(0);
+  const undoInFlightRef = useRef(false);
+  const undoFailedInBatchRef = useRef(false);
+  const lastUndoSucceededRef = useRef(false);
+  const moveEpochRef = useRef(0);
+  const [undoPending, setUndoPending] = useState(false);
+  const [undoSettleSeq, setUndoSettleSeq] = useState(0);
+
+  const bumpMoveEpoch = useCallback(() => {
+    moveEpochRef.current += 1;
+  }, []);
+
+  const runTrackedUndo = useCallback((run: () => Promise<boolean>) => {
+    if (undoInFlightCountRef.current === 0) {
+      undoFailedInBatchRef.current = false;
+    }
+    undoInFlightCountRef.current += 1;
+    undoInFlightRef.current = true;
+    lastUndoSucceededRef.current = false;
+    setUndoPending(true);
+    void (async () => {
+      let succeeded = false;
+      try {
+        succeeded = await run();
+      } finally {
+        if (!succeeded) {
+          undoFailedInBatchRef.current = true;
+        }
+        undoInFlightCountRef.current = Math.max(0, undoInFlightCountRef.current - 1);
+        if (undoInFlightCountRef.current === 0) {
+          undoInFlightRef.current = false;
+          lastUndoSucceededRef.current = !undoFailedInBatchRef.current;
+          setUndoPending(false);
+          setUndoSettleSeq((n) => n + 1);
+        }
+      }
+    })();
+  }, []);
+
   const fieldMutations = useTasksFieldMutations({
     today,
     selection,
+    selectionRef,
     toggleDone,
     moveTask,
     bulkTasks,
+    runTrackedUndo,
+    bumpMoveEpoch,
   });
 
   const moveMutations = useTasksMoveMutations({
@@ -91,8 +133,11 @@ export function useTasksMutations({
     today,
     tasks,
     selection,
+    selectionRef,
     moveTask,
     toggleDone,
+    runTrackedUndo,
+    bumpMoveEpoch,
   });
 
   const lifecycleMutations = useTasksLifecycleMutations({
@@ -427,6 +472,11 @@ export function useTasksMutations({
     ...fieldMutations,
     ...moveMutations,
     ...lifecycleMutations,
+    undoInFlightRef,
+    undoPending,
+    undoSettleSeq,
+    lastUndoSucceededRef,
+    moveEpochRef,
     handleSnoozeTask,
     handleShowTaskNow,
     handleDismissDeletedBlocker,

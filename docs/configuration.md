@@ -77,7 +77,7 @@ Both commands read the database without changing it, and run while Outpost is ru
 | --- | --- | --- | --- | --- | --- | --- |
 | `security.master_key` | `OUTPOST_MASTER_KEY` | `string` | `""` | `infra` | Yes | Instance Master Key material (or key ring) used to wrap data encryption keys. *(Secret)* |
 | `security.master_key_file` | `OUTPOST_MASTER_KEY_FILE` | `string` | `""` | `infra` | Yes | Path to a file containing the Instance Master Key. |
-| `security.https_enforcement` | `OUTPOST_HTTPS_ENFORCEMENT` | `string` | `warn` | `infra` | Yes | Plain-HTTP enforcement policy: warn (default; logs a startup warning before the next release requires HTTPS) or enforce (refuses sign-in, authenticated requests, and Share Links over plain HTTP except same-machine loopback). |
+| `security.https_enforcement` | `OUTPOST_HTTPS_ENFORCEMENT` | `string` | `enforce` | `infra` | Yes | Deprecated no-op retained for backwards-compatible outpost.toml parsing. HTTPS enforcement is always enabled; non-loopback plain HTTP is refused. |
 
 ## Storage
 

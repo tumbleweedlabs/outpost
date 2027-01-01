@@ -15,9 +15,6 @@ import (
 )
 
 const (
-	// NonDismissibleInsecureHTTPID is the Admin-only insecure HTTP alert ID
-	// that must remain visible in the Notification Bell and cannot be dismissed.
-	NonDismissibleInsecureHTTPID = "admin:insecure-http"
 	// NonDismissibleMobilePushRevokedID is the Admin-only mobile push revocation
 	// alert ID that must remain visible while the Instance is revoked.
 	NonDismissibleMobilePushRevokedID = "admin:mobile-push-revoked"
@@ -92,9 +89,6 @@ func (s *Service) UpsertNotificationDismissals(
 		itemID := strings.TrimSpace(raw.ItemID)
 		if itemID == "" || len(itemID) > maxNotificationDismissalIDLen {
 			return nil, fmt.Errorf("%w: item_id must be 1..%d characters", ErrValidation, maxNotificationDismissalIDLen)
-		}
-		if strings.EqualFold(itemID, NonDismissibleInsecureHTTPID) {
-			return nil, fmt.Errorf("%w: %s cannot be dismissed", ErrValidation, NonDismissibleInsecureHTTPID)
 		}
 		if strings.EqualFold(itemID, NonDismissibleMobilePushRevokedID) {
 			return nil, fmt.Errorf("%w: %s cannot be dismissed", ErrValidation, NonDismissibleMobilePushRevokedID)

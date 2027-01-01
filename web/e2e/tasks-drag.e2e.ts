@@ -447,6 +447,221 @@ test('Keyboard Shift+Arrow suppresses overlapping moves while a move request is 
   }
 });
 
+test('Keyboard Shift+Arrow pressed while an Undo save is in flight queues and runs once Undo settles (#1424)', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+
+  // New tasks prepend to the top of Inbox -> [T-02, T-01].
+  await post(context, origin, '/tasks', { title: 'Second task', column_id: inboxCol.id });
+  await post(context, origin, '/tasks', { title: 'First task', column_id: inboxCol.id });
+
+  await page.goto('/tasks');
+  const inbox = page.getByTestId('tasks-column-inbox');
+  const todo = page.getByTestId('tasks-column-to-do');
+  const inProgress = page.getByTestId('tasks-column-in-progress');
+  const liveRegion = page.locator('body > [role="status"][aria-live="polite"]');
+
+  await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-01']);
+
+  // Select T-02 and move it down to position 2 of 2 in Inbox.
+  await page.keyboard.press('ArrowDown');
+  await expect(inbox.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-01', 'T-02']);
+  await expect(liveRegion).toContainText('Moved T-02 down to position 2 of 2 in Inbox');
+  const undoToast = page.getByTestId('toast').filter({ hasText: 'Reordered T-02' });
+  await expect(undoToast).toBeVisible();
+
+  // Hold the Undo move POST in flight so we can press Shift+ArrowRight while Undo is still saving.
+  let postMoveCount = 0;
+  let notifyUndoMoveStarted!: () => void;
+  const undoMoveStarted = new Promise<void>((resolve) => {
+    notifyUndoMoveStarted = resolve;
+  });
+  let releaseUndoMove!: () => void;
+  const holdUndoMove = new Promise<void>((resolve) => {
+    releaseUndoMove = resolve;
+  });
+
+  await page.route('**/api/v1/tasks/*/move*', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue();
+      return;
+    }
+    postMoveCount += 1;
+    if (postMoveCount === 1) {
+      notifyUndoMoveStarted();
+      await holdUndoMove;
+    }
+    await route.continue();
+  });
+
+  try {
+    await undoToast.getByRole('button', { name: 'Undo' }).click();
+    await undoMoveStarted;
+
+    // Press Shift+ArrowRight twice while the Undo save is in flight:
+    // the latest move queues cleanly (coalesced to 1 move, never issued concurrently).
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+    expect(postMoveCount).toBe(1);
+
+    releaseUndoMove();
+
+    // Once Undo settles, the queued Shift+ArrowRight executes once: T-02 moves to To Do
+    // (not In Progress) with no 412 conflict toast and stays selected.
+    await expect(todo.getByTestId('task-card-T-02')).toBeVisible();
+    await expect(todo.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
+    await expect(inProgress.getByTestId('task-card-T-02')).toHaveCount(0);
+    await expect(liveRegion).toContainText('Moved T-02 to To Do');
+    await expect(page.getByTestId('toast').filter({ hasText: 'Could not move task' })).toHaveCount(
+      0,
+    );
+    await expect(page.getByTestId('toast').filter({ hasText: 'Could not undo move' })).toHaveCount(
+      0,
+    );
+    expect(postMoveCount).toBe(2);
+  } finally {
+    releaseUndoMove();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});
+
+test('Keyboard Shift+Arrow queued during Undo is discarded when Undo fails or user switches away from Tasks (#1424)', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
+  const inboxCol = cols.find((c) => c.role === 'inbox')!;
+
+  await post(context, origin, '/tasks', { title: 'Second task', column_id: inboxCol.id });
+  await post(context, origin, '/tasks', { title: 'First task', column_id: inboxCol.id });
+
+  await page.goto('/tasks');
+  const inbox = page.getByTestId('tasks-column-inbox');
+  const todo = page.getByTestId('tasks-column-to-do');
+  const liveRegion = page.locator('body > [role="status"][aria-live="polite"]');
+
+  // 1. Failed Undo discards any queued Shift+Arrow move (never fires a follow-up move).
+  await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-01']);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(liveRegion).toContainText('Moved T-02 down to position 2 of 2 in Inbox');
+  const firstToast = page.getByTestId('toast').filter({ hasText: 'Reordered T-02' });
+  await expect(firstToast).toBeVisible();
+
+  let failMoveCount = 0;
+  let notifyFailUndoStarted!: () => void;
+  const failUndoStarted = new Promise<void>((resolve) => {
+    notifyFailUndoStarted = resolve;
+  });
+  let releaseFailUndo!: () => void;
+  const holdFailUndo = new Promise<void>((resolve) => {
+    releaseFailUndo = resolve;
+  });
+
+  await page.route('**/api/v1/tasks/*/move*', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue();
+      return;
+    }
+    failMoveCount += 1;
+    if (failMoveCount === 1) {
+      notifyFailUndoStarted();
+      await holdFailUndo;
+    }
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/problem+json',
+      body: JSON.stringify({ status: 500, code: 'internal_error', detail: 'simulated failure' }),
+    });
+  });
+
+  try {
+    await firstToast.getByRole('button', { name: 'Undo' }).click();
+    await failUndoStarted;
+    await page.keyboard.press('Shift+ArrowRight');
+    releaseFailUndo();
+
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'Could not undo move' }),
+    ).toBeVisible();
+    // Both the neighbor-targeted undo and its fallback retry fail, and no Shift+ArrowRight move runs.
+    await expect(todo.getByTestId('task-card-T-02')).toHaveCount(0);
+    await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-01', 'T-02']);
+    expect(failMoveCount).toBe(2);
+  } finally {
+    releaseFailUndo();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+
+  // 2. Switching away from Tasks (React <Activity> hide) while Undo is in flight clears the queued move
+  // so returning to Tasks later does not unexpectedly move the card.
+  await page.keyboard.press('Shift+ArrowUp');
+  await expect(liveRegion).toContainText('Moved T-02 up to position 1 of 2 in Inbox');
+  const secondToast = page.getByTestId('toast').filter({ hasText: 'Reordered T-02' });
+  await expect(secondToast).toBeVisible();
+
+  let switchMoveCount = 0;
+  let notifySwitchUndoStarted!: () => void;
+  const switchUndoStarted = new Promise<void>((resolve) => {
+    notifySwitchUndoStarted = resolve;
+  });
+  let releaseSwitchUndo!: () => void;
+  const holdSwitchUndo = new Promise<void>((resolve) => {
+    releaseSwitchUndo = resolve;
+  });
+
+  await page.route('**/api/v1/tasks/*/move*', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue();
+      return;
+    }
+    switchMoveCount += 1;
+    if (switchMoveCount === 1) {
+      notifySwitchUndoStarted();
+      await holdSwitchUndo;
+    }
+    await route.continue();
+  });
+
+  try {
+    await secondToast.getByRole('button', { name: 'Undo' }).click();
+    await switchUndoStarted;
+    await page.keyboard.press('Shift+ArrowRight');
+    // Leave Tasks for Mail while Undo is still in flight, then let Undo settle before returning.
+    await page.getByTestId('nav-mail').click();
+    await expect(page).toHaveURL(/\/mail/);
+    releaseSwitchUndo();
+    await expect(liveRegion).toContainText('Undid move of T-02');
+
+    // Returning to Tasks must keep T-02 in Inbox (queued Shift+ArrowRight was cleared on hide).
+    await page.getByTestId('nav-tasks').click();
+    await expect(page).toHaveURL(/\/tasks/);
+    await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-01', 'T-02']);
+    await expect(todo.getByTestId('task-card-T-02')).toHaveCount(0);
+    expect(switchMoveCount).toBe(1);
+  } finally {
+    releaseSwitchUndo();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});
+
 test('List view grouping/sorting persistence, row drag into collapsed Done, and phone <768px List-only view (Stories 26, 30, 89)', async ({
   page,
   context,

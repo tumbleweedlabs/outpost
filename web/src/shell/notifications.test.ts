@@ -7,7 +7,6 @@ import {
   ADMIN_MOBILE_PUSH_NOTICE_PREFIX,
   buildAdminMobilePushNotifications,
   buildAdminStorageNotifications,
-  buildAdminSystemNotifications,
   buildCalendarReminderNotifications,
   buildMailApprovalNotifications,
   buildMailFollowUpNotifications,
@@ -200,25 +199,6 @@ describe('workspace notification builders', () => {
       tone: 'error',
       detail: '1 approaching · 2 reached',
     });
-  });
-
-  it('builds non-dismissible admin insecure HTTP notices', () => {
-    expect(buildAdminSystemNotifications({ insecure_http_warning: false })).toEqual([]);
-    const items = buildAdminSystemNotifications({ insecure_http_warning: true });
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({
-      id: 'admin:insecure-http',
-      group: 'admin',
-      tone: 'warn',
-      title: 'Insecure HTTP',
-      destination: { to: '/admin/system' },
-      dismissible: false,
-    });
-    expect(items[0]!.detail).toContain('next release');
-    expect(items[0]!.detail).toContain('OUTPOST_PUBLIC_URL');
-    expect(items[0]!.detail).toContain('OUTPOST_TRUSTED_PROXIES');
-    expect(items[0]!.detail).toContain('OUTPOST_HTTPS_ENFORCEMENT=enforce');
-    expect(isNotificationDismissible(items[0]!)).toBe(false);
   });
 
   it('builds Mail reconnect and error alerts with direct reconnect hash links', () => {
@@ -473,14 +453,14 @@ describe('workspace notification builders', () => {
 describe('notification filtering, grouping, tone, and dismissal pruning', () => {
   const sampleItems: NotificationItem[] = [
     {
-      id: 'admin:insecure-http',
-      revision: 'insecure-http',
+      id: 'admin:mobile-push-revoked',
+      revision: 'revoked',
       group: 'admin',
-      tone: 'warn',
-      title: 'Insecure HTTP',
-      detail: 'Use HTTPS',
-      actionLabel: 'System overview',
-      destination: { to: '/admin/system' },
+      tone: 'error',
+      title: 'Mobile push access revoked',
+      detail: 'Mobile push access was revoked by the Push Relay.',
+      actionLabel: 'Review mobile push',
+      destination: { to: '/admin/general', hash: 'mobile-push' },
       dismissible: false,
     },
     {
@@ -565,7 +545,7 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
 
   it('filters dismissed items matching the same revision, excludes reminders from restorable Bell notices, ignores non-dismissible items, and resurfaces escalated items', () => {
     const dismissed = {
-      'admin:insecure-http': 'insecure-http',
+      'admin:mobile-push-revoked': 'revoked',
       'storage:workspace': 'warning',
       'mail:acc_1': 'error:old error',
       'task-reminder:tk1': '456',
@@ -577,20 +557,24 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
     );
     expect(dismissedCount).toBe(2);
     expect(restorableIDs).toEqual(['storage:workspace', 'tasks:event-deleted:tsk_9']);
-    expect(active.map((i) => i.id)).toEqual(['admin:insecure-http', 'mail:acc_1', 'calendar:k1']);
+    expect(active.map((i) => i.id)).toEqual([
+      'admin:mobile-push-revoked',
+      'mail:acc_1',
+      'calendar:k1',
+    ]);
   });
 
   it('excludes non-dismissible items when building server dismissal upsert payloads and preserves notification tags', () => {
-    const insecureHTTP = sampleItems[0]!;
+    const mobilePushRevoked = sampleItems[0]!;
     const workspaceStorage = sampleItems[1]!;
     const calendarItem: NotificationItem = {
       ...sampleItems[3]!,
       notificationTag: 'outpost-calendar-e1',
     };
 
-    expect(buildNotificationDismissalInputs([insecureHTTP])).toEqual([]);
+    expect(buildNotificationDismissalInputs([mobilePushRevoked])).toEqual([]);
     expect(
-      buildNotificationDismissalInputs([insecureHTTP, workspaceStorage, calendarItem]),
+      buildNotificationDismissalInputs([mobilePushRevoked, workspaceStorage, calendarItem]),
     ).toEqual([
       { item_id: 'storage:workspace', revision: 'warning' },
       { item_id: 'calendar:k1', revision: '123', notification_tag: 'outpost-calendar-e1' },

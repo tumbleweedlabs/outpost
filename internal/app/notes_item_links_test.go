@@ -501,6 +501,7 @@ func TestNotesResolveItemLinkDisabledPillar(t *testing.T) {
 			postLink := func(payload map[string]string) *httptest.ResponseRecorder {
 				raw, _ := json.Marshal(payload)
 				req := httptest.NewRequest(http.MethodPost, resolveItemLinkPath, bytes.NewReader(raw))
+				req.RemoteAddr = "127.0.0.1:12345"
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Sec-Fetch-Site", "same-origin")
 				req.Header.Set("X-Test-Token", "alice")

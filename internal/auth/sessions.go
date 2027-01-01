@@ -92,10 +92,8 @@ func ResolveSessionCookieToken(r *http.Request, isHTTPS bool) (token string, isL
 //
 // Verified HTTPS requests (direct TLS or trusted proxy X-Forwarded-Proto: https)
 // and Instances configured with an https:// OUTPOST_PUBLIC_URL always use Secure
-// cookies. Under OUTPOST_HTTPS_ENFORCEMENT=enforce, unprefixed non-Secure
-// cookies are permitted solely on the permanent same-machine plain-http://
-// loopback exception; under warn, existing plain-HTTP cookie behavior is
-// preserved for the notice release.
+// cookies. Unprefixed non-Secure cookies are permitted solely on the permanent
+// same-machine plain-http:// loopback exception.
 func UseSecureCookies(r *http.Request, cfg *config.Config) bool {
 	if cfg == nil {
 		return httpx.IsSecureRequest(r, nil)
@@ -104,10 +102,7 @@ func UseSecureCookies(r *http.Request, cfg *config.Config) bool {
 	if httpx.IsSecureRequest(r, trusted) || cfg.IsHTTPS() {
 		return true
 	}
-	if cfg.HTTPSEnforced() {
-		return !httpx.IsSameMachineLoopback(r, cfg.ParsedPublicURL(), trusted)
-	}
-	return false
+	return !httpx.IsSameMachineLoopback(r, cfg.ParsedPublicURL(), trusted)
 }
 
 // UseSecureCookiesContext is the context-based equivalent of UseSecureCookies
@@ -119,10 +114,7 @@ func UseSecureCookiesContext(ctx context.Context, cfg *config.Config) bool {
 	if httpx.IsSecureContext(ctx) || cfg.IsHTTPS() {
 		return true
 	}
-	if cfg.HTTPSEnforced() {
-		return !httpx.IsSameMachineLoopbackContext(ctx, cfg.ParsedPublicURL())
-	}
-	return false
+	return !httpx.IsSameMachineLoopbackContext(ctx, cfg.ParsedPublicURL())
 }
 
 func (s *Service) sessionCookieToken(r *http.Request) (string, bool) {

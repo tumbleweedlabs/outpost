@@ -50,10 +50,25 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await seedNoteAndSearchableDriveFile(context, origin, dataDir);
 
     // Expose a Notification Bell alert so we can test switching Pillars via the Bell.
-    await page.route(origin + '/api/v1/meta', async (route) => {
-      const upstream = await route.fetch();
-      const json = (await upstream.json()) as Record<string, unknown>;
-      await route.fulfill({ response: upstream, json: { ...json, insecure_http_warning: true } });
+    await page.route(origin + '/api/v1/sync/connections*', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      await route.fulfill({
+        status: 200,
+        json: {
+          items: [
+            {
+              id: 'conn_drafts_jump',
+              kind: 'google',
+              calendar_id: '',
+              name: 'Google Calendar',
+              origin: 'https://www.googleapis.com',
+              state: 'reauthorization_required',
+              detail: 'Token revoked',
+              refreshable: false,
+            },
+          ],
+        },
+      });
     });
 
     const navMail = page.getByTestId('nav-mail');
@@ -123,17 +138,12 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await expect(page.getByTestId('nav-calendar-draft-dot')).toBeVisible();
     await expect(page.getByTestId('nav-contacts-draft-dot')).toBeVisible();
 
-    // 5. Jump away via the Notification Bell -> all 3 drafts and Rail dots survive,
-    // and the persistent Admin Insecure HTTP banner appears inside /admin/* without blocking navigation.
+    // 5. Jump away via the Notification Bell -> all 3 drafts and Rail dots survive.
     await page.getByTestId('notification-bell').click();
     const notifications = page.getByTestId('notifications-popover');
-    await expect(notifications.getByTestId('notification-insecure-http')).toBeVisible();
-    await expect(notifications.getByRole('button', { name: 'Dismiss Insecure HTTP' })).toHaveCount(
-      0,
-    );
-    await notifications.getByTestId('notification-insecure-http').getByRole('link').click();
-    await expect(page).toHaveURL(/\/admin\/system/);
-    await expect(page.getByTestId('insecure-http-notice')).toBeVisible();
+    await expect(notifications.getByTestId('notification-sync-conn_drafts_jump')).toBeVisible();
+    await notifications.getByTestId('notification-sync-conn_drafts_jump').getByRole('link').click();
+    await expect(page).toHaveURL(/\/settings\/calendar-contacts\/conn_drafts_jump/);
     await expect(page.getByTestId('nav-mail-draft-dot')).toBeVisible();
     await expect(page.getByTestId('nav-calendar-draft-dot')).toBeVisible();
     await expect(page.getByTestId('nav-contacts-draft-dot')).toBeVisible();
@@ -141,7 +151,6 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     // 6. Return to Calendar via Navigation Rail -> restored in Event options with exact values!
     await navCalendar.click();
     await expect(page).toHaveURL(/\/calendar/);
-    await expect(page.getByTestId('insecure-http-notice')).toHaveCount(0);
     const restoredEvent = page.getByRole('dialog', { name: 'Event options' });
     await expect(restoredEvent).toBeVisible();
     await expect(restoredEvent.getByLabel('Event title')).toHaveValue('Design review');

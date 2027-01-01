@@ -237,21 +237,18 @@ func New(opts Options) (*Instance, error) {
 	}
 	inst.auth.Store(&authHolder{auth: auth})
 
+	if src, rawVal, ok := initialCfg.DeprecatedHTTPSEnforcementConfigured(); ok {
+		logger.Warn("OUTPOST_HTTPS_ENFORCEMENT / [security] https_enforcement is deprecated and ignored; HTTPS enforcement is now always enabled. Remove it from your environment or outpost.toml",
+			"source", string(src),
+			"configured_value", rawVal,
+		)
+	}
+
 	if initialCfg.IsNonLoopbackHTTP() {
-		if initialCfg.HTTPSEnforced() {
-			logger.Warn("OUTPOST_PUBLIC_URL uses plain http:// on a non-loopback host while OUTPOST_HTTPS_ENFORCEMENT=enforce; Outpost is running in a limited state refusing sign-in, authenticated requests, and Share Links until OUTPOST_PUBLIC_URL is changed to https://",
-				"public_url", initialCfg.PublicURL,
-				"https_enforcement", initialCfg.HTTPSEnforcement,
-				"insecure_http_warning", true,
-				"limited_http_state", true,
-			)
-		} else {
-			logger.Warn("OUTPOST_PUBLIC_URL uses plain http:// on a non-loopback host; the next release will refuse plain-HTTP sign-in. Change OUTPOST_PUBLIC_URL to https:// behind a TLS reverse proxy with OUTPOST_TRUSTED_PROXIES (or direct TLS), or opt in early with OUTPOST_HTTPS_ENFORCEMENT=enforce",
-				"public_url", initialCfg.PublicURL,
-				"https_enforcement", initialCfg.HTTPSEnforcement,
-				"insecure_http_warning", true,
-			)
-		}
+		logger.Warn("OUTPOST_PUBLIC_URL uses plain http:// on a non-loopback host; Outpost is running in a limited state refusing sign-in, authenticated requests, and Share Links until OUTPOST_PUBLIC_URL is changed to https://",
+			"public_url", initialCfg.PublicURL,
+			"limited_http_state", true,
+		)
 	}
 
 	router, err := httpapi.NewRouter(httpapi.Dependencies{

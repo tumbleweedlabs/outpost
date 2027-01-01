@@ -24,35 +24,22 @@ func TestUseSecureCookiesMatrix(t *testing.T) {
 		return cfg
 	}
 
-	httpsWarn := resolve(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "https://outpost.example.com",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1/32",
-		"OUTPOST_HTTPS_ENFORCEMENT": "warn",
+	httpsCfg := resolve(t, map[string]string{
+		"OUTPOST_PUBLIC_URL":      "https://outpost.example.com",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32",
 	})
-	httpsEnforce := resolve(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "https://outpost.example.com",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1/32",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+	lanCfg := resolve(t, map[string]string{
+		"OUTPOST_PUBLIC_URL":      "http://192.168.1.50:8080",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32",
 	})
-	lanWarn := resolve(t, map[string]string{
+	lanDeprecatedWarnCfg := resolve(t, map[string]string{
 		"OUTPOST_PUBLIC_URL":        "http://192.168.1.50:8080",
 		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1/32",
 		"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 	})
-	lanEnforce := resolve(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "http://192.168.1.50:8080",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1/32",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
-	})
-	loopWarn := resolve(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "http://127.0.0.1:8080",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1/32",
-		"OUTPOST_HTTPS_ENFORCEMENT": "warn",
-	})
-	loopEnforce := resolve(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "http://127.0.0.1:8080",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1/32",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+	loopCfg := resolve(t, map[string]string{
+		"OUTPOST_PUBLIC_URL":      "http://127.0.0.1:8080",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32",
 	})
 
 	cases := []struct {
@@ -64,18 +51,17 @@ func TestUseSecureCookiesMatrix(t *testing.T) {
 		xff        string
 		wantSecure bool
 	}{
-		{name: "https warn direct TLS", cfg: httpsWarn, remoteAddr: "198.51.100.10:55555", directTLS: true, wantSecure: true},
-		{name: "https enforce trusted proxy https", cfg: httpsEnforce, remoteAddr: "127.0.0.1:54321", xfp: "https", xff: "203.0.113.10", wantSecure: true},
-		{name: "lan warn verified direct TLS emits Secure", cfg: lanWarn, remoteAddr: "198.51.100.10:55555", directTLS: true, wantSecure: true},
-		{name: "lan warn verified trusted proxy https emits Secure", cfg: lanWarn, remoteAddr: "127.0.0.1:54321", xfp: "https", xff: "203.0.113.10", wantSecure: true},
-		{name: "lan warn plain HTTP preserves non-Secure", cfg: lanWarn, remoteAddr: "192.168.1.20:54321", wantSecure: false},
-		{name: "loopback warn plain HTTP non-loopback peer preserves non-Secure", cfg: loopWarn, remoteAddr: "192.168.1.20:54321", wantSecure: false},
-		{name: "loopback enforce same-machine loopback allows non-Secure", cfg: loopEnforce, remoteAddr: "127.0.0.1:54321", wantSecure: false},
-		{name: "loopback enforce same-machine IPv6 loopback allows non-Secure", cfg: loopEnforce, remoteAddr: "[::1]:54321", wantSecure: false},
-		{name: "loopback enforce proxy forwarding off-loopback client forces Secure", cfg: loopEnforce, remoteAddr: "127.0.0.1:54321", xff: "203.0.113.10", wantSecure: true},
-		{name: "loopback enforce non-loopback peer forces Secure", cfg: loopEnforce, remoteAddr: "192.168.1.20:54321", wantSecure: true},
-		{name: "lan enforce plain HTTP forces Secure", cfg: lanEnforce, remoteAddr: "127.0.0.1:54321", wantSecure: true},
-		{name: "https enforce plain HTTP forces Secure", cfg: httpsEnforce, remoteAddr: "127.0.0.1:54321", wantSecure: true},
+		{name: "https direct TLS", cfg: httpsCfg, remoteAddr: "198.51.100.10:55555", directTLS: true, wantSecure: true},
+		{name: "https trusted proxy https", cfg: httpsCfg, remoteAddr: "127.0.0.1:54321", xfp: "https", xff: "203.0.113.10", wantSecure: true},
+		{name: "lan verified direct TLS emits Secure", cfg: lanCfg, remoteAddr: "198.51.100.10:55555", directTLS: true, wantSecure: true},
+		{name: "lan verified trusted proxy https emits Secure", cfg: lanCfg, remoteAddr: "127.0.0.1:54321", xfp: "https", xff: "203.0.113.10", wantSecure: true},
+		{name: "lan deprecated warn env still forces Secure", cfg: lanDeprecatedWarnCfg, remoteAddr: "192.168.1.20:54321", wantSecure: true},
+		{name: "loopback same-machine loopback allows non-Secure", cfg: loopCfg, remoteAddr: "127.0.0.1:54321", wantSecure: false},
+		{name: "loopback same-machine IPv6 loopback allows non-Secure", cfg: loopCfg, remoteAddr: "[::1]:54321", wantSecure: false},
+		{name: "loopback proxy forwarding off-loopback client forces Secure", cfg: loopCfg, remoteAddr: "127.0.0.1:54321", xff: "203.0.113.10", wantSecure: true},
+		{name: "loopback non-loopback peer forces Secure", cfg: loopCfg, remoteAddr: "192.168.1.20:54321", wantSecure: true},
+		{name: "lan plain HTTP forces Secure", cfg: lanCfg, remoteAddr: "127.0.0.1:54321", wantSecure: true},
+		{name: "https plain HTTP forces Secure", cfg: httpsCfg, remoteAddr: "127.0.0.1:54321", wantSecure: true},
 	}
 
 	for _, tc := range cases {

@@ -101,7 +101,7 @@ func TestAdminCreatedUserStartsWithCalendarAndAddressBook(t *testing.T) {
 
 func TestInviteRegistrationStartsWorkspaceWithCalendarAndAddressBook(t *testing.T) {
 	t.Parallel()
-	const publicURL = "http://outpost.example.test:8123"
+	const publicURL = "https://outpost.example.test:8123"
 	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_PUBLIC_URL": publicURL}))
 	_, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
 	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/admin/invites", map[string]string{"email": "invitee@example.test"}, admin, sameOriginHeaders(ti))
