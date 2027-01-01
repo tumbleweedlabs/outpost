@@ -798,7 +798,7 @@ export function createTestMobileAppStores(
     refreshNoteIds: async () => makeEmptyNotesHydrateResult(),
     handleSyncChanges: async () => makeEmptyNotesHydrateResult(),
     queueSyncChanges: () => undefined,
-    waitForIdle: async () => undefined,
+    waitForIdle: async (_options?: { readonly signal?: AbortSignal }) => undefined,
     writeNoteDocument: async () => ({
       ok: true,
       skipped: false,

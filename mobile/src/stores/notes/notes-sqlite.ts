@@ -1,3 +1,4 @@
+import type { components } from '@outpost/api-client';
 import type { NoteDraft } from '@outpost/notes-editor-core/session';
 
 import {
@@ -6,6 +7,7 @@ import {
   NOTES_LAST_NOTE_KEY,
   NOTES_LAST_SCOPE_KEY,
   SCRATCHPAD_OFFLINE_CACHE_KEY,
+  extractNoteTagsFromMarkdown,
   noteRecoveryDraftKey,
   type NoteFolderList,
   type NoteHeadingRecord,
@@ -54,6 +56,77 @@ export interface NoteOfflineUpsertInput {
   readonly modifiedAt?: string | null;
   /** Last time the user opened this Note on this device (`0` = never opened). */
   readonly lastOpenedMs?: number;
+}
+
+export interface BuildNoteOfflineUpsertFromDocumentOptions {
+  /** Explicit Note ID override (defaults to `doc.id.trim()`). */
+  readonly noteId?: string;
+  /** Existing cached row used to preserve local fields (`pinned`, `headings`, `lastOpenedMs`, and folder fields while `inNoteFolder` stays true). */
+  readonly existing?: Pick<
+    NoteOfflineRecord,
+    | 'relPath'
+    | 'parentId'
+    | 'noteFolderId'
+    | 'inNoteFolder'
+    | 'pinned'
+    | 'headings'
+    | 'etag'
+    | 'modifiedAt'
+    | 'lastOpenedMs'
+  > | null;
+  readonly pinned?: boolean;
+  readonly tags?: readonly string[];
+  readonly headings?: readonly NoteHeadingRecord[];
+  readonly openedAtMs?: number;
+  readonly fallbackModifiedAt?: string;
+}
+
+/**
+ * Builds a `NoteOfflineUpsertInput` from a server `NoteDocument`, clearing
+ * `relPath`, `parentId`, and `noteFolderId` instead of retaining stale folder
+ * metadata whenever `in_note_folder === false`.
+ */
+export function buildNoteOfflineUpsertFromDocument(
+  doc: components['schemas']['NoteDocument'],
+  options?: BuildNoteOfflineUpsertFromDocumentOptions,
+): NoteOfflineUpsertInput {
+  const existing = options?.existing ?? null;
+  const noteId = (options?.noteId ?? doc.id).trim();
+  const inNoteFolder =
+    typeof doc.in_note_folder === 'boolean' ? doc.in_note_folder : (existing?.inNoteFolder ?? true);
+  const openedAtMs =
+    options?.openedAtMs !== undefined && Number.isFinite(options.openedAtMs)
+      ? Math.max(0, Math.floor(options.openedAtMs))
+      : 0;
+
+  return {
+    noteId,
+    title: doc.title,
+    name: doc.name,
+    path: doc.path,
+    relPath: inNoteFolder ? (doc.rel_path ?? existing?.relPath ?? '') : (doc.rel_path ?? ''),
+    parentId:
+      doc.parent_id !== undefined
+        ? doc.parent_id || null
+        : inNoteFolder
+          ? (existing?.parentId ?? null)
+          : null,
+    noteFolderId:
+      doc.note_folder_id !== undefined
+        ? doc.note_folder_id || null
+        : inNoteFolder
+          ? (existing?.noteFolderId ?? null)
+          : null,
+    inNoteFolder,
+    pinned: options?.pinned !== undefined ? options.pinned : (existing?.pinned ?? false),
+    tags: options?.tags !== undefined ? options.tags : extractNoteTagsFromMarkdown(doc.content),
+    headings: options?.headings !== undefined ? options.headings : (existing?.headings ?? []),
+    content: doc.content,
+    contentBytes: utf8NoteByteLength(doc.content),
+    etag: doc.etag ?? existing?.etag ?? '',
+    modifiedAt: doc.modified_at ?? existing?.modifiedAt ?? options?.fallbackModifiedAt ?? '',
+    lastOpenedMs: Math.max(existing?.lastOpenedMs ?? 0, openedAtMs),
+  };
 }
 
 export interface EvictOfflineNotesToBudgetResult {

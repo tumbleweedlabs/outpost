@@ -645,11 +645,20 @@ export async function duplicateNote(
     throw new Error('Available once this note syncs.');
   }
   const apiClient = assertOnline(ctx);
-  const current = await apiClient.GET('/api/v1/notes/{id}', {
-    params: { path: { id: note.id } },
-  });
-  check(current, 'Could not read the note to duplicate.');
-  const source = current.data!;
+  let source: NoteDocument;
+  if (ctx.notesStore) {
+    const fetched = await ctx.notesStore.fetchNote({
+      noteId: note.id,
+      writeThrough: false,
+    });
+    source = fetched.data as NoteDocument;
+  } else {
+    const current = await apiClient.GET('/api/v1/notes/{id}', {
+      params: { path: { id: note.id } },
+    });
+    check(current, 'Could not read the note to duplicate.');
+    source = current.data! as NoteDocument;
+  }
   const baseTitle = source.title.trim() || note.title.trim() || 'Untitled Note';
   const created = await createNoteRequest(apiClient, {
     parentID: source.parent_id ?? note.parentId ?? undefined,
@@ -668,6 +677,13 @@ export async function fetchNoteMarkdownForShare(
 ): Promise<string> {
   if (!ctx.isOffline && ctx.apiClient && !isLocalNoteId(note.id)) {
     try {
+      if (ctx.notesStore) {
+        const fetched = await ctx.notesStore.fetchNote({
+          noteId: note.id,
+          writeThrough: false,
+        });
+        return fetched.data.content;
+      }
       const res = await ctx.apiClient.GET('/api/v1/notes/{id}', {
         params: { path: { id: note.id } },
       });
@@ -796,12 +812,23 @@ export async function tagNotes(
     }
     const apiClient = ctx.apiClient;
     try {
-      const current = await apiClient.GET('/api/v1/notes/{id}', {
-        params: { path: { id: note.id } },
-      });
-      check(current, 'Could not read the note.');
-      const doc = current.data!;
-      const etag = current.response.headers.get('ETag') ?? doc.etag;
+      let doc: NoteDocument;
+      let etag: string;
+      if (ctx.notesStore) {
+        const fetched = await ctx.notesStore.fetchNote({
+          noteId: note.id,
+          writeThrough: false,
+        });
+        doc = fetched.data as NoteDocument;
+        etag = doc.etag;
+      } else {
+        const current = await apiClient.GET('/api/v1/notes/{id}', {
+          params: { path: { id: note.id } },
+        });
+        check(current, 'Could not read the note.');
+        doc = current.data! as NoteDocument;
+        etag = current.response.headers.get('ETag') ?? doc.etag;
+      }
       const next = applyInlineNoteTags(doc.content, add, remove, note.tags);
       if (next === doc.content) {
         continue;

@@ -20,7 +20,11 @@ import {
   type TrashImpactWarning,
 } from '@/shares';
 import type { CacheStore, DurableNotesStagingStore } from '@/storage';
-import { fetchNoteFolderTreeOnline, type NotesReadThroughStore } from '@/stores';
+import {
+  fetchNoteFolderTreeOnline,
+  fetchNotesPageInStore,
+  type NotesReadThroughStore,
+} from '@/stores';
 import { ConfirmSheet, showToast } from '@/surfaces';
 
 import {
@@ -272,32 +276,29 @@ export function NoteOverlayPane({
         }
       }
       if (live && apiClient) {
-        if (notesStore) {
-          try {
-            const res = await notesStore.fetchNotesPage({
-              request: {
-                scopeId: PINNED_NOTES_SCOPE,
-                tags: [],
-                sort: 'modified',
-                serverRecent: false,
-              },
-              limit: 100,
-              signal,
-            });
-            return (res.data.items ?? []).some((item) => item.id === noteId);
-          } catch (error) {
-            if (error instanceof NotesRequestError) {
-              return false;
-            }
-            throw error;
-          }
-        }
-        const res = await apiClient.GET('/api/v1/notes', {
+        const pinnedPageOptions = {
+          request: {
+            scopeId: PINNED_NOTES_SCOPE,
+            tags: [],
+            sort: 'modified' as const,
+            serverRecent: false,
+          },
+          limit: 100,
           signal,
-          params: { query: { pinned: true, limit: 100 } },
-        });
-        if (res.response.ok && res.data?.items) {
-          return res.data.items.some((item) => item.id === noteId);
+        };
+        try {
+          const res = notesStore
+            ? await notesStore.fetchNotesPage(pinnedPageOptions)
+            : await fetchNotesPageInStore(
+                { apiClient, backgroundApiClient: apiClient },
+                pinnedPageOptions,
+              );
+          return (res.data.items ?? []).some((item) => item.id === noteId);
+        } catch (error) {
+          if (error instanceof NotesRequestError) {
+            return false;
+          }
+          throw error;
         }
       }
       return false;

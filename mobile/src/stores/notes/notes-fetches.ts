@@ -13,7 +13,6 @@ import {
   NotesRequestError,
   RECENT_NOTES_SCOPE,
   buildNotesListQueryParams,
-  extractNoteTagsFromMarkdown,
   notesProblemMessage,
   type NoteFolder,
   type NoteFolderList,
@@ -35,12 +34,12 @@ import {
   NOTES_DEFAULT_WRITE_LANE,
   NOTES_FOLDERS_WRITE_LANE,
   NOTES_SCRATCHPAD_WRITE_LANE,
+  buildNoteOfflineUpsertFromDocument,
   evictNotesTx,
   isScratchpadDocument,
   normalizeOfflineNotesMaxBytes,
   readOfflineNoteRowTx,
   upsertNotesOfflineTextTx,
-  utf8NoteByteLength,
   writeCachedNoteFolderTreeTx,
   writeCachedScratchpadTx,
 } from './notes-sqlite';
@@ -190,7 +189,17 @@ export function toNotesRequestError(
   result: { readonly error?: unknown; readonly response: Response },
   fallback: string,
 ): NotesRequestError {
-  return new NotesRequestError(result.response.status, notesProblemMessage(result.error, fallback));
+  const code =
+    result.error &&
+    typeof result.error === 'object' &&
+    typeof (result.error as { code?: unknown }).code === 'string'
+      ? (result.error as { code: string }).code
+      : undefined;
+  return new NotesRequestError(
+    result.response.status,
+    notesProblemMessage(result.error, fallback),
+    code,
+  );
 }
 
 export function unwrapNotesResponse<T>(
@@ -702,6 +711,7 @@ export async function fetchNoteInStore(
     options.backgroundCacheWrite,
     async (scope) => {
       let committedId: string | null = null;
+      let retainedId: string | null = null;
       let writtenCount = 0;
       let fencedDroppedCount = 0;
       let staleDroppedCount = 0;
@@ -709,6 +719,7 @@ export async function fetchNoteInStore(
 
       const outcome = await scope.runTransaction(async (tx) => {
         committedId = null;
+        retainedId = null;
         writtenCount = 0;
         fencedDroppedCount = 0;
         staleDroppedCount = 0;
@@ -737,44 +748,23 @@ export async function fetchNoteInStore(
         }
 
         const existing = await readOfflineNoteRowTx(tx, targetId);
-        const tags = extractNoteTagsFromMarkdown(doc.content);
         const upsertResult = await upsertNotesOfflineTextTx(
           tx,
           [
-            {
+            buildNoteOfflineUpsertFromDocument(doc, {
               noteId: targetId,
-              title: doc.title,
-              name: doc.name,
-              path: doc.path,
-              relPath: doc.in_note_folder
-                ? (doc.rel_path ?? existing?.relPath ?? '')
-                : (doc.rel_path ?? ''),
-              parentId:
-                doc.parent_id !== undefined
-                  ? doc.parent_id
-                  : doc.in_note_folder
-                    ? (existing?.parentId ?? null)
-                    : null,
-              noteFolderId: doc.in_note_folder
-                ? (doc.note_folder_id ?? existing?.noteFolderId ?? null)
-                : (doc.note_folder_id ?? null),
-              inNoteFolder: doc.in_note_folder,
-              pinned: existing?.pinned ?? false,
-              tags,
-              headings: existing?.headings ?? [],
-              content: doc.content,
-              contentBytes: utf8NoteByteLength(doc.content),
-              etag: doc.etag,
-              modifiedAt: doc.modified_at,
-              lastOpenedMs: Math.max(existing?.lastOpenedMs ?? 0, openedAtMs),
-            },
+              existing,
+              openedAtMs,
+            }),
           ],
           { maxBytes: effectiveMaxBytes, now },
         );
 
         evictedIds = upsertResult.evictedIds;
-        writtenCount = evictedIds.includes(targetId) ? 0 : 1;
+        const retained = !evictedIds.includes(targetId);
+        writtenCount = retained ? 1 : 0;
         committedId = targetId;
+        retainedId = retained ? targetId : null;
       });
 
       if (!outcome.ok) {
@@ -798,10 +788,13 @@ export async function fetchNoteInStore(
         };
       }
 
-      // Record write-order epoch and supersede earlier fences strictly AFTER commit.
+      // Record write-order epoch and supersede earlier fences strictly AFTER commit,
+      // and only when the fetched Note actually survived same-transaction LRU eviction.
       // LRU-evicted rows (`evictedIds`) are never fenced.
-      deps.writeOrder.recordCommitted([committedId], fenceToken);
-      fences.supersedeId('notes', committedId, fenceToken);
+      if (retainedId !== null) {
+        deps.writeOrder.recordCommitted([retainedId], fenceToken);
+        fences.supersedeId('notes', retainedId, fenceToken);
+      }
 
       return {
         committed: true,

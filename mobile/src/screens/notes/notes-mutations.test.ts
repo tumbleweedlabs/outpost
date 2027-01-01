@@ -552,11 +552,16 @@ describe('notes-mutations via stores.notes (#1772, #1773)', () => {
       },
       auth: { mode: 'bearer', getAccessToken: async () => 'test-token' },
     });
+    const failingNotesStore = createNotesReadThroughStore({
+      core,
+      apiClient: failingApiClient,
+      backgroundApiClient: failingApiClient,
+    });
     const fallbackMd = await fetchNoteMarkdownForShare(
       {
         apiClient: failingApiClient,
         isOffline: false,
-        notesStore,
+        notesStore: failingNotesStore,
       },
       listItem('nte_share', 'Shared Note'),
     );
@@ -723,6 +728,103 @@ describe('notes-mutations via stores.notes (#1772, #1773)', () => {
     if (trashOutcome.kind === 'queued') {
       expect(trashOutcome.offlineRecords).toEqual([]);
       await expect(restoreOfflineNoteRecords(nullStoreCtx, [])).resolves.toBeUndefined();
+    }
+  });
+
+  it('routes duplicateNote, fetchNoteMarkdownForShare, and tagNotes single-Note GETs through stores.notes.fetchNote({ writeThrough: false }) and evicts + fences on confirmed 404', async () => {
+    const missingIds = new Set(['nte_dup_404', 'nte_share_404', 'nte_tag_404']);
+    const liveApiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: async (input: Request | string | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        const url = new URL(req.url);
+        const match = /^\/api\/v1\/notes\/([^/]+)$/.exec(url.pathname);
+        if (req.method === 'GET' && match && missingIds.has(match[1]!)) {
+          return new Response(JSON.stringify({ detail: 'Note not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ title: 'unexpected' }), { status: 500 });
+      },
+      auth: { mode: 'bearer', getAccessToken: async () => 'test-token' },
+    });
+
+    const liveStore = createNotesReadThroughStore({
+      core,
+      apiClient: liveApiClient,
+      backgroundApiClient: liveApiClient,
+    });
+    const fetchNoteSpy = jest.fn((...args: Parameters<NotesReadThroughStore['fetchNote']>) =>
+      liveStore.fetchNote(...args),
+    );
+    const spiedStore: NotesReadThroughStore = {
+      ...liveStore,
+      fetchNote: fetchNoteSpy,
+    };
+
+    for (const id of missingIds) {
+      await seedOfflineNote({ noteId: id, title: `Note ${id}` });
+    }
+    await core.queue.runTransaction(async (tx) => {
+      for (const id of missingIds) {
+        await tx.run(
+          `INSERT INTO recent_opened_items (item_key, pillar, item_id, title, subtitle, route, metadata_json, opened_at)
+           VALUES (?, 'notes', ?, ?, 'Notes/test.md', ?, NULL, '2026-12-20T09:00:00Z')`,
+          [`notes:${id}`, id, `Note ${id}`, `/notes/${id}`],
+        );
+      }
+    });
+
+    const pre404Token = core.fences.captureFetchToken();
+    const onlineCtx: NotesMutationContext = {
+      apiClient: liveApiClient,
+      isOffline: false,
+      queueEngine: harness.engine,
+      stagingStore: harness.notesStagingStore,
+      notesStore: spiedStore,
+      queryClient: new QueryClient(),
+    };
+
+    // 1. duplicateNote
+    await expect(
+      duplicateNote(onlineCtx, listItem('nte_dup_404', 'Note nte_dup_404')),
+    ).rejects.toMatchObject({ name: 'NotesRequestError', status: 404 });
+
+    // 2. fetchNoteMarkdownForShare
+    await expect(
+      fetchNoteMarkdownForShare(onlineCtx, listItem('nte_share_404', 'Note nte_share_404')),
+    ).rejects.toMatchObject({ name: 'NotesRequestError', status: 404 });
+
+    // 3. tagNotes
+    await expect(
+      tagNotes(onlineCtx, [listItem('nte_tag_404', 'Note nte_tag_404')], ['work'], []),
+    ).rejects.toMatchObject({ name: 'NotesRequestError', status: 404 });
+
+    expect(fetchNoteSpy).toHaveBeenCalledTimes(3);
+    expect(fetchNoteSpy).toHaveBeenNthCalledWith(1, {
+      noteId: 'nte_dup_404',
+      writeThrough: false,
+    });
+    expect(fetchNoteSpy).toHaveBeenNthCalledWith(2, {
+      noteId: 'nte_share_404',
+      writeThrough: false,
+    });
+    expect(fetchNoteSpy).toHaveBeenNthCalledWith(3, {
+      noteId: 'nte_tag_404',
+      writeThrough: false,
+    });
+
+    for (const id of missingIds) {
+      expect(await liveStore.readNote(id)).toBeNull();
+      expect(core.fences.isIdFenced('notes', id, pre404Token)).toBe(true);
+      const rec = await cacheStore.withDatabase((db) =>
+        db.getFirst<{ readonly cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM recent_opened_items WHERE pillar = 'notes' AND item_id = ?",
+          [id],
+        ),
+      );
+      expect(rec?.cnt).toBe(0);
     }
   });
 });

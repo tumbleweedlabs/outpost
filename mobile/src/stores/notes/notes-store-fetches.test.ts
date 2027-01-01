@@ -870,7 +870,7 @@ describe('Notes store Instance fetch-and-cache operations (#1762)', () => {
     });
 
     it('enforces maxBytes LRU eviction on write-through (never-opened oldest first) and NEVER fences LRU-evicted Notes', async () => {
-      const { env, fetches, setHandler } = await setup({ maxBytes: 40 });
+      const { env, fetches, writeOrder, setHandler } = await setup({ maxBytes: 40 });
 
       await runNotesFtsTransaction(env.core, async (tx) => {
         await upsertNotesOfflineTextTx(tx, [
@@ -929,7 +929,8 @@ describe('Notes store Instance fetch-and-cache operations (#1762)', () => {
       expect(await readNoteFromStore(env.core, 'nte_never_opened')).not.toBeNull();
 
       // If the fetched Note itself is immediately evicted by maxBytes (e.g. never-opened body exceeds cap),
-      // report writtenCount: 0 alongside evictedIds and do not fence it.
+      // report writtenCount: 0 alongside evictedIds, do not fence it, leave any prior `'notes'` fence
+      // intact, and do not bump writeOrder.
       setHandler((url) => {
         if (url.pathname === '/api/v1/notes/nte_oversized') {
           return jsonResponse(
@@ -941,13 +942,26 @@ describe('Notes store Instance fetch-and-cache operations (#1762)', () => {
         }
         throw new Error(`Unexpected URL: ${url.toString()}`);
       });
-      const preOversizedToken = env.core.fences.captureFetchToken();
-      const oversizedRes = await fetches.fetchNote({ noteId: 'nte_oversized', maxBytes: 40 });
+      const preDeleteOversizedToken = env.core.fences.captureFetchToken();
+      env.core.fences.fenceId('notes', 'nte_oversized');
+      const postDeleteOversizedToken = env.core.fences.captureFetchToken();
+      const oversizedRes = await fetches.fetchNote({
+        noteId: 'nte_oversized',
+        maxBytes: 40,
+        fenceToken: postDeleteOversizedToken,
+      });
       expect(oversizedRes.cacheWrite.committed).toBe(true);
       expect(oversizedRes.cacheWrite.writtenCount).toBe(0);
       expect(oversizedRes.cacheWrite.evictedIds).toContain('nte_oversized');
       expect(await readNoteFromStore(env.core, 'nte_oversized')).toBeNull();
-      expect(env.core.fences.isIdFenced('notes', 'nte_oversized', preOversizedToken)).toBe(false);
+      // Immediately LRU-evicted fetch must NOT supersede the prior delete fence or bump writeOrder.
+      expect(env.core.fences.isIdFenced('notes', 'nte_oversized', preDeleteOversizedToken)).toBe(
+        true,
+      );
+      expect(env.core.fences.isIdFenced('notes', 'nte_oversized', postDeleteOversizedToken)).toBe(
+        false,
+      );
+      expect(writeOrder.getCommittedToken('nte_oversized')).toBeUndefined();
     });
 
     it('on confirmed single-Note HTTP 404: synchronously fences notes before eviction finishes, atomically evicts recent_opened_items + notes_offline_text, and throws NotesRequestError(404)', async () => {

@@ -8,7 +8,7 @@ import {
 } from '../core/reconcile-coordinator';
 import { createStoreCoreTestContext, type StoreCoreTestContext } from '../core/test-harness';
 import { createDriveReadThroughStore } from '../drive/drive-store';
-import { readNoteFromStore } from './notes-reads';
+import { readNoteForLinkLookupFromStore, readNoteFromStore } from './notes-reads';
 import {
   createNotesProjectionOperations,
   type NotesProjectionOperations,
@@ -1504,5 +1504,117 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
     expect(
       env.core.fences.isIdFenced('notes', 'nte_m2_folder_stale', staleDeleteMark.markEpoch),
     ).toBe(true);
+  });
+
+  it('clears stale note_folder_id, parent_id, and rel_path in writeNoteDocument and projectReplayedNote when in_note_folder is false', async () => {
+    // Seed two notes inside Note Folder `fld_root` with wikilink-matchable rel_paths.
+    await ops.upsertOfflineNotes([
+      makeOfflineNoteInput({
+        noteId: 'nte_moved_doc',
+        title: 'Moved via doc',
+        name: 'Moved via doc.md',
+        path: '/Notes/Projects/Moved via doc.md',
+        relPath: 'Projects/Moved via doc.md',
+        parentId: 'fld_projects',
+        noteFolderId: 'fld_root',
+        inNoteFolder: true,
+        content: '# Moved via doc',
+      }),
+      makeOfflineNoteInput({
+        noteId: 'nte_moved_replay',
+        title: 'Moved via replay',
+        name: 'Moved via replay.md',
+        path: '/Notes/Projects/Moved via replay.md',
+        relPath: 'Projects/Moved via replay.md',
+        parentId: 'fld_projects',
+        noteFolderId: 'fld_root',
+        inNoteFolder: true,
+        content: '# Moved via replay',
+      }),
+    ]);
+
+    expect(
+      await readNoteForLinkLookupFromStore({ cache: env.cache }, 'Projects/Moved via doc', true),
+    ).toMatchObject({ noteId: 'nte_moved_doc' });
+    expect(
+      await readNoteForLinkLookupFromStore({ cache: env.cache }, 'Projects/Moved via replay', true),
+    ).toMatchObject({ noteId: 'nte_moved_replay' });
+
+    // 1. writeNoteDocument with `in_note_folder: false` and omitted folder fields.
+    const writeRes = await ops.writeNoteDocument({
+      id: 'nte_moved_doc',
+      title: 'Moved via doc',
+      name: 'Moved via doc.md',
+      path: '/Archive/Moved via doc.md',
+      in_note_folder: false,
+      content: '# Moved outside note folder',
+      etag: 'etag_moved_doc',
+      modified_at: '2026-04-06T12:00:00.000Z',
+      size_bytes: 27,
+    });
+    expect(writeRes.written).toBe(true);
+    expect(await readNoteFromStore({ cache: env.cache }, 'nte_moved_doc')).toMatchObject({
+      noteId: 'nte_moved_doc',
+      path: '/Archive/Moved via doc.md',
+      inNoteFolder: false,
+      relPath: '',
+      parentId: null,
+      noteFolderId: null,
+    });
+
+    // 2. projectReplayedNote with `in_note_folder: false` and omitted folder fields.
+    const replayRes = await ops.projectReplayedNote(
+      {
+        noteId: 'nte_moved_replay',
+        raw: {
+          title: 'Moved via replay',
+          name: 'Moved via replay.md',
+          path: '/Archive/Moved via replay.md',
+          in_note_folder: false,
+          etag: 'etag_moved_replay',
+          modified_at: '2026-04-06T12:05:00.000Z',
+        },
+        content: '# Replayed outside note folder',
+      },
+      {
+        fenceToken: env.core.fences.captureFetchToken(),
+        expectedGeneration: env.core.queue.captureGeneration(),
+      },
+    );
+    expect(replayRes.written).toBe(true);
+    expect(await readNoteFromStore({ cache: env.cache }, 'nte_moved_replay')).toMatchObject({
+      noteId: 'nte_moved_replay',
+      path: '/Archive/Moved via replay.md',
+      inNoteFolder: false,
+      relPath: '',
+      parentId: null,
+      noteFolderId: null,
+    });
+
+    // Old rel_paths must no longer resolve via wikilink lookup.
+    expect(
+      await readNoteForLinkLookupFromStore({ cache: env.cache }, 'Projects/Moved via doc', true),
+    ).toBeNull();
+    expect(
+      await readNoteForLinkLookupFromStore({ cache: env.cache }, 'Projects/Moved via replay', true),
+    ).toBeNull();
+
+    // Subsequent deletion of the old Note Folder must NOT wrongly evict either moved Note.
+    const folderDelete = [
+      {
+        seq: 99,
+        pillar: 'notes',
+        resource_type: 'note_folder',
+        resource_id: 'fld_root',
+        op: 'delete',
+      },
+    ] as const;
+    const mark = coordinator.markSyncTombstones(folderDelete);
+    const reconcileRes = await coordinator.reconcileSyncChanges(folderDelete, {
+      tombstoneMark: mark,
+    });
+    expect(reconcileRes).toMatchObject({ ok: true, notesEvicted: 0 });
+    expect(await readNoteFromStore({ cache: env.cache }, 'nte_moved_doc')).not.toBeNull();
+    expect(await readNoteFromStore({ cache: env.cache }, 'nte_moved_replay')).not.toBeNull();
   });
 });

@@ -18,6 +18,7 @@ export {
   NOTES_LAST_NOTE_WRITE_LANE,
   NOTES_LAST_SCOPE_WRITE_LANE,
   NOTES_SCRATCHPAD_WRITE_LANE,
+  buildNoteOfflineUpsertFromDocument,
   dedupeNoteIds,
   deleteCachedLastNoteIdTx,
   deleteCachedLastScopeTx,
@@ -57,6 +58,7 @@ export {
   writeCachedNoteFolderTreeTx,
   writeCachedRecoveryDraftTx,
   writeCachedScratchpadTx,
+  type BuildNoteOfflineUpsertFromDocumentOptions,
   type EvictOfflineNotesByFolderTxResult,
   type EvictOfflineNotesToBudgetResult,
   type EvictOfflineNotesTxOptions,
@@ -161,6 +163,7 @@ export {
   type NotesHydrationDeps,
   type NotesHydrationOperations,
   type RefreshNoteIdsOptions,
+  type WaitForNotesIdleOptions,
 } from './notes-hydration';
 
 export {
