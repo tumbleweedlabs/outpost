@@ -7,6 +7,7 @@ import {
   type CapabilitySource,
 } from '../auth/capabilities';
 import { sha256Hex, sha256HexBytes } from '../core/sha256';
+import type { DriveItem } from '../drive';
 import type { CacheStore } from '../storage/cache-db';
 import type { DurableStore, PendingChangeRecord } from '../storage/durable-db';
 import {
@@ -17,9 +18,10 @@ import {
   type DurableDriveStagingStore,
 } from '../storage/durable-drive-staging';
 import { joinStoragePath } from '../storage/paths';
-import { evictDriveSearchItems, upsertDriveSearchItems } from '../storage/search-index';
 import type { BinaryFileStore, StorageFilesystem } from '../storage/types';
+import type { FenceToken } from '../stores/core';
 import {
+  isCompleteDriveItem,
   readDriveParentIdFromStore,
   readDriveParentMapFromStore,
   type DriveReadThroughStore,
@@ -451,6 +453,38 @@ export interface DriveReplayUploadLimits {
   readonly tusChunkBytes?: number | null;
 }
 
+/**
+ * Normalized cache-projection directive emitted by every Drive Pending Changes
+ * replay rule upon server acceptance so `onSuccessCache` routes all bulk + FTS5
+ * cache maintenance strictly through `stores.drive`.
+ */
+export type DriveReplayCacheProjectionDirective =
+  | {
+      readonly kind: 'item';
+      readonly item: DriveItem;
+      readonly fenceToken: FenceToken;
+      readonly expectedGeneration: number;
+      /** Known affected parent/destination folder IDs (`null` = Drive root; omit when unknown). */
+      readonly affectedParentIds?: readonly (string | null)[];
+    }
+  | {
+      readonly kind: 'refetch';
+      readonly serverId: string;
+      readonly isFolder?: boolean;
+      readonly fenceToken: FenceToken;
+      readonly expectedGeneration: number;
+      /** Known affected parent/destination folder IDs (`null` = Drive root; omit when unknown). */
+      readonly affectedParentIds?: readonly (string | null)[];
+    }
+  | {
+      readonly kind: 'evicted';
+      readonly ids: readonly string[];
+      readonly fenceToken?: FenceToken;
+      readonly expectedGeneration?: number;
+      /** Known affected parent folder IDs (`null` = Drive root; omit when unknown). */
+      readonly affectedParentIds?: readonly (string | null)[];
+    };
+
 export interface DriveReplayRulesDeps {
   readonly durableStore: DurableStore;
   /**
@@ -459,8 +493,11 @@ export interface DriveReplayRulesDeps {
    */
   readonly cacheStore?: CacheStore;
   /**
-   * Optional Drive read-through store (`stores.drive`) used to resolve two-table
-   * (`drive_cached_items` + `drive_search_items`) folder ancestry offline.
+   * Optional Drive read-through store (`stores.drive`) used for two-table
+   * (`drive_cached_items` + `drive_search_items`) folder ancestry and normalized
+   * post-replay cache projections. Headless background wakes omit `driveStore`
+   * (never opening `cache.db`) and converge via the subsequent periodic read
+   * prefetch or foreground delta sync.
    */
   readonly driveStore?: DriveReadThroughStore;
   /** Optional staging store (defaults to a store opened over `durableStore`). */
@@ -508,6 +545,72 @@ function asTrimmedString(value: unknown): string | null {
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function extractExplicitParentId(raw: unknown): string | null | undefined {
+  const rec = asRecord(raw);
+  if (!rec || !Object.prototype.hasOwnProperty.call(rec, 'parent_id')) {
+    return undefined;
+  }
+  if (rec.parent_id === null) {
+    return null;
+  }
+  if (typeof rec.parent_id === 'string') {
+    return rec.parent_id.trim() || null;
+  }
+  return undefined;
+}
+
+function canonicalDrivePath(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return raw.trim().replace(/^\/+/u, '').replace(/\/+$/u, '');
+}
+
+function dedupeDriveReplayIds(ids: readonly (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (!clean || seen.has(clean)) {
+      continue;
+    }
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function isDriveReplayCacheProjectionDirective(
+  value: unknown,
+): value is DriveReplayCacheProjectionDirective {
+  const rec = asRecord(value);
+  if (!rec) {
+    return false;
+  }
+  if (rec.kind === 'item') {
+    return (
+      typeof rec.fenceToken === 'number' &&
+      Number.isFinite(rec.fenceToken) &&
+      typeof rec.expectedGeneration === 'number' &&
+      Number.isFinite(rec.expectedGeneration)
+    );
+  }
+  if (rec.kind === 'refetch') {
+    return (
+      typeof rec.serverId === 'string' &&
+      rec.serverId.trim().length > 0 &&
+      typeof rec.fenceToken === 'number' &&
+      Number.isFinite(rec.fenceToken) &&
+      typeof rec.expectedGeneration === 'number' &&
+      Number.isFinite(rec.expectedGeneration)
+    );
+  }
+  if (rec.kind === 'evicted') {
+    return Array.isArray(rec.ids);
+  }
+  return false;
 }
 
 function isStrongETag(value: string | null | undefined): value is string {
@@ -1934,6 +2037,336 @@ export function registerDriveReplayRules(
 ): () => void {
   const { durableStore, cacheStore, driveStore, binaryFiles, filesystem, pendingUploadsDir } = deps;
   const staging = deps.driveStagingStore ?? createDurableDriveStagingStore({ durableStore });
+
+  interface DriveReplayProjectionMeta {
+    readonly fenceToken: FenceToken;
+    readonly expectedGeneration: number;
+  }
+
+  function captureProjectionMeta(): DriveReplayProjectionMeta | null {
+    if (!driveStore) {
+      return null;
+    }
+    return {
+      fenceToken: driveStore.captureFenceToken(),
+      expectedGeneration: driveStore.captureGeneration(),
+    };
+  }
+
+  function dedupeKnownParentIds(
+    rawIds: readonly (string | null | undefined)[],
+  ): (string | null)[] | undefined {
+    const out: (string | null)[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawIds) {
+      if (raw === undefined) {
+        continue;
+      }
+      const normalized = raw === null ? null : raw.trim() || null;
+      const key = normalized === null ? '__root__' : normalized;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      out.push(normalized);
+    }
+    return out.length > 0 ? out : undefined;
+  }
+
+  async function resolveKnownParentIds(
+    rawIds: readonly (string | null | undefined)[],
+  ): Promise<(string | null)[] | undefined> {
+    const resolvedList: (string | null)[] = [];
+    for (const raw of rawIds) {
+      if (raw === undefined) {
+        continue;
+      }
+      if (raw === null) {
+        resolvedList.push(null);
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const resolved = await resolveParentServerId(trimmed);
+      if (resolved.ok) {
+        resolvedList.push(resolved.parentId);
+      }
+    }
+    return dedupeKnownParentIds(resolvedList);
+  }
+
+  function makeItemOrRefetchDirective(
+    rawPayload: unknown,
+    serverId: string,
+    meta: DriveReplayProjectionMeta | null,
+    options?: {
+      readonly isFolder?: boolean;
+      readonly affectedParentIds?: readonly (string | null)[];
+    },
+  ): DriveReplayCacheProjectionDirective | undefined {
+    if (!meta) {
+      return undefined;
+    }
+    const affectedParentIds = options?.affectedParentIds
+      ? dedupeKnownParentIds(options.affectedParentIds)
+      : undefined;
+    if (isCompleteDriveItem(rawPayload) && rawPayload.id.trim() === serverId) {
+      return {
+        kind: 'item',
+        item: rawPayload,
+        fenceToken: meta.fenceToken,
+        expectedGeneration: meta.expectedGeneration,
+        ...(affectedParentIds ? { affectedParentIds } : {}),
+      };
+    }
+    return {
+      kind: 'refetch',
+      serverId,
+      ...(options?.isFolder ? { isFolder: true } : {}),
+      fenceToken: meta.fenceToken,
+      expectedGeneration: meta.expectedGeneration,
+      ...(affectedParentIds ? { affectedParentIds } : {}),
+    };
+  }
+
+  function makeRefetchDirective(
+    serverId: string,
+    meta: DriveReplayProjectionMeta | null,
+    options?: {
+      readonly isFolder?: boolean;
+      readonly affectedParentIds?: readonly (string | null)[];
+    },
+  ): DriveReplayCacheProjectionDirective | undefined {
+    if (!meta) {
+      return undefined;
+    }
+    const affectedParentIds = options?.affectedParentIds
+      ? dedupeKnownParentIds(options.affectedParentIds)
+      : undefined;
+    return {
+      kind: 'refetch',
+      serverId,
+      ...(options?.isFolder ? { isFolder: true } : {}),
+      fenceToken: meta.fenceToken,
+      expectedGeneration: meta.expectedGeneration,
+      ...(affectedParentIds ? { affectedParentIds } : {}),
+    };
+  }
+
+  function makeEvictedDirective(
+    ids: readonly (string | null | undefined)[],
+    meta: DriveReplayProjectionMeta | null,
+    options?: {
+      readonly affectedParentIds?: readonly (string | null)[];
+    },
+  ): DriveReplayCacheProjectionDirective | undefined {
+    if (!meta) {
+      return undefined;
+    }
+    const affectedParentIds = options?.affectedParentIds
+      ? dedupeKnownParentIds(options.affectedParentIds)
+      : undefined;
+    return {
+      kind: 'evicted',
+      ids: dedupeDriveReplayIds(ids),
+      fenceToken: meta.fenceToken,
+      expectedGeneration: meta.expectedGeneration,
+      ...(affectedParentIds ? { affectedParentIds } : {}),
+    };
+  }
+
+  async function collectTrashEvictionIds(
+    itemId: string,
+    entityId: string | null | undefined,
+    serverId: string | null,
+  ): Promise<string[]> {
+    const ids: (string | null | undefined)[] = [itemId, entityId, serverId];
+    const localLink = await staging.getLink(itemId);
+    if (localLink?.serverId) {
+      ids.push(localLink.serverId);
+    }
+    const resolvedServer = serverId ?? localLink?.serverId ?? null;
+    if (resolvedServer) {
+      const siblingLinks = await staging.listLinksByServerId(resolvedServer);
+      for (const link of siblingLinks) {
+        ids.push(link.localId);
+        if (link.serverId) {
+          ids.push(link.serverId);
+        }
+      }
+    }
+    return dedupeDriveReplayIds(ids);
+  }
+
+  async function applyDriveReplaySuccessCache(
+    _cache: CacheStore,
+    record: PendingChangeRecord,
+    data: unknown,
+  ): Promise<void> {
+    if (!driveStore) {
+      return;
+    }
+    if (!isDriveReplayCacheProjectionDirective(data)) {
+      await driveStore.markTreeIncomplete().catch(() => undefined);
+      return;
+    }
+
+    switch (data.kind) {
+      case 'item': {
+        if (!isCompleteDriveItem(data.item)) {
+          const invalidClearIds = dedupeKnownParentIds([...(data.affectedParentIds ?? [])]);
+          await driveStore
+            .markTreeIncomplete({
+              expectedGeneration: data.expectedGeneration,
+              ...(invalidClearIds ? { clearFolderListedIds: invalidClearIds } : {}),
+            })
+            .catch(() => undefined);
+          return;
+        }
+        const itemParentId = data.item.parent_id?.trim() || null;
+        const clearFolderListedIds = dedupeKnownParentIds([
+          ...(data.affectedParentIds ?? []),
+          itemParentId,
+          ...(data.item.kind === 'folder' ? [data.item.id] : []),
+        ]);
+        try {
+          const res = await driveStore.projectReplayedItem(data.item, {
+            fenceToken: data.fenceToken,
+            expectedGeneration: data.expectedGeneration,
+          });
+          if (
+            !res.ok &&
+            res.stoppedReason !== 'stale_generation' &&
+            res.stoppedReason !== 'teardown'
+          ) {
+            await driveStore
+              .markTreeIncomplete({
+                expectedGeneration: data.expectedGeneration,
+                ...(clearFolderListedIds ? { clearFolderListedIds } : {}),
+              })
+              .catch(() => undefined);
+          }
+        } catch {
+          await driveStore
+            .markTreeIncomplete({
+              expectedGeneration: data.expectedGeneration,
+              ...(clearFolderListedIds ? { clearFolderListedIds } : {}),
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+
+      case 'refetch': {
+        const isFolderHint = data.isFolder === true;
+        const isFolderMoveOrRename =
+          record.action === DRIVE_PENDING_ACTIONS.ITEM_RENAME ||
+          record.action === DRIVE_PENDING_ACTIONS.ITEM_MOVE;
+        const prevCached = isFolderHint
+          ? await driveStore.readItem(data.serverId).catch(() => null)
+          : null;
+        const prevParentId = prevCached !== null ? prevCached.parent_id?.trim() || null : undefined;
+        try {
+          const fetched = await driveStore.fetchItem({
+            id: data.serverId,
+            showHidden: true,
+            fenceToken: data.fenceToken,
+            expectedGeneration: data.expectedGeneration,
+          });
+          const fetchedParentId = fetched.data.parent_id?.trim() || null;
+          const fetchedIsFolder = isFolderHint || fetched.data.kind === 'folder';
+          const clearFolderListedIds = dedupeKnownParentIds([
+            ...(data.affectedParentIds ?? []),
+            prevParentId,
+            fetchedParentId,
+            ...(fetchedIsFolder ? [data.serverId] : []),
+          ]);
+          if (!fetched.cacheWrite.committed) {
+            if (
+              fetched.cacheWrite.skipReason !== 'stale_generation' &&
+              fetched.cacheWrite.skipReason !== 'teardown'
+            ) {
+              await driveStore
+                .markTreeIncomplete({
+                  expectedGeneration: data.expectedGeneration,
+                  ...(clearFolderListedIds ? { clearFolderListedIds } : {}),
+                })
+                .catch(() => undefined);
+            }
+            return;
+          }
+          if (fetchedIsFolder && !fetched.cacheWrite.droppedByFence) {
+            const pathChanged =
+              prevCached !== null
+                ? canonicalDrivePath(prevCached.path) !== canonicalDrivePath(fetched.data.path) ||
+                  prevParentId !== fetchedParentId
+                : isFolderMoveOrRename;
+            // `fetchItem` never rewrites descendant paths: on any folder rename/move
+            // refetch (including when a concurrent listing already updated the folder
+            // row at `newPath` and caused `staleDroppedCount > 0`) or any folder path
+            // change / stale-dropped folder refetch, clear `treeMeta.complete` and
+            // affected folder-listed markers so stale descendant paths cannot survive.
+            if (isFolderMoveOrRename || pathChanged || fetched.cacheWrite.staleDroppedCount > 0) {
+              await driveStore
+                .markTreeIncomplete({
+                  expectedGeneration: data.expectedGeneration,
+                  ...(clearFolderListedIds ? { clearFolderListedIds } : {}),
+                })
+                .catch(() => undefined);
+            }
+          }
+        } catch {
+          const catchClearIds = dedupeKnownParentIds([
+            ...(data.affectedParentIds ?? []),
+            prevParentId,
+            ...(isFolderHint ? [data.serverId] : []),
+          ]);
+          await driveStore
+            .markTreeIncomplete({
+              expectedGeneration: data.expectedGeneration,
+              ...(catchClearIds ? { clearFolderListedIds: catchClearIds } : {}),
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+
+      case 'evicted': {
+        if (data.ids.length === 0) {
+          return;
+        }
+        const clearFolderListedIds = dedupeKnownParentIds([
+          ...(data.affectedParentIds ?? []),
+          ...data.ids,
+        ]);
+        const genOpt = {
+          ...(data.expectedGeneration !== undefined
+            ? { expectedGeneration: data.expectedGeneration }
+            : {}),
+          ...(clearFolderListedIds ? { clearFolderListedIds } : {}),
+        };
+        try {
+          const res = await driveStore.evictSubtree(data.ids, {
+            ...(data.expectedGeneration !== undefined
+              ? { expectedGeneration: data.expectedGeneration }
+              : {}),
+          });
+          if (
+            !res.ok &&
+            res.stoppedReason !== 'stale_generation' &&
+            res.stoppedReason !== 'teardown'
+          ) {
+            await driveStore.markTreeIncomplete(genOpt).catch(() => undefined);
+          }
+        } catch {
+          await driveStore.markTreeIncomplete(genOpt).catch(() => undefined);
+        }
+        return;
+      }
+    }
+  }
   function resolveUploadLimits(): { readonly maxSimple: number; readonly chunkBytes: number } {
     const dynamic = deps.getUploadLimits?.();
     const maxSimple =
@@ -2159,7 +2592,10 @@ export function registerDriveReplayRules(
   }
 
   type DriveUploadResult =
-    | (PendingReplayOutcome & { readonly existingName?: string | null })
+    | (PendingReplayOutcome & {
+        readonly existingName?: string | null;
+        readonly viaTus?: boolean;
+      })
     | PendingReplayOutcome;
 
   function resolveSameOriginTusUrl(instanceUrl: string, location: string): string | null {
@@ -2338,6 +2774,7 @@ export function registerDriveReplayRules(
             ...(headEtag ? { write_etag: headEtag } : {}),
           },
           etag: headEtag,
+          viaTus: true,
         };
       }
     }
@@ -2406,6 +2843,7 @@ export function registerDriveReplayRules(
                   ...(headEtag ? { write_etag: headEtag } : {}),
                 },
                 etag: headEtag,
+                viaTus: true,
               };
             }
             if (Number.isFinite(serverOffset) && serverOffset >= 0) {
@@ -2465,6 +2903,7 @@ export function registerDriveReplayRules(
       statusCode: 200,
       data: finalData,
       etag: lastEtag,
+      viaTus: true,
     };
   }
 
@@ -2480,6 +2919,7 @@ export function registerDriveReplayRules(
       readonly onJobMissingReconcile: () => Promise<PendingReplayOutcome>;
       readonly onJobFailed: (lastError: string) => Promise<PendingReplayOutcome>;
       readonly onSucceeded?: () => Promise<void>;
+      readonly resolveSucceededData?: () => unknown | Promise<unknown>;
     },
   ): Promise<PendingReplayOutcome> {
     const response = await ctx.sendRequest(`/api/v1/jobs/${encodeURIComponent(jobId)}`, {
@@ -2512,7 +2952,8 @@ export function registerDriveReplayRules(
       if (options.onSucceeded) {
         await options.onSucceeded();
       }
-      return { kind: 'succeeded', statusCode: 200, data: job };
+      const data = options.resolveSucceededData ? await options.resolveSucceededData() : job;
+      return { kind: 'succeeded', statusCode: 200, data };
     }
     if (status === 'failed' || status === 'cancelled') {
       const lastError =
@@ -2608,6 +3049,7 @@ export function registerDriveReplayRules(
       readonly conflictCode: string;
       readonly fallbackMessage: string;
       readonly fallbackServerWriteEtag?: string | null;
+      readonly projectionMeta?: DriveReplayProjectionMeta | null;
     },
   ): Promise<PendingReplayOutcome> {
     const remote = options.serverItem;
@@ -2629,7 +3071,17 @@ export function registerDriveReplayRules(
           contentSha256: remoteSha,
         });
         await cleanupUnreferencedStagedFile(options.localRelPath, ctx.record.id);
-        return { kind: 'succeeded', statusCode: 200, data: remote, etag: remote.writeEtag };
+        return {
+          kind: 'succeeded',
+          statusCode: 200,
+          data: makeRefetchDirective(remote.id, options.projectionMeta ?? null, {
+            affectedParentIds: dedupeKnownParentIds([
+              options.parentId,
+              ...(remote.parentId !== null ? [remote.parentId] : []),
+            ]),
+          }),
+          etag: remote.writeEtag,
+        };
       }
 
       if (!remoteSha) {
@@ -2652,7 +3104,17 @@ export function registerDriveReplayRules(
               contentSha256: remoteSha,
             });
             await cleanupUnreferencedStagedFile(options.localRelPath, ctx.record.id);
-            return { kind: 'succeeded', statusCode: 200, data: remote, etag: remote.writeEtag };
+            return {
+              kind: 'succeeded',
+              statusCode: 200,
+              data: makeRefetchDirective(remote.id, options.projectionMeta ?? null, {
+                affectedParentIds: dedupeKnownParentIds([
+                  options.parentId,
+                  ...(remote.parentId !== null ? [remote.parentId] : []),
+                ]),
+              }),
+              etag: remote.writeEtag,
+            };
           }
         }
       }
@@ -2892,12 +3354,25 @@ export function registerDriveReplayRules(
       }
       const existingLink = await staging.getLink(activePayload.localFolderId);
       if (existingLink?.serverId) {
-        return { kind: 'succeeded', statusCode: 200, data: { id: existingLink.serverId } };
+        const meta = captureProjectionMeta();
+        const affectedParentIds = await resolveKnownParentIds([
+          parentResolved.parentId,
+          existingLink.parentId,
+        ]);
+        return {
+          kind: 'succeeded',
+          statusCode: 200,
+          data: makeRefetchDirective(existingLink.serverId, meta, {
+            isFolder: true,
+            affectedParentIds,
+          }),
+        };
       }
 
       let currentParentId = parentResolved.parentId;
       let wasDispatched = Boolean(existingLink?.createDispatched);
       for (;;) {
+        const meta = captureProjectionMeta();
         let response: Response;
         try {
           response = await ctx.sendRequest('/api/v1/drive/items/folders', {
@@ -2954,7 +3429,16 @@ export function registerDriveReplayRules(
             parentId: currentParentId,
             name: created?.name ?? activePayload.name.trim(),
           });
-          return outcome;
+          return {
+            ...outcome,
+            data: makeItemOrRefetchDirective(outcome.data, serverId, meta, {
+              isFolder: true,
+              affectedParentIds: dedupeKnownParentIds([
+                currentParentId,
+                extractExplicitParentId(outcome.data),
+              ]),
+            }),
+          };
         }
 
         if (
@@ -3062,7 +3546,17 @@ export function registerDriveReplayRules(
               parentId: currentParentId,
               name: remote.name,
             });
-            return { kind: 'succeeded', statusCode: 200, data: remote };
+            return {
+              kind: 'succeeded',
+              statusCode: 200,
+              data: makeRefetchDirective(remote.id, meta, {
+                isFolder: true,
+                affectedParentIds: dedupeKnownParentIds([
+                  currentParentId,
+                  ...(remote.parentId !== null ? [remote.parentId] : []),
+                ]),
+              }),
+            };
           }
           return stageStructuralConflict(ctx, {
             conflictKind: 'name_collision',
@@ -3082,25 +3576,7 @@ export function registerDriveReplayRules(
         return outcome;
       }
     },
-    onSuccessCache: async (cache, record, data) => {
-      const created = parseRemoteDriveItem(data);
-      if (created) {
-        await upsertDriveSearchItems(cache, [
-          {
-            itemId: created.id,
-            parentId: created.parentId,
-            kind: 'folder',
-            name: created.name,
-            path: created.path ?? created.name,
-            sizeBytes: 0,
-            starred: false,
-            hidden: false,
-            tags: [],
-            modifiedAt: created.modifiedAt ?? record.updatedAt,
-          },
-        ]).catch(() => undefined);
-      }
-    },
+    onSuccessCache: applyDriveReplaySuccessCache,
   };
 
   // 2. File Create ------------------------------------------------------------
@@ -3145,6 +3621,7 @@ export function registerDriveReplayRules(
 
       let currentParentId = parentResolved.parentId;
       for (;;) {
+        const meta = captureProjectionMeta();
         const collision = activePayload.collisionPolicy ?? 'create_only';
         const outcome = await uploadBytesToServer(ctx, {
           fileName: activePayload.name.trim(),
@@ -3191,7 +3668,21 @@ export function registerDriveReplayRules(
             contentSha256,
           });
           await cleanupUnreferencedStagedFile(activePayload.localRelPath, ctx.record.id);
-          return outcome;
+          const viaTus = 'viaTus' in outcome && outcome.viaTus === true;
+          const fileCreateParents = dedupeKnownParentIds([
+            currentParentId,
+            extractExplicitParentId(outcome.data),
+          ]);
+          return {
+            kind: 'succeeded',
+            statusCode: outcome.statusCode,
+            etag: outcome.etag,
+            data: viaTus
+              ? makeRefetchDirective(serverId, meta, { affectedParentIds: fileCreateParents })
+              : makeItemOrRefetchDirective(outcome.data, serverId, meta, {
+                  affectedParentIds: fileCreateParents,
+                }),
+          };
         }
 
         if (
@@ -3311,12 +3802,14 @@ export function registerDriveReplayRules(
                 : DRIVE_QUEUE_ERROR_CODES.NAME_COLLISION,
             fallbackMessage: `“${activePayload.name.trim()}” already exists on the server.`,
             fallbackServerWriteEtag: outcome.currentEtag,
+            projectionMeta: meta,
           });
         }
 
         return outcome;
       }
     },
+    onSuccessCache: applyDriveReplaySuccessCache,
   };
 
   // 3. File Edit --------------------------------------------------------------
@@ -3381,6 +3874,8 @@ export function registerDriveReplayRules(
         currentParentId = link.parentId;
       }
 
+      const meta = captureProjectionMeta();
+
       if (!payload.recreateIfDeleted) {
         const probeRes = await ctx.sendRequest(
           `/api/v1/drive/items/${encodeURIComponent(serverId)}?show_hidden=true`,
@@ -3409,6 +3904,7 @@ export function registerDriveReplayRules(
             statusCode: 404,
             conflictCode: DRIVE_QUEUE_ERROR_CODES.EDIT_VS_REMOTE_DELETE,
             fallbackMessage: `“${currentName}” was deleted on the server while you edited it offline.`,
+            projectionMeta: meta,
           });
         }
         if (probeRes.ok) {
@@ -3466,7 +3962,21 @@ export function registerDriveReplayRules(
           contentSha256: nextSha,
         });
         await cleanupUnreferencedStagedFile(payload.localRelPath, ctx.record.id);
-        return outcome;
+        const viaTus = 'viaTus' in outcome && outcome.viaTus === true;
+        const fileEditParents = dedupeKnownParentIds([
+          currentParentId,
+          extractExplicitParentId(outcome.data),
+        ]);
+        return {
+          kind: 'succeeded',
+          statusCode: outcome.statusCode,
+          etag: outcome.etag,
+          data: viaTus
+            ? makeRefetchDirective(nextServerId, meta, { affectedParentIds: fileEditParents })
+            : makeItemOrRefetchDirective(outcome.data, nextServerId, meta, {
+                affectedParentIds: fileEditParents,
+              }),
+        };
       }
 
       if (
@@ -3491,6 +4001,7 @@ export function registerDriveReplayRules(
           statusCode: outcome.statusCode,
           conflictCode: DRIVE_QUEUE_ERROR_CODES.EDIT_VS_REMOTE_DELETE,
           fallbackMessage: `“${currentName}” was deleted on the server while you edited it offline.`,
+          projectionMeta: meta,
         });
       }
 
@@ -3553,11 +4064,13 @@ export function registerDriveReplayRules(
               : DRIVE_QUEUE_ERROR_CODES.NAME_COLLISION,
           fallbackMessage: `“${currentName}” changed on another device while you were offline.`,
           fallbackServerWriteEtag: outcome.currentEtag,
+          projectionMeta: meta,
         });
       }
 
       return outcome;
     },
+    onSuccessCache: applyDriveReplaySuccessCache,
   };
 
   // 4. Item Rename ------------------------------------------------------------
@@ -3612,7 +4125,10 @@ export function registerDriveReplayRules(
         });
       };
 
-      const makeRenameJobOptions = (active: DriveItemRenamePayload) => {
+      const makeRenameJobOptions = (
+        active: DriveItemRenamePayload,
+        meta: DriveReplayProjectionMeta | null,
+      ) => {
         const clearJobIdAndRotateKey = async () => {
           const { renameJobId: _gone, jobMissingRetries: _retries, ...rest } = active;
           await durableStore.updatePendingChange(ctx.record.id, {
@@ -3653,7 +4169,18 @@ export function registerDriveReplayRules(
                   writeEtag: remote.writeEtag,
                   contentSha256: remote.contentSha256,
                 });
-                return { kind: 'succeeded', statusCode: 200, data: remote, etag: remote.writeEtag };
+                return {
+                  kind: 'succeeded',
+                  statusCode: 200,
+                  data: makeRefetchDirective(serverId, meta, {
+                    isFolder: active.kind === 'folder',
+                    affectedParentIds: await resolveKnownParentIds([
+                      active.parentId,
+                      ...(remote.parentId !== null ? [remote.parentId] : []),
+                    ]),
+                  }),
+                  etag: remote.writeEtag,
+                };
               }
             }
             await clearJobIdAndRotateKey();
@@ -3664,6 +4191,11 @@ export function registerDriveReplayRules(
             };
           },
           onSucceeded: refreshChainedAfterS3Job,
+          resolveSucceededData: async () =>
+            makeRefetchDirective(serverId, meta, {
+              isFolder: active.kind === 'folder',
+              affectedParentIds: await resolveKnownParentIds([active.parentId]),
+            }),
           onJobFailed: async (lastError: string): Promise<PendingReplayOutcome> => {
             const lookup = await fetchRemoteDriveItem(ctx, serverId);
             const abortOutcome = lookupAbortOrAuthOutcome(lookup);
@@ -3772,13 +4304,15 @@ export function registerDriveReplayRules(
       };
 
       if (current.renameJobId) {
-        return pollDriveS3Job(ctx, current.renameJobId, makeRenameJobOptions(current));
+        const resumedMeta = captureProjectionMeta();
+        return pollDriveS3Job(ctx, current.renameJobId, makeRenameJobOptions(current, resumedMeta));
       }
 
       let active = current;
       let activeIdempotencyKey = persisted?.idempotencyKey ?? ctx.record.idempotencyKey;
 
       for (;;) {
+        const meta = captureProjectionMeta();
         const writeEtag =
           active.kind === 'file'
             ? await resolveChainedWriteEtag(
@@ -3841,7 +4375,7 @@ export function registerDriveReplayRules(
               jobMissingRetries: 0,
             };
             await persistPayload(withJob);
-            return pollDriveS3Job(ctx, jobId, makeRenameJobOptions(withJob));
+            return pollDriveS3Job(ctx, jobId, makeRenameJobOptions(withJob, meta));
           }
           const renamed = parseRemoteDriveItem(outcome.data);
           const nextWriteEtag =
@@ -3855,7 +4389,16 @@ export function registerDriveReplayRules(
             writeEtag: nextWriteEtag,
             contentSha256: renamed?.contentSha256 ?? null,
           });
-          return outcome;
+          return {
+            ...outcome,
+            data: makeItemOrRefetchDirective(outcome.data, serverId, meta, {
+              isFolder: active.kind === 'folder',
+              affectedParentIds: await resolveKnownParentIds([
+                active.parentId,
+                extractExplicitParentId(outcome.data),
+              ]),
+            }),
+          };
         }
 
         if (
@@ -3986,6 +4529,7 @@ export function registerDriveReplayRules(
         return outcome;
       }
     },
+    onSuccessCache: applyDriveReplaySuccessCache,
   };
 
   // 5. Item Move --------------------------------------------------------------
@@ -4049,7 +4593,10 @@ export function registerDriveReplayRules(
         });
       };
 
-      const makeMoveJobOptions = (active: DriveItemMovePayload) => {
+      const makeMoveJobOptions = (
+        active: DriveItemMovePayload,
+        meta: DriveReplayProjectionMeta | null,
+      ) => {
         const clearJobIdAndRotateKey = async () => {
           const { moveJobId: _gone, jobMissingRetries: _retries, ...rest } = active;
           await durableStore.updatePendingChange(ctx.record.id, {
@@ -4089,7 +4636,19 @@ export function registerDriveReplayRules(
                   writeEtag: remote.writeEtag,
                   contentSha256: remote.contentSha256,
                 });
-                return { kind: 'succeeded', statusCode: 200, data: remote, etag: remote.writeEtag };
+                return {
+                  kind: 'succeeded',
+                  statusCode: 200,
+                  data: makeRefetchDirective(serverId, meta, {
+                    isFolder: active.kind === 'folder',
+                    affectedParentIds: await resolveKnownParentIds([
+                      active.sourceParentId,
+                      destResolved.parentId,
+                      ...(remote.parentId !== null ? [remote.parentId] : []),
+                    ]),
+                  }),
+                  etag: remote.writeEtag,
+                };
               }
             }
             await clearJobIdAndRotateKey();
@@ -4100,6 +4659,14 @@ export function registerDriveReplayRules(
             };
           },
           onSucceeded: refreshChainedAfterS3Job,
+          resolveSucceededData: async () =>
+            makeRefetchDirective(serverId, meta, {
+              isFolder: active.kind === 'folder',
+              affectedParentIds: await resolveKnownParentIds([
+                active.sourceParentId,
+                destResolved.parentId,
+              ]),
+            }),
           onJobFailed: async (lastError: string): Promise<PendingReplayOutcome> => {
             const lookup = await fetchRemoteDriveItem(ctx, serverId);
             const abortOutcome = lookupAbortOrAuthOutcome(lookup);
@@ -4199,7 +4766,8 @@ export function registerDriveReplayRules(
       };
 
       if (current.moveJobId) {
-        return pollDriveS3Job(ctx, current.moveJobId, makeMoveJobOptions(current));
+        const resumedMeta = captureProjectionMeta();
+        return pollDriveS3Job(ctx, current.moveJobId, makeMoveJobOptions(current, resumedMeta));
       }
 
       let active = current;
@@ -4313,6 +4881,7 @@ export function registerDriveReplayRules(
       };
 
       for (;;) {
+        const meta = captureProjectionMeta();
         // Step 1 (Keep both on ITEM_MOVE): rename the source item to its conflict-copy
         // name first (with source item's write_etag), then chain the returned write_etag
         // into Step 2 (transfer move).
@@ -4582,14 +5151,15 @@ export function registerDriveReplayRules(
               jobMissingRetries: 0,
             };
             await persistPayload(withJob);
-            return pollDriveS3Job(ctx, jobId, makeMoveJobOptions(withJob));
+            return pollDriveS3Job(ctx, jobId, makeMoveJobOptions(withJob, meta));
           }
           const items = Array.isArray(asRecord(outcome.data)?.items)
             ? (asRecord(outcome.data)!.items as unknown[])
             : [];
-          const moved =
-            items.map(parseRemoteDriveItem).find((item) => item?.id === serverId) ??
-            (items.length === 1 ? parseRemoteDriveItem(items[0]) : null);
+          const matchingRawItem =
+            items.find((entry) => asTrimmedString(asRecord(entry)?.id) === serverId) ??
+            (items.length === 1 ? items[0] : null);
+          const moved = parseRemoteDriveItem(matchingRawItem);
           await recordChainedItemState({
             localId: active.itemId,
             serverId,
@@ -4599,7 +5169,17 @@ export function registerDriveReplayRules(
             writeEtag: moved?.writeEtag ?? null,
             contentSha256: moved?.contentSha256 ?? null,
           });
-          return outcome;
+          return {
+            ...outcome,
+            data: makeItemOrRefetchDirective(matchingRawItem, serverId, meta, {
+              isFolder: active.kind === 'folder',
+              affectedParentIds: await resolveKnownParentIds([
+                active.sourceParentId,
+                destResolved.parentId,
+                extractExplicitParentId(matchingRawItem),
+              ]),
+            }),
+          };
         }
 
         if (
@@ -4719,6 +5299,7 @@ export function registerDriveReplayRules(
         return outcome;
       }
     },
+    onSuccessCache: applyDriveReplaySuccessCache,
   };
 
   // 6. Item Trash (Trash-only delete; never permanent delete) -----------------
@@ -4750,10 +5331,29 @@ export function registerDriveReplayRules(
         ? ((persisted.payload as DriveItemTrashPayload | null) ?? fallbackPayload)
         : fallbackPayload;
 
+      const buildTrashEvictedDirective = async (
+        active: DriveItemTrashPayload,
+        resolvedServerId: string | null,
+      ) => {
+        const ids = await collectTrashEvictionIds(
+          active.itemId,
+          ctx.record.entityId,
+          resolvedServerId,
+        );
+        const link = await staging.getLink(active.itemId);
+        const affectedParentIds = await resolveKnownParentIds([active.parentId, link?.parentId]);
+        return makeEvictedDirective(ids, meta, { affectedParentIds });
+      };
+
+      const meta = captureProjectionMeta();
       const itemResolved = await resolveItemServerId(current.itemId);
       if (!itemResolved.ok) {
         // An offline-created item whose create was never sent/discarded needs no server delete.
-        return { kind: 'succeeded', statusCode: 204, data: { alreadyDeleted: true } };
+        return {
+          kind: 'succeeded',
+          statusCode: 204,
+          data: await buildTrashEvictedDirective(current, null),
+        };
       }
       const serverId = itemResolved.serverId;
 
@@ -4787,7 +5387,11 @@ export function registerDriveReplayRules(
               return abortOutcome;
             }
             if (lookup.kind === 'not_found') {
-              return { kind: 'succeeded', statusCode: 204, data: { alreadyDeleted: true } };
+              return {
+                kind: 'succeeded',
+                statusCode: 204,
+                data: await buildTrashEvictedDirective(active, serverId),
+              };
             }
             await clearJobIdAndRotateKey();
             return {
@@ -4796,6 +5400,7 @@ export function registerDriveReplayRules(
               message: 'Moving this item to Trash did not complete on the server.',
             };
           },
+          resolveSucceededData: () => buildTrashEvictedDirective(active, serverId),
           onJobFailed: async (lastError: string): Promise<PendingReplayOutcome> => {
             const lookup = await fetchRemoteDriveItem(ctx, serverId);
             const abortOutcome = lookupAbortOrAuthOutcome(lookup);
@@ -4804,7 +5409,11 @@ export function registerDriveReplayRules(
             }
             if (lookup.kind === 'not_found') {
               await clearJobIdAndRotateKey();
-              return { kind: 'succeeded', statusCode: 204, data: { alreadyDeleted: true } };
+              return {
+                kind: 'succeeded',
+                statusCode: 204,
+                data: await buildTrashEvictedDirective(active, serverId),
+              };
             }
             if (lookup.kind !== 'ok') {
               await clearJobIdAndRotateKey();
@@ -5041,7 +5650,7 @@ export function registerDriveReplayRules(
           return {
             kind: 'succeeded',
             statusCode: 404,
-            data: { alreadyDeleted: true },
+            data: await buildTrashEvictedDirective(current, serverId),
           };
         }
         return {
@@ -5132,7 +5741,7 @@ export function registerDriveReplayRules(
         return {
           kind: 'succeeded',
           statusCode: trashResponse.status,
-          data: { alreadyDeleted: true },
+          data: await buildTrashEvictedDirective(current, serverId),
         };
       }
       const trashed = await classifyHttpReplayResponse(trashResponse, { nowMs: ctx.nowMs() });
@@ -5203,14 +5812,12 @@ export function registerDriveReplayRules(
         await persistPayload(withJob);
         return pollDriveS3Job(ctx, jobId, makeTrashJobOptions(withJob));
       }
-      return trashed;
+      return {
+        ...trashed,
+        data: await buildTrashEvictedDirective(current, serverId),
+      };
     },
-    onSuccessCache: async (cache, record) => {
-      const itemId = record.payload?.itemId?.trim() || record.entityId;
-      if (itemId) {
-        await evictDriveSearchItems(cache, [itemId]).catch(() => undefined);
-      }
-    },
+    onSuccessCache: applyDriveReplaySuccessCache,
   };
 
   const unregisters = [
