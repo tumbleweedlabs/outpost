@@ -2389,9 +2389,12 @@ describe('Wave 2 Unified Search (#1127)', () => {
     } as unknown as OutpostApiClient;
 
     const baseStores = createTrackedStores(apiClient);
-    const ingestPromises: Promise<
-      Awaited<ReturnType<typeof baseStores.calendar.ingestSearchHits>>
-    >[] = [];
+    const ingestCalls: {
+      readonly eventIds: readonly string[];
+      readonly promise: ReturnType<typeof baseStores.calendar.ingestSearchHits>;
+    }[] = [];
+    const findIngestCall = (eventId: string) =>
+      ingestCalls.find((entry) => entry.eventIds.includes(eventId));
     const captureFenceTokenSpy = jest.fn(() => {
       timeline.push('captureFenceToken');
       return baseStores.calendar.captureFenceToken();
@@ -2404,9 +2407,12 @@ describe('Wave 2 Unified Search (#1127)', () => {
       (
         ...args: Parameters<typeof baseStores.calendar.ingestSearchHits>
       ): ReturnType<typeof baseStores.calendar.ingestSearchHits> => {
-        const p = baseStores.calendar.ingestSearchHits(...args);
-        ingestPromises.push(p);
-        return p;
+        const promise = baseStores.calendar.ingestSearchHits(...args);
+        ingestCalls.push({
+          eventIds: args[0].map((hit) => hit.eventId),
+          promise,
+        });
+        return promise;
       },
     );
     const stores = {
@@ -2708,7 +2714,6 @@ describe('Wave 2 Unified Search (#1127)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('unified-search-load-more-calendar')).toBeTruthy();
     });
-    const ingestCountBeforePage3 = ingestPromises.length;
     await fireEvent.press(screen.getByTestId('unified-search-load-more-calendar'));
     await waitFor(() => {
       expect(apiClient.GET).toHaveBeenCalledWith(
@@ -2743,9 +2748,9 @@ describe('Wave 2 Unified Search (#1127)', () => {
     });
 
     await waitFor(() => {
-      expect(ingestPromises.length).toBeGreaterThan(ingestCountBeforePage3);
+      expect(findIngestCall('evt_cal_stale_gen_page3')).toBeDefined();
     });
-    const page3IngestResult = await ingestPromises[ingestCountBeforePage3];
+    const page3IngestResult = await findIngestCall('evt_cal_stale_gen_page3')!.promise;
     expect(page3IngestResult).toMatchObject({
       ok: false,
       skipped: true,
@@ -2756,7 +2761,6 @@ describe('Wave 2 Unified Search (#1127)', () => {
 
     // Rebuild-generation safety on initial online Calendar search in `all` scope as well.
     await fireEvent.press(screen.getByTestId('unified-search-scope-all'));
-    const ingestCountBeforeRebuildInitial = ingestPromises.length;
     await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'rebuildcheck');
     await waitFor(() => {
       expect(apiClient.GET).toHaveBeenCalledWith(
@@ -2791,9 +2795,9 @@ describe('Wave 2 Unified Search (#1127)', () => {
     });
 
     await waitFor(() => {
-      expect(ingestPromises.length).toBeGreaterThan(ingestCountBeforeRebuildInitial);
+      expect(findIngestCall('evt_cal_stale_gen_initial')).toBeDefined();
     });
-    const rebuildInitialIngestResult = await ingestPromises[ingestCountBeforeRebuildInitial];
+    const rebuildInitialIngestResult = await findIngestCall('evt_cal_stale_gen_initial')!.promise;
     expect(rebuildInitialIngestResult).toMatchObject({
       ok: false,
       skipped: true,
