@@ -20,7 +20,7 @@ import {
   type TrashImpactWarning,
 } from '@/shares';
 import type { CacheStore, DurableNotesStagingStore } from '@/storage';
-import type { NotesReadThroughStore } from '@/stores';
+import { fetchNoteFolderTreeOnline, type NotesReadThroughStore } from '@/stores';
 import { ConfirmSheet, showToast } from '@/surfaces';
 
 import {
@@ -223,27 +223,29 @@ export function NoteOverlayPane({
     queryKey: overlayFoldersQueryKey,
     networkMode: 'always',
     refetchOnReconnect: 'always',
-    enabled: notesStore !== null,
+    enabled: live || notesStore !== null,
     staleTime: 30_000,
     queryFn: async ({ signal }) => {
-      if (!notesStore) {
-        return [];
-      }
       if (live && apiClient) {
         try {
-          const tree = (
-            await notesStore.fetchFolderTree({
-              signal,
-              backgroundCacheWrite: true,
-            })
-          ).data;
+          const tree = notesStore
+            ? (
+                await notesStore.fetchFolderTree({
+                  signal,
+                  backgroundCacheWrite: true,
+                })
+              ).data
+            : (await fetchNoteFolderTreeOnline(apiClient, { signal })).data;
           return tree.items ?? [];
         } catch {
           // Fall through to cached snapshot
         }
       }
-      const snap = await notesStore.readFolderTreeSnapshot().catch(() => null);
-      return snap?.items ?? [];
+      if (notesStore) {
+        const snap = await notesStore.readFolderTreeSnapshot().catch(() => null);
+        return snap?.items ?? [];
+      }
+      return [];
     },
   });
 

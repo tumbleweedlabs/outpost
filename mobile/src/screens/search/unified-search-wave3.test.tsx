@@ -444,16 +444,21 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     ).toBe(true);
   });
 
-  it('handles stores === null gracefully in the Notes scope without calling /api/v1/notes/tags', async () => {
+  it('keeps pre-typing Workspace tag chips and Notes search functional online when stores === null (storage_error / signed_in_hydrating)', async () => {
     const { client, getCalls } = createWave3ApiClient();
     await renderSearch({ apiClient: client, cacheStore: null, stores: null });
 
     await fireEvent.press(screen.getByTestId('unified-search-scope-notes'));
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-filter-note-tag-travel')).toBeTruthy();
+      expect(screen.getByTestId('unified-search-filter-note-tag-home')).toBeTruthy();
+    });
+    expect(getCalls.some((c) => c.url === '/api/v1/notes/tags')).toBe(true);
+
     await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'boat');
     await waitFor(() => {
       expect(screen.getByTestId('unified-search-note-hit-itm_note_kyoto')).toBeTruthy();
     });
-    expect(getCalls.some((c) => c.url === '/api/v1/notes/tags')).toBe(false);
   });
 
   it('opens Note and Drive results through the in-app overlay stack and records them as recently opened', async () => {

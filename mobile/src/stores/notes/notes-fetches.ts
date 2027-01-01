@@ -396,14 +396,19 @@ async function fetchSubfolders(
   return out;
 }
 
-export async function fetchNoteFolderTreeInStore(
-  deps: NotesFetchDeps,
-  options: FetchNoteFolderTreeOptions = {},
-): Promise<NotesStoreFetchResult<NoteFolderList>> {
-  const { queue, fences } = deps.core;
-  const expectedGeneration = options.expectedGeneration ?? queue.captureGeneration();
-  const fenceToken = options.fenceToken ?? fences.captureFetchToken();
-  const apiClient = selectApiClient(deps, options.client);
+export interface FetchNoteFolderTreeOnlineResult {
+  readonly data: NoteFolderList;
+  readonly latestSeq: string | null;
+}
+
+export async function fetchNoteFolderTreeOnline(
+  apiClient: OutpostApiClient,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly treeLimit?: number;
+    readonly concurrency?: number;
+  } = {},
+): Promise<FetchNoteFolderTreeOnlineResult> {
   const treeLimit = normalizePositiveInt(options.treeLimit, NOTE_FOLDER_TREE_LIMIT);
   const concurrency = normalizePositiveInt(
     options.concurrency,
@@ -454,8 +459,26 @@ export async function fetchNoteFolderTreeInStore(
     frontier = next;
   }
 
-  const folderTree: NoteFolderList = { ...list, items: [...roots, ...inside] };
-  const latestSeq = formatLatestSeq(minSeq);
+  return {
+    data: { ...list, items: [...roots, ...inside] },
+    latestSeq: formatLatestSeq(minSeq),
+  };
+}
+
+export async function fetchNoteFolderTreeInStore(
+  deps: NotesFetchDeps,
+  options: FetchNoteFolderTreeOptions = {},
+): Promise<NotesStoreFetchResult<NoteFolderList>> {
+  const { queue, fences } = deps.core;
+  const expectedGeneration = options.expectedGeneration ?? queue.captureGeneration();
+  const fenceToken = options.fenceToken ?? fences.captureFetchToken();
+  const apiClient = selectApiClient(deps, options.client);
+
+  const { data: folderTree, latestSeq } = await fetchNoteFolderTreeOnline(apiClient, {
+    signal: options.signal,
+    treeLimit: options.treeLimit,
+    concurrency: options.concurrency,
+  });
   const now = options.now ?? new Date().toISOString();
 
   const persisted = await persistNotesCacheWriteSafely<InternalStepResult>(

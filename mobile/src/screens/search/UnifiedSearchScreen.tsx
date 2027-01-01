@@ -63,6 +63,7 @@ import {
   type RecentSearchRecord,
   type TaskSearchPriority,
 } from '@/storage';
+import { fetchNoteTagsInStore } from '@/stores';
 import {
   HairlineDivider,
   InlineNoticeBanner,
@@ -1349,11 +1350,21 @@ export function UnifiedSearchScreen({
   );
 
   // The Workspace's tags (same query as the Notes screen), so the Notes scope
-  // offers tag chips before anything is typed.
+  // offers tag chips before anything is typed. Routes through `stores.notes.fetchTags`
+  // when ready, falling back to stateless `fetchNoteTagsInStore` during `storage_error`
+  // or `signed_in_hydrating` when `stores` is unavailable.
   const noteTagsQuery = useQuery({
     queryKey: NOTES_QUERY_KEYS.tags,
-    enabled: scope === 'notes' && Boolean(notesStore) && Boolean(apiClient) && !isOffline,
-    queryFn: async ({ signal }) => (await notesStore!.fetchTags({ signal })).data,
+    enabled: scope === 'notes' && !isOffline && (Boolean(notesStore) || Boolean(apiClient)),
+    queryFn: async ({ signal }) =>
+      notesStore
+        ? (await notesStore.fetchTags({ signal })).data
+        : (
+            await fetchNoteTagsInStore(
+              { apiClient: apiClient!, backgroundApiClient: apiClient! },
+              { signal },
+            )
+          ).data,
   });
   const workspaceNoteTags = noteTagsQuery.data;
   const noteTagChips = useMemo(

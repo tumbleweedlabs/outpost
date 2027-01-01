@@ -979,4 +979,125 @@ describe('useNotesLibrary on stores.notes + useSeedQueryFromCache (#1771)', () =
       qc.clear();
     }
   });
+
+  it('loads folders, notes, tags, and refetch online when notesStore === null (storage_error / signed_in_hydrating)', async () => {
+    const qc = newTestQueryClient();
+    let listCallCount = 0;
+    const apiClient = {
+      GET: jest.fn(
+        async (route: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+          if (route === '/api/v1/me/preferences') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { notes_sort: 'modified', notes_layout: 'comfortable' },
+            };
+          }
+          if (route === '/api/v1/notes/folders') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [{ id: 'itm_root', name: 'Notes', path: 'Notes' }],
+                note_counts: [{ folder_id: 'itm_work', count: 1 }],
+                pinned_count: 0,
+              },
+            };
+          }
+          if (route === '/api/v1/drive/items') {
+            const parentId = init?.params?.query?.parent_id;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items:
+                  parentId === 'itm_root'
+                    ? [
+                        {
+                          id: 'itm_work',
+                          kind: 'folder',
+                          name: 'Work',
+                          path: 'Notes/Work',
+                          has_subfolders: false,
+                        },
+                      ]
+                    : [],
+                next_cursor: null,
+              },
+            };
+          }
+          if (route === '/api/v1/notes') {
+            listCallCount += 1;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: listCallCount === 1 ? 'nte_online_1' : 'nte_online_2',
+                    title: listCallCount === 1 ? 'Online Recovery Note' : 'Refreshed Recovery Note',
+                    name: 'Online Recovery Note.md',
+                    path: 'Notes/Work/Online Recovery Note.md',
+                    rel_path: 'Work/Online Recovery Note.md',
+                    parent_id: 'itm_work',
+                    note_folder_id: 'itm_root',
+                    pinned: false,
+                    size_bytes: 24,
+                    modified_at: '2026-12-22T10:00:00Z',
+                    preview_markdown: 'Still works when cache.db fails',
+                  },
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
+          }
+          if (route === '/api/v1/notes/tags') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [{ path: 'recovery', count: 1 }] },
+            };
+          }
+          throw new Error(`Unexpected GET ${route}`);
+        },
+      ),
+    } as unknown as OutpostApiClient;
+
+    let latest: NotesLibrary | undefined;
+    const Probe = makeProbe((lib) => {
+      latest = lib;
+    });
+
+    const view = await render(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(Probe, {
+          apiClient,
+          notesStore: null,
+          isOffline: false,
+          scopeId: ALL_NOTES_SCOPE,
+          tags: [],
+          capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
+        }),
+      ),
+    );
+
+    try {
+      await waitFor(() => {
+        expect(latest?.isLoading).toBe(false);
+        expect(latest?.source).toBe('live');
+        expect(latest?.notes.map((n) => n.id)).toEqual(['nte_online_1']);
+        expect(latest?.folders?.map((f) => f.id)).toEqual(['itm_root', 'itm_work']);
+        expect(latest?.tags).toEqual([{ tag: 'recovery', count: 1 }]);
+      });
+
+      await act(async () => {
+        await latest?.refetch();
+      });
+
+      await waitFor(() => {
+        expect(latest?.notes.map((n) => n.id)).toEqual(['nte_online_2']);
+      });
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
 });
