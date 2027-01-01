@@ -47,6 +47,7 @@ interface SeedNoteRow {
   readonly title: string;
   readonly name: string;
   readonly path: string;
+  readonly relPath?: string;
   readonly parentId?: string | null;
   readonly noteFolderId?: string | null;
   readonly content?: string;
@@ -56,6 +57,7 @@ interface SeedNoteRow {
 async function seedNoteRow(ctx: StoreCoreTestContext, note: SeedNoteRow): Promise<void> {
   await ctx.cache.withTransaction(async (tx) => {
     const content = note.content ?? `Body of ${note.title}`;
+    const relPath = note.relPath ?? note.path.replace(/^\/+/u, '');
     await tx.run(
       `INSERT INTO notes_offline_text (
         note_id, title, name, path, rel_path, parent_id, note_folder_id,
@@ -66,6 +68,7 @@ async function seedNoteRow(ctx: StoreCoreTestContext, note: SeedNoteRow): Promis
         title = excluded.title,
         name = excluded.name,
         path = excluded.path,
+        rel_path = excluded.rel_path,
         parent_id = excluded.parent_id,
         note_folder_id = excluded.note_folder_id,
         content = excluded.content,
@@ -75,7 +78,7 @@ async function seedNoteRow(ctx: StoreCoreTestContext, note: SeedNoteRow): Promis
         note.title,
         note.name,
         note.path,
-        note.path.replace(/^\/+/u, ''),
+        relPath,
         note.parentId ?? null,
         note.noteFolderId ?? null,
         content,
@@ -156,13 +159,21 @@ async function readSearchRow(
 async function readNoteRow(
   ctx: StoreCoreTestContext,
   noteId: string,
-): Promise<{ readonly note_id: string; readonly parent_id: string | null; readonly path: string } | null> {
+): Promise<{
+  readonly note_id: string;
+  readonly parent_id: string | null;
+  readonly path: string;
+  readonly rel_path: string;
+} | null> {
   return ctx.cache.withDatabase((db) =>
     db.getFirst<{
       readonly note_id: string;
       readonly parent_id: string | null;
       readonly path: string;
-    }>('SELECT note_id, parent_id, path FROM notes_offline_text WHERE note_id = ?', [noteId]),
+      readonly rel_path: string;
+    }>('SELECT note_id, parent_id, path, rel_path FROM notes_offline_text WHERE note_id = ?', [
+      noteId,
+    ]),
   );
 }
 
@@ -1259,7 +1270,423 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
         skipped: true,
         stoppedReason: 'stale_generation',
         writtenCount: 0,
+        fallbackApplied: false,
       });
+    });
+
+    it('runs incomplete-tree fallback when a folder is stale-dropped or already cached at newPath while direct cached children still have stale paths', async () => {
+      // Case 1: Folder was stale-dropped (NOT fenced) because a newer fetch wrote only the folder row at `/NewRace`.
+      const h1 = await setup();
+      await runDriveFtsTransaction(h1.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [
+          makeDriveItem({
+            id: 'fld_race',
+            kind: 'folder',
+            name: 'OldRace',
+            path: '/OldRace',
+            size_bytes: 0,
+          }),
+          makeDriveItem({
+            id: 'drv_race_child',
+            parent_id: 'fld_race',
+            name: 'Child.pdf',
+            path: '/OldRace/Child.pdf',
+          }),
+        ]);
+        await writeCachedDriveTreeMetaTx(tx, {
+          complete: true,
+          strategy: 'recursive',
+          syncedAt: '2026-04-12T10:00:00.000Z',
+          itemCount: 2,
+        });
+      });
+      await seedNoteRow(h1.env, {
+        noteId: 'nt_race_child',
+        title: 'RaceNote',
+        name: 'RaceNote.md',
+        path: '/OldRace/RaceNote.md',
+        parentId: 'fld_race',
+      });
+      await h1.ops.markFolderListed('fld_race');
+
+      const replayToken = h1.env.core.fences.captureFetchToken();
+      const newerFetchToken = h1.env.core.fences.captureFetchToken();
+      // Simulate newer `fetchItem` writing ONLY the folder row at `/NewRace`.
+      await h1.ops.upsertCachedItems(
+        [
+          makeDriveItem({
+            id: 'fld_race',
+            kind: 'folder',
+            name: 'NewRace',
+            path: '/NewRace',
+            size_bytes: 0,
+          }),
+        ],
+        { fenceToken: newerFetchToken },
+      );
+
+      const staleRes = await h1.ops.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_race',
+          kind: 'folder',
+          name: 'NewRace',
+          path: '/NewRace',
+          size_bytes: 0,
+        }),
+        {
+          fenceToken: replayToken,
+          expectedGeneration: h1.env.core.queue.captureGeneration(),
+        },
+      );
+      expect(staleRes).toMatchObject({
+        ok: true,
+        writtenCount: 0,
+        staleDroppedCount: 1,
+        fencedDroppedCount: 0,
+        fallbackApplied: true,
+      });
+      expect((await readDriveTreeMetaFromStore(h1.env.core))?.complete).toBe(false);
+      expect(await isDriveFolderTreeDirty(h1.env.cache)).toBe(true);
+      expect(await isDriveFolderListedFromStore(h1.env.core, 'fld_race')).toBe(false);
+
+      // Case 2: Folder row is already cached at `newPath` (`oldPath === newPath`) while a direct child sits outside `newPath`.
+      const h2 = await setup();
+      await runDriveFtsTransaction(h2.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [
+          makeDriveItem({
+            id: 'fld_same_path',
+            kind: 'folder',
+            name: 'Renamed',
+            path: '/Renamed',
+            size_bytes: 0,
+          }),
+          makeDriveItem({
+            id: 'drv_stale_child',
+            parent_id: 'fld_same_path',
+            name: 'Stale.pdf',
+            path: '/OldBefore/Stale.pdf',
+          }),
+          makeDriveItem({
+            id: 'fld_clean',
+            kind: 'folder',
+            name: 'Clean',
+            path: '/Clean',
+            size_bytes: 0,
+          }),
+          makeDriveItem({
+            id: 'drv_clean_child',
+            parent_id: 'fld_clean',
+            name: 'Clean.pdf',
+            path: '/Clean/Clean.pdf',
+          }),
+        ]);
+        await writeCachedDriveTreeMetaTx(tx, {
+          complete: true,
+          strategy: 'recursive',
+          syncedAt: '2026-04-12T10:00:00.000Z',
+          itemCount: 4,
+        });
+      });
+      await h2.ops.markFolderListed('fld_same_path');
+      await h2.ops.markFolderListed('fld_clean');
+
+      // Negative control: folder whose children are already under `/Clean` preserves `treeMeta.complete = true`.
+      const cleanRes = await h2.ops.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_clean',
+          kind: 'folder',
+          name: 'Clean',
+          path: '/Clean',
+          starred: true,
+          size_bytes: 0,
+        }),
+        {
+          fenceToken: h2.env.core.fences.captureFetchToken(),
+          expectedGeneration: h2.env.core.queue.captureGeneration(),
+        },
+      );
+      expect(cleanRes).toMatchObject({ ok: true, writtenCount: 1, fallbackApplied: false });
+      expect((await readDriveTreeMetaFromStore(h2.env.core))?.complete).toBe(true);
+      expect(await isDriveFolderListedFromStore(h2.env.core, 'fld_clean')).toBe(true);
+
+      // Folder at `/Renamed` whose child still has `/OldBefore/Stale.pdf` triggers incomplete-tree fallback.
+      const sameRes = await h2.ops.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_same_path',
+          kind: 'folder',
+          name: 'Renamed',
+          path: '/Renamed',
+          size_bytes: 0,
+        }),
+        {
+          fenceToken: h2.env.core.fences.captureFetchToken(),
+          expectedGeneration: h2.env.core.queue.captureGeneration(),
+        },
+      );
+      expect(sameRes).toMatchObject({ ok: true, writtenCount: 1, fallbackApplied: true });
+      expect((await readDriveTreeMetaFromStore(h2.env.core))?.complete).toBe(false);
+      expect(await isDriveFolderTreeDirty(h2.env.cache)).toBe(true);
+      expect(await isDriveFolderListedFromStore(h2.env.core, 'fld_same_path')).toBe(false);
+    });
+
+    it('records rewritten descendant IDs in writeOrder so an older pre-rename listing page cannot clobber rewritten descendant paths', async () => {
+      const h = await setup();
+      const oldFolder = makeDriveItem({
+        id: 'fld_dir',
+        kind: 'folder',
+        name: 'OldDir',
+        path: '/OldDir',
+        size_bytes: 0,
+      });
+      const oldChild = makeDriveItem({
+        id: 'drv_doc',
+        parent_id: 'fld_dir',
+        name: 'Doc.pdf',
+        path: '/OldDir/Doc.pdf',
+      });
+      const oldSub = makeDriveItem({
+        id: 'fld_dir_sub',
+        parent_id: 'fld_dir',
+        kind: 'folder',
+        name: 'Sub',
+        path: '/OldDir/Sub',
+        size_bytes: 0,
+      });
+      const oldDeep = makeDriveItem({
+        id: 'drv_deep',
+        parent_id: 'fld_dir_sub',
+        name: 'Deep.pdf',
+        path: '/OldDir/Sub/Deep.pdf',
+      });
+
+      await runDriveFtsTransaction(h.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [oldFolder, oldChild, oldSub, oldDeep]);
+      });
+
+      // Capture older in-flight listing token BEFORE the rename replay.
+      const preRenameListingToken = h.env.core.fences.captureFetchToken();
+      const replayToken = h.env.core.fences.captureFetchToken();
+
+      const proj = await h.ops.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_dir',
+          kind: 'folder',
+          name: 'NewDir',
+          path: '/NewDir',
+          size_bytes: 0,
+        }),
+        {
+          fenceToken: replayToken,
+          expectedGeneration: h.env.core.queue.captureGeneration(),
+        },
+      );
+      expect(proj).toMatchObject({
+        ok: true,
+        pathPrefixRewritten: true,
+        rewrittenBulkCount: 3,
+      });
+      expect(h.writeOrder.getCommittedToken('drv_doc')).toBe(replayToken);
+      expect(h.writeOrder.getCommittedToken('fld_dir_sub')).toBe(replayToken);
+      expect(h.writeOrder.getCommittedToken('drv_deep')).toBe(replayToken);
+
+      // Older pre-rename listing page lands AFTER the rewrite: stale descendants are dropped!
+      const staleListingWrite = await h.ops.upsertCachedItems([oldChild, oldDeep], {
+        fenceToken: preRenameListingToken,
+      });
+      expect(staleListingWrite).toMatchObject({
+        ok: true,
+        writtenCount: 0,
+        staleDroppedCount: 2,
+      });
+
+      const docBulk = await readBulkRow(h.env, 'drv_doc');
+      expect(docBulk?.path).toBe('/NewDir/Doc.pdf');
+      expect((JSON.parse(docBulk!.item_json) as DriveItem).path).toBe('/NewDir/Doc.pdf');
+      expect((await readSearchRow(h.env, 'drv_doc'))?.path).toBe('/NewDir/Doc.pdf');
+      expect((await readBulkRow(h.env, 'drv_deep'))?.path).toBe('/NewDir/Sub/Deep.pdf');
+    });
+
+    it('updates notes_offline_text.rel_path accurately for subfolder renames inside a Note Folder while preserving rel_path when the owning Note Folder itself renames or subfolder moves out', async () => {
+      const h = await setup();
+      const notesRoot = makeDriveItem({
+        id: 'fld_notes',
+        kind: 'folder',
+        name: 'Notes',
+        path: '/Notes',
+        size_bytes: 0,
+      });
+      const workSub = makeDriveItem({
+        id: 'fld_notes_work',
+        parent_id: 'fld_notes',
+        kind: 'folder',
+        name: 'Work',
+        path: '/Notes/Work',
+        size_bytes: 0,
+      });
+      await runDriveFtsTransaction(h.env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [notesRoot, workSub]);
+      });
+      await seedNoteRow(h.env, {
+        noteId: 'nt_plan',
+        title: 'Plan',
+        name: 'Plan.md',
+        path: '/Notes/Work/Plan.md',
+        relPath: 'Work/Plan.md',
+        parentId: 'fld_notes_work',
+        noteFolderId: 'fld_notes',
+      });
+
+      // 1. Subfolder INSIDE owning Note Folder renamed: `/Notes/Work` -> `/Notes/Projects`
+      //    Both `path` and `rel_path` update!
+      await h.ops.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_notes_work',
+          parent_id: 'fld_notes',
+          kind: 'folder',
+          name: 'Projects',
+          path: '/Notes/Projects',
+          size_bytes: 0,
+        }),
+        {
+          fenceToken: h.env.core.fences.captureFetchToken(),
+          expectedGeneration: h.env.core.queue.captureGeneration(),
+        },
+      );
+      const afterSubRename = await readNoteRow(h.env, 'nt_plan');
+      expect(afterSubRename?.path).toBe('/Notes/Projects/Plan.md');
+      expect(afterSubRename?.rel_path).toBe('Projects/Plan.md');
+
+      // 2. Owning Note Folder ITSELF renamed: `/Notes` -> `/Journal`
+      //    `path` updates to `/Journal/Projects/Plan.md`, while `rel_path` stays `Projects/Plan.md`!
+      await h.ops.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_notes',
+          kind: 'folder',
+          name: 'Journal',
+          path: '/Journal',
+          size_bytes: 0,
+        }),
+        {
+          fenceToken: h.env.core.fences.captureFetchToken(),
+          expectedGeneration: h.env.core.queue.captureGeneration(),
+        },
+      );
+      const afterRootRename = await readNoteRow(h.env, 'nt_plan');
+      expect(afterRootRename?.path).toBe('/Journal/Projects/Plan.md');
+      expect(afterRootRename?.rel_path).toBe('Projects/Plan.md');
+
+      // 3. Subfolder moved OUT of Note Folder: `/Journal/Projects` -> `/Archive/Projects`
+      //    `path` updates to `/Archive/Projects/Plan.md`, while `rel_path` is left untouched for server sync.
+      await h.ops.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_notes_work',
+          parent_id: 'fld_archive',
+          kind: 'folder',
+          name: 'Projects',
+          path: '/Archive/Projects',
+          size_bytes: 0,
+        }),
+        {
+          fenceToken: h.env.core.fences.captureFetchToken(),
+          expectedGeneration: h.env.core.queue.captureGeneration(),
+        },
+      );
+      const afterMoveOut = await readNoteRow(h.env, 'nt_plan');
+      expect(afterMoveOut?.path).toBe('/Archive/Projects/Plan.md');
+      expect(afterMoveOut?.rel_path).toBe('Projects/Plan.md');
+    });
+
+    it('attempts best-effort markTreeIncomplete on disk_full skip while leaving new generation untouched on stale_generation', async () => {
+      // Subcase A: Transient disk-full (stateless guard) -> best-effort fallback clears treeMeta.complete.
+      const h1 = await setup();
+      await runDriveFtsTransaction(h1.env.core, async (tx) => {
+        await writeCachedDriveTreeMetaTx(tx, {
+          complete: true,
+          strategy: 'recursive',
+          syncedAt: '2026-04-12T10:00:00.000Z',
+          itemCount: 5,
+        });
+      });
+      await h1.ops.markFolderListed('fld_df_proj');
+
+      h1.env.sqlite.failNextTransaction(new Error('SQLITE_FULL: database or disk is full'));
+      const transientRes = await h1.ops.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_df_proj',
+          kind: 'folder',
+          name: 'DiskFullFolder',
+          path: '/DiskFullFolder',
+          size_bytes: 0,
+        }),
+        {
+          fenceToken: h1.env.core.fences.captureFetchToken(),
+          expectedGeneration: h1.env.core.queue.captureGeneration(),
+        },
+      );
+      expect(transientRes).toMatchObject({
+        ok: false,
+        skipped: true,
+        stoppedReason: 'disk_full',
+        fallbackApplied: true,
+      });
+      expect((await readDriveTreeMetaFromStore(h1.env.core))?.complete).toBe(false);
+      expect(await isDriveFolderListedFromStore(h1.env.core, 'fld_df_proj')).toBe(false);
+
+      // Subcase B: Tripped per-run `diskFullGuard` -> fallback respects guard and reports `fallbackApplied: false`.
+      const h2 = await setup();
+      await runDriveFtsTransaction(h2.env.core, async (tx) => {
+        await writeCachedDriveTreeMetaTx(tx, {
+          complete: true,
+          strategy: 'recursive',
+          syncedAt: '2026-04-12T10:00:00.000Z',
+          itemCount: 5,
+        });
+      });
+      const guard = createDiskFullGuard({ onDiskFull: (e) => h2.env.diskFullErrors.push(e) });
+      h2.env.sqlite.failNextTransaction(new Error('SQLITE_FULL: database or disk is full'));
+      const latchedRes = await h2.ops.projectReplayedItem(
+        makeDriveItem({ id: 'drv_df_latched', name: 'Latched.txt', path: '/Latched.txt' }),
+        {
+          fenceToken: h2.env.core.fences.captureFetchToken(),
+          expectedGeneration: h2.env.core.queue.captureGeneration(),
+          diskFullGuard: guard,
+        },
+      );
+      expect(latchedRes).toMatchObject({
+        ok: false,
+        skipped: true,
+        stoppedReason: 'disk_full',
+        fallbackApplied: false,
+      });
+      expect(guard.isDiskFull()).toBe(true);
+      expect((await readDriveTreeMetaFromStore(h2.env.core))?.complete).toBe(true);
+
+      // Subcase C: `stale_generation` must NEVER clear the new generation's `treeMeta.complete`.
+      const h3 = await setup();
+      const oldGen = h3.env.core.queue.captureGeneration();
+      await h3.env.cache.rebuild();
+      await runDriveFtsTransaction(h3.env.core, async (tx) => {
+        await writeCachedDriveTreeMetaTx(tx, {
+          complete: true,
+          strategy: 'recursive',
+          syncedAt: '2026-04-12T10:00:00.000Z',
+          itemCount: 9,
+        });
+      });
+      const staleGenRes = await h3.ops.projectReplayedItem(
+        makeDriveItem({ id: 'drv_old_gen', name: 'OldGen.txt', path: '/OldGen.txt' }),
+        {
+          fenceToken: h3.env.core.fences.captureFetchToken(),
+          expectedGeneration: oldGen,
+        },
+      );
+      expect(staleGenRes).toMatchObject({
+        ok: false,
+        skipped: true,
+        stoppedReason: 'stale_generation',
+        fallbackApplied: false,
+      });
+      expect((await readDriveTreeMetaFromStore(h3.env.core))?.complete).toBe(true);
     });
   });
 

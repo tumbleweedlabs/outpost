@@ -626,14 +626,77 @@ interface FolderPathRewriteTxResult {
   readonly bulkCount: number;
   readonly searchCount: number;
   readonly notesCount: number;
+  readonly rewrittenDriveIds: readonly string[];
+}
+
+/**
+ * Computes the updated `notes_offline_text.rel_path` (path relative to the
+ * owning Note Folder) when a folder moves/renames from `oldPath` to `newPath`:
+ * - If the moved folder IS the owning Note Folder (or an ancestor of it), the
+ *   note's path relative to its owning Note Folder is unchanged.
+ * - If the moved folder is a subfolder inside the owning Note Folder and stays
+ *   within that Note Folder, rewrites the Note Folder-relative suffix so offline
+ *   wikilink & Notes-list `rel_path` lookups stay accurate.
+ * - If `rel_path` equaled the full workspace-relative path (root-relative),
+ *   tracks `nextPath` directly.
+ */
+function computeRewrittenNoteRelPath(params: {
+  readonly folderId: string;
+  readonly oldFolderPath: string;
+  readonly rowPath: string;
+  readonly rowRelPath: string;
+  readonly rowNoteFolderId: string | null;
+  readonly nextPath: string;
+}): string {
+  const { folderId, oldFolderPath, rowPath, rowRelPath, rowNoteFolderId, nextPath } = params;
+  const trimmedRelPath = rowRelPath.trim();
+  if (!trimmedRelPath) {
+    return rowRelPath;
+  }
+  if (rowNoteFolderId && rowNoteFolderId.trim() === folderId) {
+    return rowRelPath;
+  }
+
+  const canonicalOldFolder = stripLeadingSlashes(normalizeDrivePath(oldFolderPath));
+  const canonicalOldRowPath = stripLeadingSlashes(normalizeDrivePath(rowPath));
+  const canonicalNextRowPath = stripLeadingSlashes(normalizeDrivePath(nextPath));
+  const canonicalRelPath = stripLeadingSlashes(trimmedRelPath);
+  if (!canonicalOldFolder || !canonicalOldRowPath || !canonicalNextRowPath || !canonicalRelPath) {
+    return rowRelPath;
+  }
+
+  if (canonicalOldRowPath === canonicalRelPath) {
+    return trimmedRelPath.startsWith('/') ? `/${canonicalNextRowPath}` : canonicalNextRowPath;
+  }
+
+  const suffix = `/${canonicalRelPath}`;
+  if (!canonicalOldRowPath.endsWith(suffix)) {
+    return rowRelPath;
+  }
+
+  const noteFolderPrefix = canonicalOldRowPath.slice(0, canonicalOldRowPath.length - suffix.length);
+  if (
+    noteFolderPrefix === canonicalOldFolder ||
+    noteFolderPrefix.startsWith(`${canonicalOldFolder}/`)
+  ) {
+    // Moved folder IS the owning Note Folder or an ancestor of it — `rel_path` unchanged.
+    return rowRelPath;
+  }
+
+  const noteFolderRootPrefix = `${noteFolderPrefix}/`;
+  if (canonicalNextRowPath.startsWith(noteFolderRootPrefix)) {
+    return canonicalNextRowPath.slice(noteFolderRootPrefix.length);
+  }
+
+  return rowRelPath;
 }
 
 /**
  * Atomically rewrites descendant path prefixes (`oldPath -> newPath`) across
  * `drive_cached_items` (`path` + `item_json.path`), `drive_search_items` (`path`,
- * firing FTS5 trigger), and `notes_offline_text` (`path`, firing FTS5 trigger),
- * verifying ancestry and case-sensitive prefix matching so unrelated,
- * LIKE-wildcard-colliding, or moved-away rows are never corrupted.
+ * firing FTS5 trigger), and `notes_offline_text` (`path` + derived `rel_path`,
+ * firing FTS5 trigger), verifying ancestry and case-sensitive prefix matching
+ * so unrelated, LIKE-wildcard-colliding, or moved-away rows are never corrupted.
  *
  * Validates all bulk `item_json` payloads BEFORE issuing any `UPDATE` so a
  * corrupt descendant row never produces half-rewritten tables; returns
@@ -789,6 +852,7 @@ async function rewriteDriveFolderPathPrefixInTx(
         bulkCount: 0,
         searchCount: 0,
         notesCount: 0,
+        rewrittenDriveIds: [],
       };
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -798,6 +862,7 @@ async function rewriteDriveFolderPathPrefixInTx(
         bulkCount: 0,
         searchCount: 0,
         notesCount: 0,
+        rewrittenDriveIds: [],
       };
     }
 
@@ -851,20 +916,25 @@ async function rewriteDriveFolderPathPrefixInTx(
     searchUpdates.push({ itemId: row.item_id, nextPath });
   }
 
-  // 3. Collect `notes_offline_text` updates with ancestry verification.
+  // 3. Collect `notes_offline_text` updates with ancestry verification and derived `rel_path`.
   const noteRows = await tx.getAll<{
     readonly note_id: string;
     readonly parent_id: string | null;
     readonly note_folder_id: string | null;
     readonly path: string;
+    readonly rel_path: string;
   }>(
-    `SELECT note_id, parent_id, note_folder_id, path
+    `SELECT note_id, parent_id, note_folder_id, path, rel_path
      FROM notes_offline_text
      WHERE ${likeWhereClause}`,
     likePatterns,
   );
 
-  const noteUpdates: { readonly noteId: string; readonly nextPath: string }[] = [];
+  const noteUpdates: {
+    readonly noteId: string;
+    readonly nextPath: string;
+    readonly nextRelPath: string;
+  }[] = [];
 
   for (const row of noteRows) {
     const nextPath = rewritePathPrefix(row.path, oldPath, newPath);
@@ -911,7 +981,15 @@ async function rewriteDriveFolderPathPrefixInTx(
     if (!belongs) {
       continue;
     }
-    noteUpdates.push({ noteId: row.note_id, nextPath });
+    const nextRelPath = computeRewrittenNoteRelPath({
+      folderId,
+      oldFolderPath: oldPath,
+      rowPath: row.path,
+      rowRelPath: row.rel_path,
+      rowNoteFolderId: row.note_folder_id,
+      nextPath,
+    });
+    noteUpdates.push({ noteId: row.note_id, nextPath, nextRelPath });
   }
 
   // 4. Execute all validated updates atomically inside this single transaction.
@@ -929,8 +1007,9 @@ async function rewriteDriveFolderPathPrefixInTx(
     ]);
   }
   for (const upd of noteUpdates) {
-    await tx.run('UPDATE notes_offline_text SET path = ? WHERE note_id = ?', [
+    await tx.run('UPDATE notes_offline_text SET path = ?, rel_path = ? WHERE note_id = ?', [
       upd.nextPath,
+      upd.nextRelPath,
       upd.noteId,
     ]);
   }
@@ -941,6 +1020,10 @@ async function rewriteDriveFolderPathPrefixInTx(
     bulkCount: bulkUpdates.length,
     searchCount: searchUpdates.length,
     notesCount: noteUpdates.length,
+    rewrittenDriveIds: dedupeDriveIds([
+      ...bulkUpdates.map((u) => u.itemId),
+      ...searchUpdates.map((u) => u.itemId),
+    ]),
   };
 }
 
@@ -949,8 +1032,8 @@ async function hasDirectChildrenOutsidePathTx(
   folderId: string,
   newPath: string,
 ): Promise<boolean> {
-  const bulkChildren = await tx.getAll<{ readonly path: string }>(
-    'SELECT path FROM drive_cached_items WHERE parent_id = ?',
+  const bulkChildren = await tx.getAll<{ readonly item_id: string; readonly path: string }>(
+    'SELECT item_id, path FROM drive_cached_items WHERE parent_id = ?',
     [folderId],
   );
   for (const row of bulkChildren) {
@@ -959,21 +1042,43 @@ async function hasDirectChildrenOutsidePathTx(
     }
   }
 
-  const searchChildren = await tx.getAll<{ readonly path: string }>(
-    'SELECT path FROM drive_search_items WHERE parent_id = ?',
+  const searchChildren = await tx.getAll<{ readonly item_id: string; readonly path: string }>(
+    'SELECT item_id, path FROM drive_search_items WHERE parent_id = ?',
     [folderId],
   );
   for (const row of searchChildren) {
+    const bulkOverride = await tx.getFirst<{ readonly parent_id: string }>(
+      'SELECT parent_id FROM drive_cached_items WHERE item_id = ?',
+      [row.item_id],
+    );
+    if (bulkOverride && normalizeParentId(bulkOverride.parent_id) !== folderId) {
+      continue;
+    }
     if (!isPathUnderFolderCanonical(row.path, newPath)) {
       return true;
     }
   }
 
-  const noteChildren = await tx.getAll<{ readonly path: string }>(
-    'SELECT path FROM notes_offline_text WHERE parent_id = ? OR note_folder_id = ?',
-    [folderId, folderId],
-  );
+  const noteChildren = await tx.getAll<{
+    readonly note_id: string;
+    readonly note_folder_id: string | null;
+    readonly path: string;
+  }>('SELECT note_id, note_folder_id, path FROM notes_offline_text WHERE parent_id = ? OR note_folder_id = ?', [
+    folderId,
+    folderId,
+  ]);
   for (const row of noteChildren) {
+    const bulkOverride = await tx.getFirst<{ readonly parent_id: string }>(
+      'SELECT parent_id FROM drive_cached_items WHERE item_id = ?',
+      [row.note_id],
+    );
+    if (
+      bulkOverride &&
+      normalizeParentId(bulkOverride.parent_id) !== folderId &&
+      normalizeParentId(row.note_folder_id) !== folderId
+    ) {
+      continue;
+    }
     if (!isPathUnderFolderCanonical(row.path, newPath)) {
       return true;
     }
@@ -1011,9 +1116,11 @@ async function clearAffectedFolderMarkersFallbackTx(
  * When a cached folder's normalized path changes (`oldPath -> newPath`),
  * atomically rewrites the path prefix across `drive_cached_items` (`path` +
  * `item_json.path`), `drive_search_items` (`path`, updating FTS5), and
- * `notes_offline_text` (`path`, updating FTS5) in the same transaction; if the
- * old path cannot be resolved cleanly or rewrite fails, falls back to clearing
- * `treeMeta.complete` and affected `folder-listed` / `folders-listed` markers.
+ * `notes_offline_text` (`path` + derived `rel_path`, updating FTS5) in the same
+ * transaction, and records rewritten descendant IDs in `writeOrder` after commit;
+ * if the old path cannot be resolved cleanly, stale descendants remain outside
+ * `newPath`, or rewrite fails, falls back to clearing `treeMeta.complete` and
+ * affected `folder-listed` / `folders-listed` markers.
  */
 export async function projectReplayedDriveItemInStore(
   deps: DriveProjectionsReconcileDeps,
@@ -1046,7 +1153,7 @@ export async function projectReplayedDriveItemInStore(
         diskFullGuard: options.diskFullGuard,
         now,
       });
-      fallbackApplied = fb.ok;
+      fallbackApplied = fb.ok && fb.written;
     }
     return {
       ok: false,
@@ -1073,12 +1180,25 @@ export async function projectReplayedDriveItemInStore(
 
   let affectedFallbackFolders: (string | null)[] = [itemId, newParentId];
 
+  const runDiskFullFallback = async (): Promise<boolean> => {
+    const fb = await markDriveTreeIncompleteInStore(deps, {
+      expectedGeneration,
+      priority,
+      signal: options.signal,
+      diskFullGuard: options.diskFullGuard,
+      now,
+      ...(item.kind === 'folder' ? { clearFolderListedIds: affectedFallbackFolders } : {}),
+    });
+    return fb.ok && fb.written;
+  };
+
   const persisted = await persistDriveCacheWriteSafely<ProjectReplayedDriveItemResult>(
     deps,
     DRIVE_DEFAULT_WRITE_LANE,
     false,
     async (scope) => {
       let committedItemId: string | null = null;
+      let committedRewrittenDriveIds: readonly string[] = [];
       let writtenCount = 0;
       let fencedDroppedCount = 0;
       let staleDroppedCount = 0;
@@ -1090,6 +1210,7 @@ export async function projectReplayedDriveItemInStore(
 
       const outcome = await scope.runTransaction(async (tx) => {
         committedItemId = null;
+        committedRewrittenDriveIds = [];
         writtenCount = 0;
         fencedDroppedCount = 0;
         staleDroppedCount = 0;
@@ -1104,6 +1225,54 @@ export async function projectReplayedDriveItemInStore(
         fencedDroppedCount = filtered.fencedDropped.length;
         staleDroppedCount = filtered.staleDropped.length;
         if (filtered.kept.length === 0) {
+          // If the folder row was stale-dropped (NOT fenced) because a newer `fetchItem`
+          // or listing already wrote the folder row at `newPath`, still verify whether
+          // cached direct children sit outside the committed folder path so stale
+          // descendants never survive under `treeMeta.complete = true`.
+          if (
+            filtered.fencedDropped.length === 0 &&
+            filtered.staleDropped.length > 0 &&
+            item.kind === 'folder'
+          ) {
+            const bulkCur = await tx.getFirst<{
+              readonly kind: string;
+              readonly parent_id: string;
+              readonly path: string;
+            }>('SELECT kind, parent_id, path FROM drive_cached_items WHERE item_id = ?', [itemId]);
+            const searchCur = await tx.getFirst<{
+              readonly kind: string;
+              readonly parent_id: string | null;
+              readonly path: string;
+            }>('SELECT kind, parent_id, path FROM drive_search_items WHERE item_id = ?', [itemId]);
+
+            const currentPath =
+              (bulkCur?.kind === 'folder' && stripLeadingSlashes(normalizeDrivePath(bulkCur.path))
+                ? normalizeDrivePath(bulkCur.path)
+                : null) ??
+              (searchCur?.kind === 'folder' &&
+              stripLeadingSlashes(normalizeDrivePath(searchCur.path))
+                ? normalizeDrivePath(searchCur.path)
+                : null) ??
+              newPath;
+            const currentParentId =
+              bulkCur?.kind === 'folder'
+                ? normalizeParentId(bulkCur.parent_id)
+                : searchCur?.kind === 'folder'
+                  ? normalizeParentId(searchCur.parent_id)
+                  : undefined;
+
+            if (await hasDirectChildrenOutsidePathTx(tx, itemId, currentPath)) {
+              const bfs = await discoverFolderDescendantsBfsTx(tx, itemId);
+              affectedFallbackFolders = [
+                itemId,
+                ...(currentParentId !== undefined ? [currentParentId] : []),
+                newParentId,
+                ...bfs.descendantFolderIds,
+              ];
+              await clearAffectedFolderMarkersFallbackTx(tx, affectedFallbackFolders, now);
+              fallbackApplied = true;
+            }
+          }
           return;
         }
 
@@ -1174,6 +1343,16 @@ export async function projectReplayedDriveItemInStore(
               rewrittenBulkCount = rewrite.bulkCount;
               rewrittenSearchCount = rewrite.searchCount;
               rewrittenNotesCount = rewrite.notesCount;
+              committedRewrittenDriveIds = rewrite.rewrittenDriveIds;
+            }
+          } else if (oldPath && canonicalOld === canonicalNew) {
+            // Folder row was already cached at `newPath` (e.g. a listing wrote the
+            // folder row first), yet cached direct children may still hold stale paths
+            // under the pre-rename prefix. Clear completeness & affected markers so
+            // stale descendants never survive under `treeMeta.complete = true`.
+            if (await hasDirectChildrenOutsidePathTx(tx, itemId, newPath)) {
+              await clearAffectedFolderMarkersFallbackTx(tx, affectedFallbackFolders, now);
+              fallbackApplied = true;
             }
           } else if (!oldPath) {
             // Either a cached folder row existed with empty/unresolvable `path`, OR
@@ -1208,6 +1387,12 @@ export async function projectReplayedDriveItemInStore(
 
       if (committedItemId) {
         commitDriveWriteTracking(deps, [committedItemId], fenceToken);
+      }
+      if (committedRewrittenDriveIds.length > 0) {
+        // Record rewritten descendant IDs in write-order tracking (without superseding
+        // tombstone fences) so an older pre-rename listing/recursive page cannot clobber
+        // rewritten descendant paths back to `oldPath`.
+        deps.writeOrder.recordCommitted(committedRewrittenDriveIds, fenceToken);
       }
 
       return {
@@ -1298,6 +1483,8 @@ export async function projectReplayedDriveItemInStore(
   }
 
   if (!persisted.outcome.ok) {
+    const fallbackApplied =
+      persisted.outcome.reason === 'disk_full' ? await runDiskFullFallback() : false;
     return {
       ok: false,
       skipped: true,
@@ -1311,11 +1498,20 @@ export async function projectReplayedDriveItemInStore(
       rewrittenBulkCount: 0,
       rewrittenSearchCount: 0,
       rewrittenNotesCount: 0,
-      fallbackApplied: false,
+      fallbackApplied,
     };
   }
 
-  return persisted.outcome.value;
+  const innerResult = persisted.outcome.value;
+  if (!innerResult.ok && innerResult.skipped && innerResult.stoppedReason === 'disk_full') {
+    const fallbackApplied = await runDiskFullFallback();
+    return {
+      ...innerResult,
+      fallbackApplied,
+    };
+  }
+
+  return innerResult;
 }
 
 // -----------------------------------------------------------------------------
