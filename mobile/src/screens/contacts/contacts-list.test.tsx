@@ -58,6 +58,7 @@ import {
   resolveDefaultContactsScope,
   runBulkAddToGroup,
   runBulkCopyOrMove,
+  updateContactGroupMembership,
   type AddressBook,
   type ContactIndexSection,
   type ContactSummary,
@@ -2890,9 +2891,12 @@ describe('ContactsScreen end-to-end directory integration', () => {
     const teardownCallbacks: (() => void | Promise<void>)[] = [];
 
     let bulkMoveCallCount = 0;
+    let singleBookBigMoveCalls = 0;
     let groupPatchCallCount = 0;
     let onMoveRequestEntered: (() => Promise<void>) | null = null;
+    let onGroupPatchEntered: (() => Promise<void>) | null = null;
     const seenGroupIfMatches: string[] = [];
+    const seenSingleBookChunkSizes: number[] = [];
 
     const fakeFetch: typeof fetch = async (input, init) => {
       const req = input instanceof Request ? input : new Request(String(input), init);
@@ -2912,6 +2916,20 @@ describe('ContactsScreen end-to-end directory integration', () => {
           await hook();
         }
         const items = (body?.contacts as { id: string }[] | undefined) ?? [];
+        if (url.pathname === '/api/v1/address-books/ab_big/contacts/bulk') {
+          singleBookBigMoveCalls += 1;
+          seenSingleBookChunkSizes.push(items.length);
+          if (singleBookBigMoveCalls === 2) {
+            return new Response(JSON.stringify({ title: 'Precondition Failed' }), {
+              status: 412,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ count: items.length }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
         if (url.pathname === '/api/v1/address-books/ab_fail/contacts/bulk') {
           return new Response(JSON.stringify({ title: 'Precondition Failed' }), {
             status: 412,
@@ -2933,6 +2951,7 @@ describe('ContactsScreen end-to-end directory integration', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
+        // Omit ETag header to prove fallback to response body `etag`.
         return new Response(
           JSON.stringify({
             id: 'grp_big',
@@ -2941,14 +2960,36 @@ describe('ContactsScreen end-to-end directory integration', () => {
             etag: '"grp-big-v2"',
             vcard: 'BEGIN:VCARD\nEND:VCARD',
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"grp-big-v2"' } },
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'PATCH' &&
+        (url.pathname === '/api/v1/contact-groups/grp_race_single' ||
+          url.pathname === '/api/v1/contact-groups/grp_race_bulk')
+      ) {
+        if (onGroupPatchEntered) {
+          const hook = onGroupPatchEntered;
+          onGroupPatchEntered = null;
+          await hook();
+        }
+        return new Response(
+          JSON.stringify({
+            id: url.pathname.split('/').pop(),
+            address_book_id: 'ab_ok',
+            name: 'Race Group',
+            etag: '"grp-race-v2"',
+            vcard: 'BEGIN:VCARD\nEND:VCARD',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"grp-race-v2"' } },
         );
       }
 
       if (method === 'DELETE' && url.pathname === '/api/v1/address-books/ab_del') {
         return new Response(null, { status: 204 });
       }
-      if (method === 'DELETE' && url.pathname === '/api/v1/contact-groups/grp_del') {
+      if (method === 'DELETE' && /^\/api\/v1\/contact-groups\/([^/]+)$/.test(url.pathname)) {
         return new Response(null, { status: 204 });
       }
 
@@ -3087,6 +3128,79 @@ describe('ContactsScreen end-to-end directory integration', () => {
       });
       await deleteContactGroup(apiClient, 'grp_del', '"grp-del-v1"', stores.contacts);
       expect((await stores.contacts.readContact('cnt_fenced'))?.groupIds).toEqual(['grp_big']);
+
+      // 6) Single-book >200-contact bulk move chunks at 200 and projects chunk 1 when chunk 2 fails.
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_big_0',
+          address_book_id: 'ab_big',
+          display_name: 'Chunk One Contact',
+          first_name: 'Chunk',
+          last_name: 'One',
+          organization: '',
+          email: 'chunk1@example.com',
+          etag: '"eb0"',
+          details: [],
+        },
+        '"eb0"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_big_200',
+          address_book_id: 'ab_big',
+          display_name: 'Chunk Two Contact',
+          first_name: 'Chunk',
+          last_name: 'Two',
+          organization: '',
+          email: 'chunk2@example.com',
+          etag: '"eb200"',
+          details: [],
+        },
+        '"eb200"',
+      );
+      const singleBookBatch = Array.from({ length: 205 }, (_, i) =>
+        makeContact({
+          id: `cnt_big_${i}`,
+          address_book_id: 'ab_big',
+          etag: `"eb${i}"`,
+        }),
+      );
+      await expect(
+        runBulkCopyOrMove(apiClient, 'move', singleBookBatch, 'ab_dest', stores.contacts),
+      ).rejects.toThrow();
+      expect(seenSingleBookChunkSizes).toEqual([200, 5]);
+      expect((await stores.contacts.readContact('cnt_big_0'))?.addressBookId).toBe('ab_dest');
+      expect((await stores.contacts.readContact('cnt_big_200'))?.addressBookId).toBe('ab_big');
+
+      // 7) Pre-request fetchToken prevents mid-flight group deletes from being undone by updateContactGroupMembership or runBulkAddToGroup.
+      onGroupPatchEntered = async () => {
+        await deleteContactGroup(apiClient, 'grp_race_single', '"grp-race-v1"', stores.contacts);
+      };
+      await updateContactGroupMembership(
+        apiClient,
+        { id: 'grp_race_single', etag: '"grp-race-v1"', address_book_id: 'ab_ok' },
+        'add',
+        'cnt_fenced',
+        stores.contacts,
+      );
+      expect((await stores.contacts.readContact('cnt_fenced'))?.groupIds).toEqual(['grp_big']);
+      expect(await stores.search.searchContacts('Fenced', { groupId: 'grp_race_single' })).toEqual(
+        [],
+      );
+
+      onGroupPatchEntered = async () => {
+        await deleteContactGroup(apiClient, 'grp_race_bulk', '"grp-race-v1"', stores.contacts);
+      };
+      await runBulkAddToGroup(
+        apiClient,
+        { id: 'grp_race_bulk', etag: '"grp-race-v1"', address_book_id: 'ab_ok' },
+        ['cnt_fenced'],
+        stores.contacts,
+      );
+      expect((await stores.contacts.readContact('cnt_fenced'))?.groupIds).toEqual(['grp_big']);
+      expect(await stores.search.searchContacts('Fenced', { groupId: 'grp_race_bulk' })).toEqual(
+        [],
+      );
     } finally {
       for (const fn of [...teardownCallbacks].reverse()) {
         await fn();

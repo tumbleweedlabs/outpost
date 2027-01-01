@@ -1317,12 +1317,12 @@ export function ContactsScreen({
         setSelectedIds(new Set());
         await invalidateContactsQueries(queryClient);
       } catch (err) {
-        if (anyMoved) {
-          await invalidateContactsQueries(queryClient);
-        }
         const message = getErrorMessage(err);
         setDrawerError(message);
         showToast({ message, tone: 'error' });
+        if (anyMoved) {
+          await invalidateContactsQueries(queryClient).catch(() => undefined);
+        }
       } finally {
         setMutationBusy(false);
       }
@@ -1354,12 +1354,12 @@ export function ContactsScreen({
         setSelectedIds(new Set());
         await invalidateContactsQueries(queryClient);
       } catch (err) {
-        if (anyAdded) {
-          await invalidateContactsQueries(queryClient);
-        }
         const message = getErrorMessage(err);
         setDrawerError(message);
         showToast({ message, tone: 'error' });
+        if (anyAdded) {
+          await invalidateContactsQueries(queryClient).catch(() => undefined);
+        }
       } finally {
         setMutationBusy(false);
       }

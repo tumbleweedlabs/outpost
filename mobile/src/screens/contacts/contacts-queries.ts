@@ -928,6 +928,14 @@ export async function runBulkDelete(
   return totalCount;
 }
 
+function readResponseBodyEtag(data: unknown): string | null {
+  if (typeof data !== 'object' || data === null || !('etag' in data)) {
+    return null;
+  }
+  const raw = (data as { readonly etag?: unknown }).etag;
+  return typeof raw === 'string' && raw.length > 0 ? raw : null;
+}
+
 export async function runBulkAddToGroup(
   apiClient: OutpostApiClient,
   group: Pick<GroupSummary, 'id' | 'etag'> & Partial<Pick<GroupSummary, 'address_book_id'>>,
@@ -951,8 +959,9 @@ export async function runBulkAddToGroup(
         headers: { 'If-Match': currentEtag },
         body: { add_contact_ids: [...chunk] },
       });
-      requireData(res);
-      currentEtag = res.response.headers.get('ETag') ?? currentEtag;
+      const updated = requireData(res);
+      currentEtag =
+        res.response.headers.get('ETag') ?? readResponseBodyEtag(updated) ?? currentEtag;
       addedIds.push(...chunk);
       options?.onChunkAdded?.(chunk);
     }
