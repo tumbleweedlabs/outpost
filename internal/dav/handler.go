@@ -186,7 +186,7 @@ func (h *Handler) httpsAllowed(r *http.Request) bool {
 		return true
 	}
 	cfg := h.config()
-	if cfg == nil || !cfg.HTTPSEnforced() {
+	if cfg == nil {
 		return true
 	}
 	if cfg.InLimitedHTTPState() {

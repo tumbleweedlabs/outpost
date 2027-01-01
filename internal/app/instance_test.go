@@ -270,48 +270,56 @@ func assertOpenAPIEndpointsLive(t *testing.T, ti *testutil.TestInstance) {
 	}
 }
 
-func TestNonLoopbackHTTPWarningAndBannerSignal(t *testing.T) {
+func TestNonLoopbackHTTPLimitedStateAndDeprecatedEnforcementWarning(t *testing.T) {
 	t.Parallel()
 
-	// Warn mode (default): non-loopback http:// emits startup warning about next release and guidance.
-	// HTTPS and loopback false cases are covered in internal/config (TestPublicURLSchemeHelpers)
-	// and TestInstanceDefaultRoutingSPAAndConfigReload.
-	tiWarn := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
+	// Mandatory HTTPS enforcement: non-loopback http:// always boots into a
+	// limited state, keeps insecure_http_warning=false for /api/v1 compatibility,
+	// reports sign_in_refused_reason=public_url_not_https, and logs the limited-state warning.
+	tiLimited := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
 		"OUTPOST_PUBLIC_URL": "http://outpost.lan:8080",
 	}))
-	metaWarn := fetchMeta(t, tiWarn)
-	if !metaWarn.InsecureHTTPWarning {
-		t.Fatal("expected insecure_http_warning=true for http://outpost.lan:8080")
+	metaLimited := fetchMeta(t, tiLimited)
+	if metaLimited.InsecureHTTPWarning {
+		t.Fatal("expected insecure_http_warning=false now that HTTPS enforcement is mandatory")
 	}
-	warnLogs := tiWarn.Logs.String()
+	if metaLimited.SignInRefusedReason != httpapi.HTTPSRefusedReasonPublicURLNotHTTPS {
+		t.Fatalf("sign_in_refused_reason = %q, want %q", metaLimited.SignInRefusedReason, httpapi.HTTPSRefusedReasonPublicURLNotHTTPS)
+	}
+	limitedLogs := tiLimited.Logs.String()
 	for _, want := range []string{
 		`"level":"WARN"`,
-		`"insecure_http_warning":true`,
-		`"https_enforcement":"warn"`,
-		"next release will refuse plain-HTTP sign-in",
-		"OUTPOST_TRUSTED_PROXIES",
-		"OUTPOST_HTTPS_ENFORCEMENT=enforce",
-	} {
-		if !strings.Contains(warnLogs, want) {
-			t.Fatalf("warn startup log missing %q:\n%s", want, warnLogs)
-		}
-	}
-
-	// Enforce mode: non-loopback http:// still boots into a limited state and logs refusal clearly.
-	tiEnforce := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
-		"OUTPOST_PUBLIC_URL":        "http://outpost.lan:8080",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
-	}))
-	enforceLogs := tiEnforce.Logs.String()
-	for _, want := range []string{
-		`"level":"WARN"`,
-		`"https_enforcement":"enforce"`,
 		`"limited_http_state":true`,
 		"limited state refusing sign-in, authenticated requests, and Share Links",
 		"OUTPOST_PUBLIC_URL is changed to https://",
 	} {
-		if !strings.Contains(enforceLogs, want) {
-			t.Fatalf("enforce startup log missing %q:\n%s", want, enforceLogs)
+		if !strings.Contains(limitedLogs, want) {
+			t.Fatalf("limited startup log missing %q:\n%s", want, limitedLogs)
+		}
+	}
+	if strings.Contains(limitedLogs, "deprecated and ignored") {
+		t.Fatalf("unexpected deprecation warning when OUTPOST_HTTPS_ENFORCEMENT is unset:\n%s", limitedLogs)
+	}
+
+	// Setting deprecated OUTPOST_HTTPS_ENFORCEMENT=warn still boots and enforces HTTPS,
+	// and logs a startup deprecation warning.
+	tiDeprecated := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
+		"OUTPOST_PUBLIC_URL":        "http://outpost.lan:8080",
+		"OUTPOST_HTTPS_ENFORCEMENT": "warn",
+	}))
+	metaDeprecated := fetchMeta(t, tiDeprecated)
+	if metaDeprecated.InsecureHTTPWarning || metaDeprecated.SignInRefusedReason != httpapi.HTTPSRefusedReasonPublicURLNotHTTPS {
+		t.Fatalf("deprecated warn env meta = %+v, want insecure_http_warning=false and public_url_not_https", metaDeprecated)
+	}
+	depLogs := tiDeprecated.Logs.String()
+	for _, want := range []string{
+		`"level":"WARN"`,
+		"OUTPOST_HTTPS_ENFORCEMENT / [security] https_enforcement is deprecated and ignored",
+		`"source":"env"`,
+		`"configured_value":"warn"`,
+	} {
+		if !strings.Contains(depLogs, want) {
+			t.Fatalf("deprecated env startup log missing %q:\n%s", want, depLogs)
 		}
 	}
 }

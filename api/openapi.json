@@ -7885,7 +7885,7 @@
             "type": "boolean"
           },
           "enforcement": {
-            "description": "Effective OUTPOST_HTTPS_ENFORCEMENT policy (warn or enforce).",
+            "description": "Effective HTTPS enforcement policy (always enforce).",
             "enum": [
               "warn",
               "enforce"
@@ -14796,7 +14796,7 @@
             "type": "boolean"
           },
           "insecure_http_warning": {
-            "description": "True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host in Warn mode; always false when HTTPS enforcement is active.",
+            "description": "Deprecated; always false now that HTTPS enforcement is mandatory. Retained for /api/v1 contract compatibility.",
             "type": "boolean"
           },
           "instance_name": {
@@ -69528,7 +69528,7 @@
         ]
       },
       "put": {
-        "description": "Idempotently upserts dismissals with revision and optional OS notification_tag, rejects non-dismissible admin:insecure-http, and emits item.changed events across open devices.",
+        "description": "Idempotently upserts dismissals with revision and optional OS notification_tag, rejects non-dismissible system alerts, and emits item.changed events across open devices.",
         "operationId": "upsertMyNotificationDismissals",
         "requestBody": {
           "content": {
@@ -70890,7 +70890,7 @@
     },
     "/api/v1/meta": {
       "get": {
-        "description": "Returns unauthenticated Instance version, display name, login modes, OAuth 2.0 PKCE endpoints, insecure HTTP warning state, and request-scoped HTTPS refusal signals.",
+        "description": "Returns unauthenticated Instance version, display name, login modes, OAuth 2.0 PKCE endpoints, and request-scoped HTTPS refusal signals.",
         "operationId": "getMeta",
         "responses": {
           "200": {

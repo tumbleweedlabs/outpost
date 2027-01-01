@@ -85,7 +85,7 @@ async function waitForStableBox(target: Locator) {
     .toBe(true);
 }
 
-test('keeps the Master Key banner inline, makes Insecure HTTP non-dismissible in the bell and permanent inside /admin/*, and fits phone viewports', async ({
+test('keeps the Master Key banner inline, persists dismiss/restore in the bell, and fits phone viewports', async ({
   page,
   context,
   origin,
@@ -96,7 +96,6 @@ test('keeps the Master Key banner inline, makes Insecure HTTP non-dismissible in
   await page.goto('/drive');
   // Critical Admin Master Key backup notice remains inline, never hidden in the bell.
   await expect(page.getByTestId('master-key-notice')).toBeVisible();
-  await expect(page.getByTestId('insecure-http-notice')).toHaveCount(0);
 
   const bell = page.getByTestId('notification-bell');
   await expect(bell).toBeVisible();
@@ -111,111 +110,57 @@ test('keeps the Master Key banner inline, makes Insecure HTTP non-dismissible in
   await expect(popover).toHaveCount(0);
   await expect(bell).toBeFocused();
 
-  // Insecure-HTTP warning appears in the bell (non-dismissible) and as a permanent banner inside /admin/* only.
-  await page.route(origin + '/api/v1/meta', async (route) => {
-    const upstream = await route.fetch();
-    const json = (await upstream.json()) as Record<string, unknown>;
-    await route.fulfill({ response: upstream, json: { ...json, insecure_http_warning: true } });
+  // Dismissible sync alert works end-to-end across reloads and restores via Show dismissed.
+  await page.route(origin + '/api/v1/sync/connections*', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    await route.fulfill({
+      status: 200,
+      json: {
+        items: [
+          {
+            id: 'conn_mixed',
+            kind: 'google',
+            calendar_id: '',
+            name: 'Google Calendar',
+            origin: 'https://www.googleapis.com',
+            state: 'reauthorization_required',
+            detail: 'Token revoked',
+            refreshable: false,
+          },
+        ],
+      },
+    });
   });
 
   try {
     await page.reload();
     await expect(page.getByTestId('master-key-notice')).toBeVisible();
-    await expect(page.getByTestId('insecure-http-notice')).toHaveCount(0);
     await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
     await expect(bell).toHaveAccessibleName('Notifications (1 active)');
 
     await bell.click();
-    const adminGroup = popover.getByTestId('notifications-group-admin');
-    await expect(adminGroup).toBeVisible();
-    const httpItem = adminGroup.getByTestId('notification-insecure-http');
-    await expect(httpItem).toContainText('Insecure HTTP');
-    await expect(httpItem).toContainText('next release');
-    await expect(httpItem).toContainText('OUTPOST_PUBLIC_URL');
-    await expect(popover.getByRole('button', { name: 'Dismiss Insecure HTTP' })).toHaveCount(0);
+    await expect(popover.getByTestId('notification-sync-conn_mixed')).toBeVisible();
+    await popover.getByRole('button', { name: 'Dismiss all' }).click();
+
+    await expect(popover.getByTestId('notification-sync-conn_mixed')).toHaveCount(0);
     await expect(popover.getByRole('button', { name: 'Dismiss all' })).toHaveCount(0);
+    await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
+    await expect(bell).toHaveAccessibleName('Notifications');
+    await page.keyboard.press('Escape');
 
-    // Server also rejects direct PUT /api/v1/me/notifications/dismissals for admin:insecure-http.
-    const rejectInsecureHTTP = await context.request.put(
-      origin + '/api/v1/me/notifications/dismissals',
-      {
-        headers: { Origin: origin },
-        data: { items: [{ item_id: 'admin:insecure-http', revision: 'insecure-http' }] },
-      },
-    );
-    expect(rejectInsecureHTTP.status()).toBe(422);
+    await page.reload();
+    await expect(bell).toHaveAccessibleName('Notifications');
 
-    await httpItem.getByRole('link').click();
-    await expect(page).toHaveURL(origin + '/admin/system');
-    await expect(popover).toHaveCount(0);
-
-    // Inside /admin/*, the permanent non-dismissible Insecure HTTP banner is visible.
-    const adminBanner = page.getByTestId('insecure-http-notice');
-    await expect(adminBanner).toBeVisible();
-    await expect(adminBanner).toContainText('Insecure HTTP');
-    await expect(adminBanner.getByRole('button')).toHaveCount(0);
-
-    // Alongside a dismissible alert, "Dismiss all" clears only dismissible items, leaving Insecure HTTP active,
-    // while per-device dismissal + restore continues working for dismissible alerts across reloads.
-    await page.route(origin + '/api/v1/sync/connections*', async (route) => {
-      if (route.request().method() !== 'GET') return route.fallback();
-      await route.fulfill({
-        status: 200,
-        json: {
-          items: [
-            {
-              id: 'conn_mixed',
-              kind: 'google',
-              calendar_id: '',
-              name: 'Google Calendar',
-              origin: 'https://www.googleapis.com',
-              state: 'reauthorization_required',
-              detail: 'Token revoked',
-              refreshable: false,
-            },
-          ],
-        },
-      });
-    });
-
-    try {
-      await page.reload();
-      await expect(adminBanner).toBeVisible();
-      await expect(bell).toHaveAccessibleName('Notifications (2 active)');
-
-      await bell.click();
-      await expect(popover.getByTestId('notification-sync-conn_mixed')).toBeVisible();
-      await expect(popover.getByTestId('notification-insecure-http')).toBeVisible();
-      await expect(popover.getByRole('button', { name: 'Dismiss Insecure HTTP' })).toHaveCount(0);
-      await popover.getByRole('button', { name: 'Dismiss all' }).click();
-
-      await expect(popover.getByTestId('notification-sync-conn_mixed')).toHaveCount(0);
-      await expect(popover.getByTestId('notification-insecure-http')).toBeVisible();
-      await expect(popover.getByRole('button', { name: 'Dismiss all' })).toHaveCount(0);
-      await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
-      await expect(bell).toHaveAccessibleName('Notifications (1 active)');
-      await page.keyboard.press('Escape');
-
-      await page.reload();
-      await expect(adminBanner).toBeVisible();
-      await expect(bell).toHaveAccessibleName('Notifications (1 active)');
-
-      await bell.click();
-      await expect(popover.getByTestId('notification-insecure-http')).toBeVisible();
-      await expect(popover.getByTestId('notification-sync-conn_mixed')).toHaveCount(0);
-      await popover.getByRole('button', { name: 'Show dismissed (1)' }).click();
-      await expect(popover.getByTestId('notification-sync-conn_mixed')).toBeVisible();
-      await expect(popover.getByTestId('notification-insecure-http')).toBeVisible();
-      await expect(bell).toHaveAccessibleName('Notifications (2 active)');
-      await page.keyboard.press('Escape');
-    } finally {
-      await page.unroute(origin + '/api/v1/sync/connections*');
-    }
+    await bell.click();
+    await expect(popover.getByTestId('notification-sync-conn_mixed')).toHaveCount(0);
+    await popover.getByRole('button', { name: 'Show dismissed (1)' }).click();
+    await expect(popover.getByTestId('notification-sync-conn_mixed')).toBeVisible();
+    await expect(bell).toHaveAccessibleName('Notifications (1 active)');
+    await page.keyboard.press('Escape');
 
     // On a 390px phone viewport, both the bell button and popover stay within bounds with no sideways overflow.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/calendar');
-    await expect(page.getByTestId('insecure-http-notice')).toHaveCount(0);
     await expect(bell).toBeVisible();
     const bellBox = (await bell.boundingBox())!;
     expect(bellBox.x).toBeGreaterThanOrEqual(0);
@@ -232,7 +177,7 @@ test('keeps the Master Key banner inline, makes Insecure HTTP non-dismissible in
     expect(popBox.x).toBeGreaterThanOrEqual(0);
     expect(popBox.x + popBox.width).toBeLessThanOrEqual(390);
   } finally {
-    await page.unroute(origin + '/api/v1/meta');
+    await page.unroute(origin + '/api/v1/sync/connections*');
   }
 });
 

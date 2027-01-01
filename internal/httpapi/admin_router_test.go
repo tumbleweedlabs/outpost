@@ -54,6 +54,7 @@ func TestRequireAdminMiddlewareEnforcesAuthAndRole(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/events", nil)
+			req.RemoteAddr = "127.0.0.1:12345"
 			if tc.token != "" {
 				req.Header.Set("X-Test-Token", tc.token)
 			}

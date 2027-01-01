@@ -1012,9 +1012,9 @@ func TestDAVHTTPSEnforcement(t *testing.T) {
 		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1",
 		"OUTPOST_HTTPS_ENFORCEMENT": config.HTTPSEnforcementEnforce,
 	})
-	warnHTTPCfg := resolveCfg(map[string]string{
+	deprecatedWarnHTTPCfg := resolveCfg(map[string]string{
 		"OUTPOST_PUBLIC_URL":        "http://outpost.lan:8080",
-		"OUTPOST_HTTPS_ENFORCEMENT": config.HTTPSEnforcementWarn,
+		"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 	})
 
 	const propfindRoot = `<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>`
@@ -1171,22 +1171,22 @@ func TestDAVHTTPSEnforcement(t *testing.T) {
 			wantStatus: http.StatusForbidden,
 		},
 		{
-			name:       "warn mode allows plain HTTP Basic",
-			cfg:        warnHTTPCfg,
+			name:       "deprecated warn env still refuses plain HTTP Basic",
+			cfg:        deprecatedWarnHTTPCfg,
 			method:     "PROPFIND",
 			path:       dav.RootPath,
 			remoteAddr: "203.0.113.10:54321",
 			authMode:   "basic",
-			wantStatus: http.StatusMultiStatus,
+			wantStatus: http.StatusForbidden,
 		},
 		{
-			name:       "warn mode allows plain HTTP Bearer",
-			cfg:        warnHTTPCfg,
+			name:       "deprecated warn env still refuses plain HTTP Bearer",
+			cfg:        deprecatedWarnHTTPCfg,
 			method:     "PROPFIND",
 			path:       dav.RootPath,
 			remoteAddr: "203.0.113.10:54321",
 			authMode:   "bearer",
-			wantStatus: http.StatusMultiStatus,
+			wantStatus: http.StatusForbidden,
 		},
 	}
 

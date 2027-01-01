@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useAdminMobilePush, type AdminMobilePushStatus } from '../admin/mobile-push-queries';
 import { useInstanceUsage, warningCounts } from '../admin/storage-queries';
 import { apiClient } from '../api/client';
-import { instanceQuery, preferencesQuery, useCapabilities } from '../api/queries';
+import { preferencesQuery, useCapabilities } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import {
@@ -389,27 +389,6 @@ export function buildAdminMobilePushNotifications(
   }
 
   return items;
-}
-
-export function buildAdminSystemNotifications(instance?: {
-  insecure_http_warning?: boolean;
-}): NotificationItem[] {
-  if (!instance?.insecure_http_warning) return [];
-  return [
-    {
-      id: 'admin:insecure-http',
-      revision: 'insecure-http',
-      group: 'admin',
-      tone: 'warn',
-      title: 'Insecure HTTP',
-      detail:
-        'The next release of Outpost will refuse plain-HTTP sign-in. Set OUTPOST_PUBLIC_URL to https:// behind a TLS reverse proxy with OUTPOST_TRUSTED_PROXIES (or direct TLS), or test early with OUTPOST_HTTPS_ENFORCEMENT=enforce.',
-      actionLabel: 'System overview',
-      destination: { to: '/admin/system' },
-      testID: 'notification-insecure-http',
-      dismissible: false,
-    },
-  ];
 }
 
 export function buildMailSyncNotifications(accounts?: MailAccount[]): NotificationItem[] {
@@ -807,7 +786,6 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
   const isLeader = useIsSyncLeader();
   const { data: capabilities } = useCapabilities(userID);
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  const instance = useQuery({ ...instanceQuery, enabled: isAdmin });
   const workspaceStorage = useStorageUsage(userID);
   const adminStorage = useInstanceUsage(userID, isAdmin);
   const adminMobilePush = useAdminMobilePush(userID, isAdmin);
@@ -867,7 +845,6 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
       ...buildSyncConnectionNotifications(syncConnections.data),
       ...buildWorkspaceStorageNotifications(workspaceStorage.data),
       ...(isAdmin ? buildAdminStorageNotifications(adminStorage.data) : []),
-      ...(isAdmin ? buildAdminSystemNotifications(instance.data) : []),
       ...(isAdmin ? buildAdminMobilePushNotifications(adminMobilePush.data) : []),
     ],
     [
@@ -883,7 +860,6 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
       workspaceStorage.data,
       isAdmin,
       adminStorage.data,
-      instance.data,
       adminMobilePush.data,
     ],
   );

@@ -906,7 +906,7 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 	// - Direct TLS (r.TLS != nil) succeeds with 200
 	t.Run("direct_tls_and_untrusted_proxy_rejection", func(t *testing.T) {
 		t.Parallel()
-		f := newSingleUserFixture(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
+		f := newSingleUserFixture(t, testutil.WithEnv(map[string]string{
 			"OUTPOST_PUBLIC_URL": "https://outpost.example.com/",
 		}))
 		const pub = "https://outpost.example.com"
@@ -924,14 +924,17 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 			"resource":      {pub + "/mcp"},
 		}
 
+		plainSrv := httptest.NewServer(f.ti.Instance.Handler())
+		t.Cleanup(plainSrv.Close)
+
 		// Plain HTTP with spoofed X-Forwarded-Proto: https MUST be rejected (403) and MUST NOT consume the code.
-		spoofReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ti.URL+auth.OAuthTokenPath, strings.NewReader(form.Encode()))
+		spoofReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, plainSrv.URL+auth.OAuthTokenPath, strings.NewReader(form.Encode()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		spoofReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		spoofReq.Header.Set("X-Forwarded-Proto", "https")
-		spoofResp, err := f.ti.Client.Do(spoofReq)
+		spoofResp, err := plainSrv.Client().Do(spoofReq)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -941,15 +944,12 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 		}
 
 		// Direct TLS (r.TLS != nil) succeeds and exchanges the unconsumed code.
-		tlsSrv := httptest.NewTLSServer(f.ti.Instance.Handler())
-		t.Cleanup(tlsSrv.Close)
-
-		tlsReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, tlsSrv.URL+auth.OAuthTokenPath, strings.NewReader(form.Encode()))
+		tlsReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ti.URL+auth.OAuthTokenPath, strings.NewReader(form.Encode()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		tlsReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		tlsResp, err := tlsSrv.Client().Do(tlsReq)
+		tlsResp, err := f.ti.Client.Do(tlsReq)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -972,9 +972,9 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 			"client_id":     {clientID},
 			"refresh_token": {tok.Refresh},
 		}
-		plainRefreshReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ti.URL+auth.OAuthTokenPath, strings.NewReader(refreshForm.Encode()))
+		plainRefreshReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, plainSrv.URL+auth.OAuthTokenPath, strings.NewReader(refreshForm.Encode()))
 		plainRefreshReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		plainRefreshResp, err := f.ti.Client.Do(plainRefreshReq)
+		plainRefreshResp, err := plainSrv.Client().Do(plainRefreshReq)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -983,9 +983,9 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 			t.Fatalf("plain HTTP MCP refresh = %d, want 403", plainRefreshResp.StatusCode)
 		}
 
-		tlsRefreshReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, tlsSrv.URL+auth.OAuthTokenPath, strings.NewReader(refreshForm.Encode()))
+		tlsRefreshReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ti.URL+auth.OAuthTokenPath, strings.NewReader(refreshForm.Encode()))
 		tlsRefreshReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		tlsRefreshResp, err := tlsSrv.Client().Do(tlsRefreshReq)
+		tlsRefreshResp, err := f.ti.Client.Do(tlsRefreshReq)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -998,7 +998,7 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 	// Subtest 2: Trusted proxy X-Forwarded-Proto: https allowed vs http rejected, plus shared 30/5m IP limiter.
 	t.Run("trusted_proxy_https_and_shared_ip_rate_limiter", func(t *testing.T) {
 		t.Parallel()
-		f := newSingleUserFixture(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
+		f := newSingleUserFixture(t, testutil.WithEnv(map[string]string{
 			"OUTPOST_PUBLIC_URL":      "https://outpost.example.com",
 			"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32,::1/128",
 		}))
@@ -1008,9 +1008,12 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 
 		code, _ := authorizeMCPOAuthCode(t, f.ti, f.aliceCookie, pub, clientID, redirectURI, "mcp", pub+"/mcp", "st-proxy")
 
+		plainSrv := httptest.NewServer(f.ti.Instance.Handler())
+		t.Cleanup(plainSrv.Close)
+
 		postToken := func(form url.Values, proto, xff string) *http.Response {
 			t.Helper()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ti.URL+auth.OAuthTokenPath, strings.NewReader(form.Encode()))
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, plainSrv.URL+auth.OAuthTokenPath, strings.NewReader(form.Encode()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1021,7 +1024,7 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 			if xff != "" {
 				req.Header.Set("X-Forwarded-For", xff)
 			}
-			res, err := f.ti.Client.Do(req)
+			res, err := plainSrv.Client().Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1094,19 +1097,14 @@ func TestMCPOAuthHTTPSEnforcementAndSharedIPRateLimiter(t *testing.T) {
 	// Subtest 3: Non-loopback http:// PublicURL rejects plain HTTP MCP token exchanges.
 	t.Run("non_loopback_http_public_url_rejected", func(t *testing.T) {
 		t.Parallel()
-		f := newSingleUserFixture(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
+		ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
 			"OUTPOST_PUBLIC_URL": "http://outpost.example.com",
 		}))
-		const pub = "http://outpost.example.com"
-		enableInstanceAndUserMCP(t, f, map[string]string{"Origin": pub})
-		seedRegisteredMCPOAuthClient(t, f.ti, clientID, "Insecure Host Assistant", []string{redirectURI}, []string{"authorization_code", "refresh_token"})
-
-		code, _ := authorizeMCPOAuthCode(t, f.ti, f.aliceCookie, pub, clientID, redirectURI, "mcp", pub+"/mcp", "st-http")
-		res, err := f.ti.Client.PostForm(f.ti.URL+auth.OAuthTokenPath, url.Values{
+		res, err := ti.Client.PostForm(ti.URL+auth.OAuthTokenPath, url.Values{
 			"grant_type":    {"authorization_code"},
 			"client_id":     {clientID},
 			"redirect_uri":  {redirectURI},
-			"code":          {code},
+			"code":          {"dummy-code"},
 			"code_verifier": {oauthVerifier},
 		})
 		if err != nil {

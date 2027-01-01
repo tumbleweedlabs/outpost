@@ -4,16 +4,13 @@
  *   generated Master Key. Its details (where the file is, how to store it,
  *   download, confirm) open in a dialog. Hiding the reminder lasts until the
  *   next sign-in; confirming the backup ends it for good.
- * - InsecureHTTPNotice: a permanent, non-dismissible warning banner inside
- *   /admin/* whenever OUTPOST_PUBLIC_URL uses non-loopback plain HTTP
- *   (GET /api/v1/meta reports insecure_http_warning: true), paired with the
- *   non-dismissible Notification Bell alert.
+ * - HTTPSProxyDiagnosticNotice: Admin General & System Overview diagnostic
+ *   card surfacing untrusted reverse proxy or non-loopback plain HTTP config.
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, TriangleAlert, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { apiClient } from '../api/client';
-import { instanceQuery } from '../api/queries';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ActionError, useAction } from '../account/controls';
@@ -26,35 +23,12 @@ import './notices.css';
 export type HTTPSProxyDiagnostic = components['schemas']['HTTPSProxyDiagnostic'];
 
 const diagnosticTokens =
-  /(OUTPOST_TRUSTED_PROXIES|OUTPOST_PUBLIC_URL|OUTPOST_HTTPS_ENFORCEMENT=enforce|X-Forwarded-Proto: https|tls\.cert_file|tls\.key_file|(?:https|http):\/\/(?=\s|$))/;
+  /(OUTPOST_TRUSTED_PROXIES|OUTPOST_PUBLIC_URL|X-Forwarded-Proto: https|tls\.cert_file|tls\.key_file|(?:https|http):\/\/(?=\s|$))/;
 
 function renderDiagnosticText(text: string) {
   return text
     .split(diagnosticTokens)
     .map((part, index) => (index % 2 === 1 ? <code key={index}>{part}</code> : part));
-}
-
-export function InsecureHTTPNotice() {
-  const { data: instance } = useQuery(instanceQuery);
-  if (!instance?.insecure_http_warning) return null;
-  return (
-    <aside
-      className="shell-notice insecure-http-notice"
-      aria-label="Insecure HTTP"
-      data-testid="insecure-http-notice"
-    >
-      <TriangleAlert size={18} aria-hidden="true" />
-      <div>
-        <strong>Insecure HTTP</strong>
-        <p>
-          The next release of Outpost will refuse plain-HTTP sign-in and authenticated requests. Set{' '}
-          <code>OUTPOST_PUBLIC_URL</code> to an <code>https://</code> address behind a TLS reverse
-          proxy with <code>OUTPOST_TRUSTED_PROXIES</code>, or configure direct TLS. You can test
-          enforcement early with <code>OUTPOST_HTTPS_ENFORCEMENT=enforce</code>.
-        </p>
-      </div>
-    </aside>
-  );
 }
 
 export function HTTPSProxyDiagnosticNotice({
@@ -96,8 +70,7 @@ export function HTTPSProxyDiagnosticNotice({
         </p>
         {diagnostic.public_url && (
           <p className="admin-https-diagnostic-meta">
-            Public URL: <code>{diagnostic.public_url}</code> · Enforcement:{' '}
-            {diagnostic.enforcement === 'enforce' ? 'Enforce' : 'Warn'}
+            Public URL: <code>{diagnostic.public_url}</code> · Enforcement: Enforce
           </p>
         )}
       </div>

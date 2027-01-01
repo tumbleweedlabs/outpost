@@ -1365,21 +1365,20 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 		wantReportOK  bool
 	}{
 		{
-			name: "https without direct TLS or trusted_proxies warns in warn mode (MCP disabled)",
+			name: "https without direct TLS or trusted_proxies fails even with deprecated warn env (MCP disabled)",
 			env: map[string]string{
 				"OUTPOST_PUBLIC_URL":        "https://cloud.example.test",
 				"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 			},
-			wantStatus:    doctor.StatusWarning,
-			wantMsgSubstr: []string{"OUTPOST_TRUSTED_PROXIES", "https_enforcement=warn", "next release will refuse"},
+			wantStatus:    doctor.StatusFail,
+			wantMsgSubstr: []string{"OUTPOST_TRUSTED_PROXIES", "https_enforcement=enforce", "untrusted plain HTTP", "refuse sign-in"},
 			wantFixSubstr: []string{"OUTPOST_TRUSTED_PROXIES", "X-Forwarded-Proto: https"},
-			wantReportOK:  true,
+			wantReportOK:  false,
 		},
 		{
-			name: "https without direct TLS or trusted_proxies fails in enforce mode (MCP disabled)",
+			name: "https without direct TLS or trusted_proxies fails by default (MCP disabled)",
 			env: map[string]string{
-				"OUTPOST_PUBLIC_URL":        "https://cloud.example.test",
-				"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+				"OUTPOST_PUBLIC_URL": "https://cloud.example.test",
 			},
 			wantStatus:    doctor.StatusFail,
 			wantMsgSubstr: []string{"OUTPOST_TRUSTED_PROXIES", "https_enforcement=enforce", "untrusted plain HTTP", "refuse sign-in"},
@@ -1429,21 +1428,20 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 			wantReportOK:  false,
 		},
 		{
-			name: "non-loopback http warns in warn mode (MCP disabled)",
+			name: "non-loopback http fails even with deprecated warn env (MCP disabled)",
 			env: map[string]string{
 				"OUTPOST_PUBLIC_URL":        "http://192.168.1.50:8080",
 				"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 			},
-			wantStatus:    doctor.StatusWarning,
-			wantMsgSubstr: []string{"https_enforcement=warn", "next release will refuse plain-HTTP sign-in"},
-			wantFixSubstr: []string{"OUTPOST_PUBLIC_URL", "OUTPOST_TRUSTED_PROXIES", "https://"},
-			wantReportOK:  true,
+			wantStatus:    doctor.StatusFail,
+			wantMsgSubstr: []string{"limited start state", "refusing sign-in, authenticated requests, and Share Links", "https://"},
+			wantFixSubstr: []string{"OUTPOST_PUBLIC_URL", "OUTPOST_TRUSTED_PROXIES"},
+			wantReportOK:  false,
 		},
 		{
-			name: "non-loopback http fails in enforce mode limited start state (MCP disabled)",
+			name: "non-loopback http fails by default in limited start state (MCP disabled)",
 			env: map[string]string{
-				"OUTPOST_PUBLIC_URL":        "http://192.168.1.50:8080",
-				"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+				"OUTPOST_PUBLIC_URL": "http://192.168.1.50:8080",
 			},
 			wantStatus:    doctor.StatusFail,
 			wantMsgSubstr: []string{"limited start state", "refusing sign-in, authenticated requests, and Share Links", "https://"},
@@ -1537,21 +1535,10 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 			wantReportOK: false,
 		},
 		{
-			name: "https without direct TLS or trusted_proxies warns on public_url_proxy and fails mcp_transport in warn mode when MCP is enabled",
+			name: "https without direct TLS or trusted_proxies fails both checks even with deprecated warn env when MCP is enabled",
 			env: map[string]string{
 				"OUTPOST_PUBLIC_URL":        "https://cloud.example.test",
 				"OUTPOST_HTTPS_ENFORCEMENT": "warn",
-				"OUTPOST_MCP_ENABLED":       "true",
-			},
-			wantStatus:    doctor.StatusWarning,
-			wantMCPStatus: doctor.StatusFail,
-			wantReportOK:  false,
-		},
-		{
-			name: "https without direct TLS or trusted_proxies fails both checks in enforce mode when MCP is enabled",
-			env: map[string]string{
-				"OUTPOST_PUBLIC_URL":        "https://cloud.example.test",
-				"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
 				"OUTPOST_MCP_ENABLED":       "true",
 			},
 			wantStatus:    doctor.StatusFail,
@@ -1559,22 +1546,31 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 			wantReportOK:  false,
 		},
 		{
-			name: "non-loopback http warns on public_url_proxy and fails mcp_transport in warn mode when MCP is enabled",
+			name: "https without direct TLS or trusted_proxies fails both checks by default when MCP is enabled",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":  "https://cloud.example.test",
+				"OUTPOST_MCP_ENABLED": "true",
+			},
+			wantStatus:    doctor.StatusFail,
+			wantMCPStatus: doctor.StatusFail,
+			wantReportOK:  false,
+		},
+		{
+			name: "non-loopback http fails both checks even with deprecated warn env when MCP is enabled",
 			env: map[string]string{
 				"OUTPOST_PUBLIC_URL":        "http://192.168.1.50:8080",
 				"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 				"OUTPOST_MCP_ENABLED":       "true",
 			},
-			wantStatus:    doctor.StatusWarning,
+			wantStatus:    doctor.StatusFail,
 			wantMCPStatus: doctor.StatusFail,
 			wantReportOK:  false,
 		},
 		{
-			name: "non-loopback http fails both checks in enforce mode when MCP is enabled",
+			name: "non-loopback http fails both checks by default when MCP is enabled",
 			env: map[string]string{
-				"OUTPOST_PUBLIC_URL":        "http://192.168.1.50:8080",
-				"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
-				"OUTPOST_MCP_ENABLED":       "true",
+				"OUTPOST_PUBLIC_URL":  "http://192.168.1.50:8080",
+				"OUTPOST_MCP_ENABLED": "true",
 			},
 			wantStatus:    doctor.StatusFail,
 			wantMCPStatus: doctor.StatusFail,
@@ -1751,10 +1747,10 @@ func TestPublicURLAndProxyMCPFromSQLite(t *testing.T) {
 	}
 
 	report := doctor.Run(ctx, opts)
-	// General public_url_proxy diagnostic runs independently of MCP (warns in warn mode).
+	// General public_url_proxy diagnostic runs independently of MCP and fails under mandatory HTTPS enforcement.
 	pub := findCheck(t, report, "public_url_proxy")
-	if pub.Status != doctor.StatusWarning {
-		t.Fatalf("public_url_proxy = %+v, want warning in warn mode", pub)
+	if pub.Status != doctor.StatusFail {
+		t.Fatalf("public_url_proxy = %+v, want fail under mandatory HTTPS enforcement", pub)
 	}
 	// MCP-specific check still fails when DB mcp.enabled=true and proxy trust is missing.
 	mc := findCheck(t, report, "mcp_transport")
@@ -1873,7 +1869,7 @@ func TestLiveHTTPSReachability(t *testing.T) {
 		}
 	})
 
-	t.Run("wrong OUTPOST_TRUSTED_PROXIES omits HSTS and warns in warn mode", func(t *testing.T) {
+	t.Run("wrong OUTPOST_TRUSTED_PROXIES omits HSTS and fails even with deprecated warn env", func(t *testing.T) {
 		t.Parallel()
 		// Simulates a reverse proxy whose IP is not matched by OUTPOST_TRUSTED_PROXIES:
 		// TLS succeeds at the proxy, but Outpost omits Strict-Transport-Security.
@@ -1893,8 +1889,8 @@ func TestLiveHTTPSReachability(t *testing.T) {
 
 		report := doctor.Run(t.Context(), opts)
 		c := findCheck(t, report, "https_reachability")
-		if c.Status != doctor.StatusWarning || !strings.Contains(c.Message, "Strict-Transport-Security") || !strings.Contains(c.Fix, "OUTPOST_TRUSTED_PROXIES") {
-			t.Fatalf("https_reachability = %+v, want warning naming HSTS and OUTPOST_TRUSTED_PROXIES", c)
+		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, "Strict-Transport-Security") || !strings.Contains(c.Fix, "OUTPOST_TRUSTED_PROXIES") {
+			t.Fatalf("https_reachability = %+v, want fail naming HSTS and OUTPOST_TRUSTED_PROXIES", c)
 		}
 	})
 
@@ -2020,7 +2016,7 @@ func TestLiveHTTPSReachability(t *testing.T) {
 		}
 	})
 
-	t.Run("non-loopback plain HTTP live server warns in warn mode and fails in enforce mode", func(t *testing.T) {
+	t.Run("non-loopback plain HTTP live server fails under mandatory HTTPS enforcement", func(t *testing.T) {
 		t.Parallel()
 		var refused atomic.Bool
 		_, client := newDomainHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2029,29 +2025,28 @@ func TestLiveHTTPSReachability(t *testing.T) {
 				_, _ = w.Write([]byte(`{"server_version":"1.2.3","api_version":"1","sign_in_refused_reason":"public_url_not_https"}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"server_version":"1.2.3","api_version":"1","insecure_http_warning":true}`))
+			_, _ = w.Write([]byte(`{"server_version":"1.2.3","api_version":"1","insecure_http_warning":false}`))
 		}))
 
 		fix := newHealthyFixture(t)
-		warnOpts := fix.withEnv(t, map[string]string{
+		plainOpts := fix.withEnv(t, map[string]string{
 			"OUTPOST_PUBLIC_URL":        "http://192.0.2.10:8080",
 			"OUTPOST_TRUSTED_PROXIES":   "",
 			"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 		})
-		warnOpts.LiveCheck = true
-		warnOpts.PublicURLHTTPClient = client
+		plainOpts.LiveCheck = true
+		plainOpts.PublicURLHTTPClient = client
 
-		warnReport := doctor.Run(t.Context(), warnOpts)
-		wc := findCheck(t, warnReport, "https_reachability")
-		if wc.Status != doctor.StatusWarning || !strings.Contains(wc.Message, "next release will refuse") {
-			t.Fatalf("warn https_reachability = %+v, want warning mentioning next release refusal", wc)
+		plainReport := doctor.Run(t.Context(), plainOpts)
+		pc := findCheck(t, plainReport, "https_reachability")
+		if pc.Status != doctor.StatusFail || !strings.Contains(pc.Message, "limited start state") {
+			t.Fatalf("plain https_reachability = %+v, want fail reporting limited start state", pc)
 		}
 
 		refused.Store(true)
 		enforceOpts := fix.withEnv(t, map[string]string{
-			"OUTPOST_PUBLIC_URL":        "http://192.0.2.10:8080",
-			"OUTPOST_TRUSTED_PROXIES":   "",
-			"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+			"OUTPOST_PUBLIC_URL":      "http://192.0.2.10:8080",
+			"OUTPOST_TRUSTED_PROXIES": "",
 		})
 		enforceOpts.LiveCheck = true
 		enforceOpts.PublicURLHTTPClient = client

@@ -7,7 +7,6 @@ import {
   ADMIN_MOBILE_PUSH_NOTICE_PREFIX,
   buildAdminMobilePushNotifications,
   buildAdminStorageNotifications,
-  buildAdminSystemNotifications,
   buildCalendarReminderNotifications,
   buildMailApprovalNotifications,
   buildMailFollowUpNotifications,
@@ -200,25 +199,6 @@ describe('workspace notification builders', () => {
       tone: 'error',
       detail: '1 approaching · 2 reached',
     });
-  });
-
-  it('builds non-dismissible admin insecure HTTP notices', () => {
-    expect(buildAdminSystemNotifications({ insecure_http_warning: false })).toEqual([]);
-    const items = buildAdminSystemNotifications({ insecure_http_warning: true });
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({
-      id: 'admin:insecure-http',
-      group: 'admin',
-      tone: 'warn',
-      title: 'Insecure HTTP',
-      destination: { to: '/admin/system' },
-      dismissible: false,
-    });
-    expect(items[0]!.detail).toContain('next release');
-    expect(items[0]!.detail).toContain('OUTPOST_PUBLIC_URL');
-    expect(items[0]!.detail).toContain('OUTPOST_TRUSTED_PROXIES');
-    expect(items[0]!.detail).toContain('OUTPOST_HTTPS_ENFORCEMENT=enforce');
-    expect(isNotificationDismissible(items[0]!)).toBe(false);
   });
 
   it('builds Mail reconnect and error alerts with direct reconnect hash links', () => {

@@ -141,33 +141,36 @@ func seedGoogleWebhookChannel(t *testing.T, ti *testutil.TestInstance, workspace
 	}
 }
 
-func TestHTTPSEnforcementWarnDefaultVsEnforceOptIn(t *testing.T) {
+func TestHTTPSEnforcementMandatoryDefault(t *testing.T) {
 	t.Parallel()
 
-	// 1. Warn mode (default): non-loopback http:// emits insecure_http_warning=true,
-	// omits sign_in_refused_reason/https_url, and allows plain-HTTP sign-in & API calls.
-	tiWarn := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
+	// 1. Default config (without OUTPOST_HTTPS_ENFORCEMENT): non-loopback http://
+	// keeps insecure_http_warning=false for /api/v1 compatibility, reports
+	// sign_in_refused_reason=public_url_not_https, and refuses plain-HTTP setup.
+	tiLimited := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
 		"OUTPOST_PUBLIC_URL": "http://outpost.lan:8080",
 	}))
-	_, warnMeta := fetchMetaAt(t, tiWarn.Client, tiWarn.URL, nil)
-	if !warnMeta.InsecureHTTPWarning {
-		t.Fatalf("expected insecure_http_warning=true in Warn mode for non-loopback http://, got %+v", warnMeta)
+	_, limitedMeta := fetchMetaAt(t, tiLimited.Client, tiLimited.URL, nil)
+	if limitedMeta.InsecureHTTPWarning {
+		t.Fatalf("expected insecure_http_warning=false under mandatory enforcement, got %+v", limitedMeta)
 	}
-	if warnMeta.SignInRefusedReason != "" || warnMeta.HTTPSURL != "" {
-		t.Fatalf("expected empty refusal signals in Warn mode, got %+v", warnMeta)
+	if limitedMeta.SignInRefusedReason != httpapi.HTTPSRefusedReasonPublicURLNotHTTPS || limitedMeta.HTTPSURL != "" {
+		t.Fatalf("expected public_url_not_https refusal on non-loopback http://, got %+v", limitedMeta)
 	}
-	_, warnCookie := setupAdminHTTP(t, tiWarn, "admin@example.test", "admin", isolationPassword)
-	meResp, meBody := doJSONReq(t, tiWarn, http.MethodGet, "/api/v1/me", nil, warnCookie, nil)
-	assertAccountStatus(t, meResp, meBody, http.StatusOK, "")
+	setupResp, setupBody := doRawHTTP(t, tiLimited.Client, http.MethodPost, tiLimited.URL+"/api/v1/auth/setup", map[string]any{
+		"email":    "admin@example.test",
+		"username": "admin",
+		"password": isolationPassword,
+	}, nil, nil)
+	assertHTTPSRequiredProblem(t, setupResp, setupBody)
 
-	// 2. Enforce mode with https:// public URL and trusted proxy:
+	// 2. Mandatory enforcement with https:// public URL and trusted proxy:
 	// Setup + Bearer minting succeed over direct TLS, while every refused route
 	// fails with 403 https_required on plain HTTP (direct or trusted-proxy http),
 	// and every exempt route keeps answering.
 	tiEnforce := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
-		"OUTPOST_PUBLIC_URL":        "https://outpost.example.test",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+		"OUTPOST_PUBLIC_URL":      "https://outpost.example.test",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1",
 	}))
 	adminProfile, adminCookie := setupAdminHTTP(t, tiEnforce, "admin@example.test", "admin", isolationPassword)
 	adminBearer := issueAdminOAuthBearer(t, tiEnforce, adminCookie)
@@ -646,35 +649,42 @@ func TestAdminHTTPSProxyDiagnosticDecoupledFromMCP(t *testing.T) {
 		}
 	})
 
-	t.Run("MCP disabled detects untrusted proxy headers even when trusted_proxies has another IP", func(t *testing.T) {
+	t.Run("MCP disabled refuses untrusted proxy headers under mandatory enforcement", func(t *testing.T) {
 		t.Parallel()
 		ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
 			"OUTPOST_PUBLIC_URL":      "https://cloud.example.test",
 			"OUTPOST_TRUSTED_PROXIES": "10.0.0.1",
 			"OUTPOST_MCP_ENABLED":     "false",
 		}))
-		_, adminCookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
-		diag := readDiagnostic(t, ti, adminCookie, map[string]string{
+		_, meta := fetchMetaAt(t, ti.Client, ti.URL, map[string]string{
 			"X-Forwarded-Proto": "https",
 		})
-		if diag.Status != "untrusted_proxy" || !diag.Warning || !diag.UntrustedProxyDetected || diag.RequestSecure {
-			t.Fatalf("unexpected untrusted proxy diagnostic: %+v", diag)
+		if meta.SignInRefusedReason != httpapi.HTTPSRefusedReasonUntrustedProxy || meta.InsecureHTTPWarning {
+			t.Fatalf("unexpected untrusted proxy meta: %+v", meta)
 		}
+		setupResp, setupBody := doRawHTTP(t, ti.Client, http.MethodPost, ti.URL+"/api/v1/auth/setup", map[string]any{
+			"email":    "admin@example.test",
+			"username": "admin",
+			"password": isolationPassword,
+		}, nil, map[string]string{"X-Forwarded-Proto": "https"})
+		assertHTTPSRequiredProblem(t, setupResp, setupBody)
 	})
 
-	t.Run("MCP disabled reports insecure_http for non-loopback http public URL", func(t *testing.T) {
+	t.Run("MCP disabled refuses non-loopback http public URL under mandatory enforcement", func(t *testing.T) {
 		t.Parallel()
 		ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
 			"OUTPOST_PUBLIC_URL":  "http://outpost.lan:8080",
 			"OUTPOST_MCP_ENABLED": "false",
 		}))
-		_, adminCookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
-		diag := readDiagnostic(t, ti, adminCookie, nil)
-		if diag.Status != "insecure_http" || !diag.Warning {
-			t.Fatalf("unexpected insecure_http diagnostic: %+v", diag)
+		_, meta := fetchMetaAt(t, ti.Client, ti.URL, nil)
+		if meta.SignInRefusedReason != httpapi.HTTPSRefusedReasonPublicURLNotHTTPS || meta.InsecureHTTPWarning {
+			t.Fatalf("unexpected limited-state meta: %+v", meta)
 		}
-		if !strings.Contains(diag.Fix, "OUTPOST_PUBLIC_URL") {
-			t.Fatalf("expected fix to name OUTPOST_PUBLIC_URL, got %q", diag.Fix)
-		}
+		setupResp, setupBody := doRawHTTP(t, ti.Client, http.MethodPost, ti.URL+"/api/v1/auth/setup", map[string]any{
+			"email":    "admin@example.test",
+			"username": "admin",
+			"password": isolationPassword,
+		}, nil, nil)
+		assertHTTPSRequiredProblem(t, setupResp, setupBody)
 	})
 }
