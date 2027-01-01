@@ -4059,4 +4059,268 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
       }
     });
   });
+
+  describe('Slice 7: StoreSyncReconcileDelegateContext.onChunkCommitted post-commit hook (#1760)', () => {
+    it('executes registered callbacks strictly after each SQLite chunk commits in FIFO order, isolates errors, ignores stale registrations, and never fires on mid-chunk or COMMIT rollback', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // 1. Per-chunk post-commit timing, FIFO order across changes/delegates,
+        //    no re-firing across chunks, and ignoring post-chunk stale calls.
+        const events: string[] = [];
+        let capturedChunk0Register: ((cb: () => void) => void) | undefined;
+
+        const timingCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          storeDelegates: {
+            notes: async (change, ctx) => {
+              events.push(`tx:enter:${change.resource_id}`);
+              if (change.resource_id === 'nt_c0_a') {
+                capturedChunk0Register = ctx.onChunkCommitted;
+              }
+              ctx.onChunkCommitted(() => {
+                events.push(`commit:${change.resource_id}:first`);
+              });
+              ctx.onChunkCommitted(() => {
+                events.push(`commit:${change.resource_id}:second`);
+              });
+              events.push(`tx:exit:${change.resource_id}`);
+            },
+            tasks: async (change, ctx) => {
+              events.push(`tx:enter:${change.resource_id}`);
+              // Calling a stale registrar retained from chunk 0 must NOT fire in chunk 1.
+              capturedChunk0Register?.(() => {
+                events.push('commit:leaked_from_chunk0');
+              });
+              ctx.onChunkCommitted(() => {
+                events.push(`commit:${change.resource_id}`);
+              });
+              events.push(`tx:exit:${change.resource_id}`);
+            },
+          },
+        });
+
+        const timingRes = await timingCoord.reconcileSyncChanges(
+          [
+            { pillar: 'notes', resource_type: 'note_pin', resource_id: 'nt_c0_a', op: 'upsert' },
+            { pillar: 'notes', resource_type: 'note_pin', resource_id: 'nt_c0_b', op: 'delete' },
+            { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_c1', op: 'upsert' },
+          ],
+          { chunkSize: 2 },
+        );
+        expect(timingRes.ok).toBe(true);
+        expect(timingRes.chunksCommitted).toBe(2);
+        expect(events).toEqual([
+          'tx:enter:nt_c0_a',
+          'tx:exit:nt_c0_a',
+          'tx:enter:nt_c0_b',
+          'tx:exit:nt_c0_b',
+          'commit:nt_c0_a:first',
+          'commit:nt_c0_a:second',
+          'commit:nt_c0_b:first',
+          'commit:nt_c0_b:second',
+          'tx:enter:tsk_c1',
+          'tx:exit:tsk_c1',
+          'commit:tsk_c1',
+        ]);
+
+        // 2. Error isolation: a throwing callback never blocks sibling callbacks,
+        //    Drive notifications, or subsequent chunks.
+        const survivingCallbacks: string[] = [];
+        const survivingDriveUpserts: (readonly string[])[] = [];
+        const isolatedCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDriveLiveUpserts: (ids) => survivingDriveUpserts.push(ids),
+          storeDelegates: {
+            notes: async (change, ctx) => {
+              ctx.onChunkCommitted(() => {
+                throw new Error(`boom:${change.resource_id}`);
+              });
+              ctx.onChunkCommitted(() => {
+                survivingCallbacks.push(`after_throw:${change.resource_id}`);
+              });
+            },
+          },
+        });
+
+        const isolatedRes = await isolatedCoord.reconcileSyncChanges(
+          [
+            { pillar: 'notes', resource_type: 'note_pin', resource_id: 'nt_iso_1', op: 'upsert' },
+            { pillar: 'drive', resource_type: 'item', resource_id: 'drv_iso_live', op: 'upsert' },
+            { pillar: 'notes', resource_type: 'note_pin', resource_id: 'nt_iso_2', op: 'upsert' },
+          ],
+          { chunkSize: 2 },
+        );
+        expect(isolatedRes.ok).toBe(true);
+        expect(isolatedRes.chunksCommitted).toBe(2);
+        expect(survivingCallbacks).toEqual(['after_throw:nt_iso_1', 'after_throw:nt_iso_2']);
+        expect(survivingDriveUpserts).toEqual([['drv_iso_live']]);
+
+        // 3. Rollback via error thrown mid-chunk: registered callbacks never fire;
+        //    subsequent clean retry commits and invokes them once.
+        const midRollbackCalls: string[] = [];
+        let failChunk = true;
+        const midRollbackCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          storeDelegates: {
+            notes: async (change, ctx) => {
+              ctx.onChunkCommitted(() => {
+                midRollbackCalls.push(change.resource_id);
+              });
+              if (change.resource_id === 'nt_rb_2' && failChunk) {
+                throw new Error('simulated mid-chunk failure');
+              }
+            },
+          },
+        });
+
+        await expect(
+          midRollbackCoord.reconcileSyncChanges(
+            [
+              { pillar: 'notes', resource_type: 'note_pin', resource_id: 'nt_rb_1', op: 'upsert' },
+              { pillar: 'notes', resource_type: 'note_pin', resource_id: 'nt_rb_2', op: 'upsert' },
+            ],
+            { chunkSize: 2 },
+          ),
+        ).rejects.toThrow('simulated mid-chunk failure');
+        expect(midRollbackCalls).toEqual([]);
+
+        failChunk = false;
+        const retryMidRes = await midRollbackCoord.reconcileSyncChanges(
+          [
+            { pillar: 'notes', resource_type: 'note_pin', resource_id: 'nt_rb_1', op: 'upsert' },
+            { pillar: 'notes', resource_type: 'note_pin', resource_id: 'nt_rb_2', op: 'upsert' },
+          ],
+          { chunkSize: 2 },
+        );
+        expect(retryMidRes.ok).toBe(true);
+        expect(midRollbackCalls).toEqual(['nt_rb_1', 'nt_rb_2']);
+
+        // 4. Rollback on SQLite COMMIT failure (SQLITE_FULL thrown after `writeChunk`
+        //    completes): registered callbacks never fire until a real commit succeeds.
+        const commitFailErr = Object.assign(new Error('SQLITE_FULL: commit failed'), {
+          code: 'SQLITE_FULL',
+          errcode: 13,
+        });
+        let failNextCommit = false;
+        const baseDriver = createNodeSqliteDriver();
+        const commitFailDriver: SqliteDatabaseDriver = {
+          async open(filePath: string): Promise<SqliteDatabase> {
+            const inner = await baseDriver.open(filePath);
+            return {
+              path: inner.path,
+              exec: (sql) => inner.exec(sql),
+              run: (sql, params) => inner.run(sql, params),
+              getFirst: (sql, params) => inner.getFirst(sql, params),
+              getAll: (sql, params) => inner.getAll(sql, params),
+              close: () => inner.close(),
+              async transaction(fn) {
+                if (failNextCommit) {
+                  failNextCommit = false;
+                  return inner.transaction(async (tx) => {
+                    await fn(tx);
+                    throw commitFailErr;
+                  });
+                }
+                return inner.transaction(fn);
+              },
+            };
+          },
+          deleteFile: (filePath) => baseDriver.deleteFile(filePath),
+          fileSizeBytes: (filePath) => baseDriver.fileSizeBytes(filePath),
+        };
+
+        const { store: commitCache } = await openCacheDatabase({
+          dbPath: `${h.tempDir}/on-chunk-committed-rollback.db`,
+          driver: commitFailDriver,
+        });
+        try {
+          await upsertNotesOfflineText(commitCache, [
+            {
+              noteId: 'nt_commit_rb',
+              title: 'CommitRB',
+              name: 'CommitRB.md',
+              path: '/CommitRB.md',
+              content: 'hello',
+              etag: '"nc-1"',
+            },
+          ]);
+
+          const commitCore = createStoreCoreBundle({
+            ...h.ctx,
+            storage: { cache: commitCache, durable: null },
+          });
+          const committedEpochs: { readonly noteId: string; readonly epoch: number }[] = [];
+          const commitCoord = createSyncReconcileCoordinator({
+            cache: commitCore.cache,
+            queue: commitCore.queue,
+            fences: commitCore.fences,
+            storeDelegates: {
+              notes: async (change, ctx) => {
+                await ctx.tx.run('UPDATE notes_offline_text SET pinned = 1 WHERE note_id = ?', [
+                  change.resource_id,
+                ]);
+                ctx.onChunkCommitted(() => {
+                  committedEpochs.push({ noteId: change.resource_id, epoch: ctx.markEpoch });
+                });
+              },
+            },
+          });
+
+          failNextCommit = true;
+          const rbRes = await commitCoord.reconcileSyncChanges([
+            {
+              pillar: 'notes',
+              resource_type: 'note_pin',
+              resource_id: 'nt_commit_rb',
+              op: 'upsert',
+            },
+          ]);
+          expect(rbRes.ok).toBe(false);
+          expect(rbRes.stoppedReason).toBe('disk_full');
+          expect(rbRes.chunksCommitted).toBe(0);
+          expect(committedEpochs).toEqual([]);
+          // Verify SQLite rolled back the pin update too.
+          const afterRollback = await commitCache.withDatabase((db) =>
+            db.getFirst<{ readonly pinned: number }>(
+              'SELECT pinned FROM notes_offline_text WHERE note_id = ?',
+              ['nt_commit_rb'],
+            ),
+          );
+          expect(afterRollback?.pinned).toBe(0);
+
+          // Retry succeeds: SQLite commits AND callback fires with `markEpoch`.
+          const okRes = await commitCoord.reconcileSyncChanges([
+            {
+              pillar: 'notes',
+              resource_type: 'note_pin',
+              resource_id: 'nt_commit_rb',
+              op: 'upsert',
+            },
+          ]);
+          expect(okRes.ok).toBe(true);
+          expect(okRes.chunksCommitted).toBe(1);
+          expect(committedEpochs).toHaveLength(1);
+          expect(committedEpochs[0]?.noteId).toBe('nt_commit_rb');
+          expect(committedEpochs[0]?.epoch).toBeGreaterThan(0);
+          const afterCommit = await commitCache.withDatabase((db) =>
+            db.getFirst<{ readonly pinned: number }>(
+              'SELECT pinned FROM notes_offline_text WHERE note_id = ?',
+              ['nt_commit_rb'],
+            ),
+          );
+          expect(afterCommit?.pinned).toBe(1);
+        } finally {
+          await commitCache.close();
+        }
+      } finally {
+        await h.cleanup();
+      }
+    });
+  });
 });

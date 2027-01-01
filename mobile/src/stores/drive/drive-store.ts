@@ -87,6 +87,13 @@ export interface DriveReadThroughStoreDeps {
   readonly registerDriveTombstoneHook?: (hook: DriveTombstoneHook) => () => void;
   readonly registerDriveLiveUpsertHook?: (hook: DriveLiveUpsertHook) => () => void;
   readonly registerSessionTeardown?: (fn: SessionTeardownCallback) => () => void;
+  /**
+   * Optional synchronous post-commit observer invoked strictly after a replayed
+   * folder path-prefix rewrite commits updates to `notes_offline_text`,
+   * receiving the rewritten Note IDs and write token (never firing when zero
+   * Note rows changed or on transaction rollback).
+   */
+  readonly onNotePathsRewritten?: (noteIds: readonly string[], writeToken: FenceToken) => void;
   /** Optional bounded write-order tracker configuration (for deterministic testing). */
   readonly writeOrder?: CreateDriveWriteOrderTrackerOptions;
 }
@@ -200,6 +207,7 @@ export function createDriveReadThroughStore(
     core: deps.core,
     writeOrder,
     onDriveTombstones: prefetchController.notifyDriveTombstones,
+    ...(deps.onNotePathsRewritten ? { onNotePathsRewritten: deps.onNotePathsRewritten } : {}),
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   });
 

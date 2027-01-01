@@ -1,11 +1,16 @@
 /** @jest-environment node */
 import type { DriveItem } from '../../drive';
+import { openCacheDatabase } from '../../storage/cache-db';
 import { createDiskFullGuard } from '../../storage/disk-full';
+import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
+import type { SqliteDatabase, SqliteDatabaseDriver } from '../../storage/types';
+import { createStoreCoreBundle, type FenceToken } from '../core';
 import { createSyncReconcileCoordinator } from '../core/reconcile-coordinator';
 import type { StoreSyncChange } from '../core/types';
 import { createStoreCoreTestContext, type StoreCoreTestContext } from '../core/test-harness';
 import {
   createDriveProjectionOperations,
+  createDriveReadThroughStore,
   createDriveSyncReconcileDelegate,
   createDriveWriteOrderTracker,
   isCompleteDriveItem,
@@ -1788,6 +1793,351 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
         fallbackApplied: false,
       });
       expect((await readDriveTreeMetaFromStore(h3.env.core))?.complete).toBe(true);
+    });
+
+    it('invokes DriveReadThroughStoreDeps.onNotePathsRewritten strictly after commit with rewritten Note IDs and write token, isolates errors, and never fires when zero Note rows change or on rollback (#1760)', async () => {
+      const h = await setup();
+
+      // Custom driver observing exact commit completion and injecting COMMIT-time rollbacks.
+      const events: string[] = [];
+      let failNextCommitError: Error | null = null;
+      const baseDriver = createNodeSqliteDriver();
+      const observedDriver: SqliteDatabaseDriver = {
+        async open(filePath: string): Promise<SqliteDatabase> {
+          const inner = await baseDriver.open(filePath);
+          return {
+            path: inner.path,
+            exec: (sql) => inner.exec(sql),
+            run: (sql, params) => inner.run(sql, params),
+            getFirst: (sql, params) => inner.getFirst(sql, params),
+            getAll: (sql, params) => inner.getAll(sql, params),
+            close: () => inner.close(),
+            async transaction(fn) {
+              const errToThrow = failNextCommitError;
+              failNextCommitError = null;
+              const result = await inner.transaction(async (tx) => {
+                const value = await fn(tx);
+                if (errToThrow) {
+                  events.push('tx:rollback_on_commit');
+                  throw errToThrow;
+                }
+                return value;
+              });
+              events.push('tx:committed');
+              return result;
+            },
+          };
+        },
+        deleteFile: (filePath) => baseDriver.deleteFile(filePath),
+        fileSizeBytes: (filePath) => baseDriver.fileSizeBytes(filePath),
+      };
+
+      const { store: observedCache } = await openCacheDatabase({
+        dbPath: `${h.env.tempDir}/note-paths-rewritten.db`,
+        driver: observedDriver,
+      });
+      try {
+        const observedCore = createStoreCoreBundle({
+          ...h.env.ctx,
+          storage: { cache: observedCache, durable: null },
+        });
+        const observedEnv = { ...h.env, cache: observedCache, core: observedCore };
+
+        const hookCalls: {
+          readonly noteIds: readonly string[];
+          readonly writeToken: FenceToken;
+        }[] = [];
+        let shouldThrowInHook = false;
+
+        const driveStore = createDriveReadThroughStore({
+          core: observedCore,
+          apiClient: h.env.apiClient,
+          backgroundApiClient: h.env.backgroundApiClient,
+          onNotePathsRewritten: (noteIds, writeToken) => {
+            events.push(`hook:${[...noteIds].sort().join(',')}:${writeToken}`);
+            hookCalls.push({ noteIds, writeToken });
+            if (shouldThrowInHook) {
+              throw new Error('simulated note path hook error');
+            }
+          },
+        });
+
+        await runDriveFtsTransaction(observedCore, async (tx) => {
+          await upsertDriveBulkAndSearchItemsTx(tx, [
+            makeDriveItem({
+              id: 'fld_notes_root',
+              kind: 'folder',
+              name: 'NotesRoot',
+              path: '/NotesRoot',
+              size_bytes: 0,
+            }),
+            makeDriveItem({
+              id: 'fld_notes_sub',
+              parent_id: 'fld_notes_root',
+              kind: 'folder',
+              name: 'Work',
+              path: '/NotesRoot/Work',
+              size_bytes: 0,
+            }),
+            makeDriveItem({
+              id: 'drv_spec_pdf',
+              parent_id: 'fld_notes_sub',
+              name: 'Spec.pdf',
+              path: '/NotesRoot/Work/Spec.pdf',
+            }),
+            makeDriveItem({
+              id: 'fld_other',
+              kind: 'folder',
+              name: 'Other',
+              path: '/Other',
+              size_bytes: 0,
+            }),
+            makeDriveItem({
+              id: 'fld_assets_only',
+              kind: 'folder',
+              name: 'Assets',
+              path: '/Assets',
+              size_bytes: 0,
+            }),
+            makeDriveItem({
+              id: 'drv_asset_img',
+              parent_id: 'fld_assets_only',
+              name: 'Logo.png',
+              path: '/Assets/Logo.png',
+            }),
+          ]);
+          await writeCachedDriveTreeMetaTx(tx, {
+            complete: true,
+            strategy: 'recursive',
+            syncedAt: '2026-04-12T10:00:00.000Z',
+            itemCount: 6,
+          });
+        });
+
+        await seedNoteRow(observedEnv, {
+          noteId: 'nt_sub_a',
+          title: 'SubA',
+          name: 'SubA.md',
+          path: '/NotesRoot/Work/SubA.md',
+          relPath: 'Work/SubA.md',
+          parentId: 'fld_notes_sub',
+          noteFolderId: 'fld_notes_root',
+        });
+        await seedNoteRow(observedEnv, {
+          noteId: 'nt_direct_b',
+          title: 'DirectB',
+          name: 'DirectB.md',
+          path: '/NotesRoot/DirectB.md',
+          relPath: 'DirectB.md',
+          parentId: 'fld_notes_root',
+          noteFolderId: 'fld_notes_root',
+        });
+        await seedNoteRow(observedEnv, {
+          noteId: 'nt_unrelated',
+          title: 'Unrelated',
+          name: 'Unrelated.md',
+          path: '/Other/Unrelated.md',
+          relPath: 'Unrelated.md',
+          parentId: 'fld_other',
+          noteFolderId: 'fld_other',
+        });
+        // Moved-away note with stale path prefix whose `parent_id` points to `fld_other`.
+        await seedNoteRow(observedEnv, {
+          noteId: 'nt_moved_away',
+          title: 'MovedAway',
+          name: 'MovedAway.md',
+          path: '/NotesRoot/MovedAway.md',
+          relPath: 'MovedAway.md',
+          parentId: 'fld_other',
+          noteFolderId: 'fld_other',
+        });
+
+        // 1. Rollback on COMMIT failure (SQLITE_FULL) -> zero hook invocations & paths stay intact.
+        events.length = 0;
+        failNextCommitError = Object.assign(new Error('SQLITE_FULL: commit failed'), {
+          code: 'SQLITE_FULL',
+          errcode: 13,
+        });
+        const rbFullRes = await driveStore.projectReplayedItem(
+          makeDriveItem({
+            id: 'fld_notes_root',
+            kind: 'folder',
+            name: 'Journal',
+            path: '/Journal',
+            size_bytes: 0,
+          }),
+          {
+            fenceToken: driveStore.captureFenceToken(),
+            expectedGeneration: driveStore.captureGeneration(),
+          },
+        );
+        expect(rbFullRes).toMatchObject({
+          ok: false,
+          skipped: true,
+          stoppedReason: 'disk_full',
+          pathPrefixRewritten: false,
+          rewrittenNotesCount: 0,
+        });
+        expect(hookCalls).toEqual([]);
+        expect((await readNoteRow(observedEnv, 'nt_sub_a'))?.path).toBe('/NotesRoot/Work/SubA.md');
+        expect((await readNoteRow(observedEnv, 'nt_direct_b'))?.path).toBe('/NotesRoot/DirectB.md');
+
+        // 2. Rollback on non-disk-full SQLite COMMIT error -> zero hook invocations & paths stay intact.
+        events.length = 0;
+        failNextCommitError = new Error('SQLITE_BUSY: database is locked');
+        const rbBusyRes = await driveStore.projectReplayedItem(
+          makeDriveItem({
+            id: 'fld_notes_root',
+            kind: 'folder',
+            name: 'Journal',
+            path: '/Journal',
+            size_bytes: 0,
+          }),
+          {
+            fenceToken: driveStore.captureFenceToken(),
+            expectedGeneration: driveStore.captureGeneration(),
+          },
+        );
+        expect(rbBusyRes).toMatchObject({
+          ok: false,
+          skipped: false,
+          pathPrefixRewritten: false,
+          rewrittenNotesCount: 0,
+        });
+        expect(hookCalls).toEqual([]);
+        expect((await readNoteRow(observedEnv, 'nt_sub_a'))?.path).toBe('/NotesRoot/Work/SubA.md');
+
+        // 3. Successful commit -> hook fires strictly AFTER SQLite commits with exact rewritten Note IDs + writeToken.
+        events.length = 0;
+        const renameToken = driveStore.captureFenceToken();
+        const commitRes = await driveStore.projectReplayedItem(
+          makeDriveItem({
+            id: 'fld_notes_root',
+            kind: 'folder',
+            name: 'Journal',
+            path: '/Journal',
+            size_bytes: 0,
+          }),
+          {
+            fenceToken: renameToken,
+            expectedGeneration: driveStore.captureGeneration(),
+          },
+        );
+        expect(commitRes).toMatchObject({
+          ok: true,
+          pathPrefixRewritten: true,
+          rewrittenNotesCount: 2,
+          fallbackApplied: false,
+        });
+        expect(hookCalls).toHaveLength(1);
+        expect([...hookCalls[0]!.noteIds].sort()).toEqual(['nt_direct_b', 'nt_sub_a']);
+        expect(hookCalls[0]!.writeToken).toBe(renameToken);
+        // Strictly post-commit: `tx:committed` precedes the hook call.
+        expect(events).toEqual(['tx:committed', `hook:nt_direct_b,nt_sub_a:${renameToken}`]);
+        expect((await readNoteRow(observedEnv, 'nt_sub_a'))?.path).toBe('/Journal/Work/SubA.md');
+        expect((await readNoteRow(observedEnv, 'nt_direct_b'))?.path).toBe('/Journal/DirectB.md');
+        expect((await readNoteRow(observedEnv, 'nt_moved_away'))?.path).toBe(
+          '/NotesRoot/MovedAway.md',
+        );
+
+        // 4. Zero Note rows changed:
+        //    (a) folder rename containing only non-Note Drive files -> never fires
+        const assetsRes = await driveStore.projectReplayedItem(
+          makeDriveItem({
+            id: 'fld_assets_only',
+            kind: 'folder',
+            name: 'Media',
+            path: '/Media',
+            size_bytes: 0,
+          }),
+          {
+            fenceToken: driveStore.captureFenceToken(),
+            expectedGeneration: driveStore.captureGeneration(),
+          },
+        );
+        expect(assetsRes).toMatchObject({
+          ok: true,
+          pathPrefixRewritten: true,
+          rewrittenBulkCount: 1,
+          rewrittenNotesCount: 0,
+        });
+        expect(hookCalls).toHaveLength(1);
+
+        //    (b) same-path folder metadata update -> never fires
+        const samePathRes = await driveStore.projectReplayedItem(
+          makeDriveItem({
+            id: 'fld_notes_root',
+            kind: 'folder',
+            name: 'Journal',
+            path: '/Journal',
+            starred: true,
+            size_bytes: 0,
+          }),
+          {
+            fenceToken: driveStore.captureFenceToken(),
+            expectedGeneration: driveStore.captureGeneration(),
+          },
+        );
+        expect(samePathRes).toMatchObject({ ok: true, pathPrefixRewritten: false });
+        expect(hookCalls).toHaveLength(1);
+
+        //    (c) file replay -> never fires
+        const fileRes = await driveStore.projectReplayedItem(
+          makeDriveItem({
+            id: 'drv_spec_pdf',
+            parent_id: 'fld_notes_sub',
+            name: 'SpecV2.pdf',
+            path: '/Journal/Work/SpecV2.pdf',
+          }),
+          {
+            fenceToken: driveStore.captureFenceToken(),
+            expectedGeneration: driveStore.captureGeneration(),
+          },
+        );
+        expect(fileRes).toMatchObject({ ok: true, pathPrefixRewritten: false });
+        expect(hookCalls).toHaveLength(1);
+
+        // 5. Observer error isolation: a throwing `onNotePathsRewritten` never corrupts
+        //    the committed rewrite result or triggers fallback clearing `treeMeta.complete`.
+        await runDriveFtsTransaction(observedCore, async (tx) => {
+          await writeCachedDriveTreeMetaTx(tx, {
+            complete: true,
+            strategy: 'recursive',
+            syncedAt: '2026-04-12T10:00:00.000Z',
+            itemCount: 6,
+          });
+        });
+        shouldThrowInHook = true;
+        const throwToken = driveStore.captureFenceToken();
+        const throwRes = await driveStore.projectReplayedItem(
+          makeDriveItem({
+            id: 'fld_notes_sub',
+            parent_id: 'fld_notes_root',
+            kind: 'folder',
+            name: 'Projects',
+            path: '/Journal/Projects',
+            size_bytes: 0,
+          }),
+          {
+            fenceToken: throwToken,
+            expectedGeneration: driveStore.captureGeneration(),
+          },
+        );
+        expect(throwRes).toMatchObject({
+          ok: true,
+          pathPrefixRewritten: true,
+          rewrittenNotesCount: 1,
+          fallbackApplied: false,
+        });
+        expect(hookCalls).toHaveLength(2);
+        expect(hookCalls[1]).toEqual({ noteIds: ['nt_sub_a'], writeToken: throwToken });
+        expect((await readNoteRow(observedEnv, 'nt_sub_a'))?.path).toBe(
+          '/Journal/Projects/SubA.md',
+        );
+        expect((await readDriveTreeMetaFromStore(observedCore))?.complete).toBe(true);
+      } finally {
+        await observedCache.close();
+      }
     });
   });
 
