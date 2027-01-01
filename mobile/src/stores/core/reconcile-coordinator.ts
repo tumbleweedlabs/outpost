@@ -2240,9 +2240,9 @@ export function createSyncReconcileCoordinator(
         };
 
         // Phase 2: Run injected legacy bulk reconcilers OUTSIDE `serializeCacheFtsWrite`
-        // (so legacy helpers such as `reconcileDriveBulkCacheForSyncChanges`, which call
-        // `evictDriveSearchItems` internally, never deadlock the FTS lane) while still
-        // serialized on `SYNC_RECONCILE_LANE_KEY` and drained strictly before `storage.close()`.
+        // (so legacy helpers that call flat FTS eviction helpers internally never deadlock
+        // the FTS lane) while still serialized on `SYNC_RECONCILE_LANE_KEY` and drained
+        // strictly before `storage.close()`.
         if (legacyBulkReconcilers) {
           const legacyByPillar = new Map<StoreAppId, LegacySyncChangeItem[]>();
           for (const change of coalesced) {

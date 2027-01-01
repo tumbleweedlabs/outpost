@@ -881,8 +881,7 @@ function createLiveWarmupRunners(
       const prefs = await ctx.getPreferences().catch(() => null);
       const { runDriveBackgroundPrefetch } = loadDriveBackgroundPrefetch();
       const res = await runDriveBackgroundPrefetch({
-        apiClient: ctx.backgroundApiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         capabilities: ctx.getCapabilities(),
         showHidden: prefs?.show_hidden_files,
@@ -890,7 +889,11 @@ function createLiveWarmupRunners(
         signal,
       });
       return {
-        ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+        ok:
+          !res.aborted &&
+          !res.staleGeneration &&
+          !res.stoppedOnDiskFull &&
+          res.failedSteps.length === 0,
         stoppedOnDiskFull: res.stoppedOnDiskFull,
       };
     },
@@ -973,8 +976,7 @@ async function createLiveBackgroundReadPrefetchSteps(
       onPersistQueryKey: ctx.onPersistQueryKey,
     }),
     prefetchDrive: createDriveBackgroundPrefetchRunner({
-      apiClient: ctx.apiClient,
-      cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
       capabilities: ctx.capabilities,
       onPersistQueryKey: ctx.onPersistQueryKey,
@@ -1166,8 +1168,7 @@ async function runLiveInactiveTabPillarRefresh(
         })
         .map((change) => change.resource_id.trim());
       await runDriveBackgroundPrefetch({
-        apiClient: ctx.apiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         capabilities: ctx.capabilities,
         budget: 'short',

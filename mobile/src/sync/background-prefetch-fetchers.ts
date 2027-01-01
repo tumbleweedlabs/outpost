@@ -52,7 +52,7 @@ import {
 export interface BackgroundPrefetchFetcherDeps {
   readonly apiClient: OutpostApiClient;
   readonly cacheStore?: CacheStore | null;
-  readonly stores?: Pick<MobileAppStores, 'tasks'> | null;
+  readonly stores?: Pick<MobileAppStores, 'tasks' | 'drive'> | null;
   readonly queryClient?: QueryClient;
   readonly capabilities?: CapabilitySource;
 }
@@ -230,8 +230,7 @@ export function createTasksBackgroundPrefetchRunner(
 }
 
 export interface CreateDriveBackgroundPrefetchRunnerDeps {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'drive'>;
   readonly queryClient?: QueryClient;
   readonly capabilities?: CapabilitySource;
   readonly showHidden?: boolean;
@@ -240,15 +239,15 @@ export interface CreateDriveBackgroundPrefetchRunnerDeps {
 
 /**
  * Builds the `prefetchDrive` runner passed to `runBackgroundReadPrefetch`,
- * keeping screen/drive imports isolated from `background-prefetch.ts`.
+ * delegating directly to `stores.drive.prefetchBackground` through the thin
+ * snapshot-bridge adapter.
  */
 export function createDriveBackgroundPrefetchRunner(
   deps: CreateDriveBackgroundPrefetchRunnerDeps,
 ): (ctx: PrefetchPillarContext) => Promise<DriveBackgroundPrefetchResult> {
-  return (ctx) =>
-    runDriveBackgroundPrefetch({
-      apiClient: deps.apiClient,
-      cacheStore: deps.cacheStore,
+  return async (ctx) => {
+    const res = await runDriveBackgroundPrefetch({
+      stores: deps.stores,
       queryClient: deps.queryClient,
       capabilities: deps.capabilities,
       showHidden: deps.showHidden,
@@ -258,6 +257,14 @@ export function createDriveBackgroundPrefetchRunner(
       diskFullGuard: ctx.diskFullGuard,
       onPersistQueryKey: deps.onPersistQueryKey,
     });
+    if (res.failedSteps.length === 0 && res.staleGeneration) {
+      return {
+        ...res,
+        failedSteps: ['drive:stale_generation'],
+      };
+    }
+    return res;
+  };
 }
 
 export interface CreateNotesBackgroundPrefetchRunnerDeps {

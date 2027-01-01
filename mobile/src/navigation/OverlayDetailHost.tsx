@@ -43,6 +43,7 @@ import { BottomChromeInsetProvider, useResponsiveLayout } from '../layout';
 import { CALENDAR_QUERY_KEYS } from '../screens/calendar/query-keys';
 import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
 import type { CacheStore, DurableNotesStagingStore } from '../storage';
+import type { DriveReadThroughStore } from '../stores/drive';
 import type { TasksReadThroughStore } from '../stores/tasks';
 import { shadowTokenToStyle } from '../surfaces/shadows';
 import {
@@ -904,6 +905,7 @@ export interface LazyWave3OverlayRenderersOptions {
   }>;
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly driveStore?: DriveReadThroughStore | null;
   readonly notesStagingStore?: DurableNotesStagingStore | null;
   readonly isOffline?: boolean;
   readonly getIsOffline?: () => boolean;
@@ -925,6 +927,7 @@ function LazyNoteOverlayHost({
 }) {
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
+  const stores = useOptionalMobileAppStores();
   const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const queryClient = useContext(QueryClientContext);
 
@@ -932,6 +935,8 @@ function LazyNoteOverlayHost({
     options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const cacheStore =
     options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
+  const driveStore =
+    options.driveStore !== undefined ? options.driveStore : (stores?.drive ?? null);
   const notesStagingStore =
     options.notesStagingStore !== undefined
       ? options.notesStagingStore
@@ -965,12 +970,14 @@ function LazyNoteOverlayHost({
     }
     const controller = new AbortController();
     let active = true;
+    let settled = false;
 
     void resolveNoteOverlayTarget({
       target: initialTarget,
       apiClient,
       queryClient,
       cacheStore,
+      driveStore,
       notesStagingStore,
       isOffline,
       signal: controller.signal,
@@ -989,6 +996,7 @@ function LazyNoteOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        settled = true;
         setResolvedOnce(true);
         if (res.kind === 'live') {
           setResolvedState({ phase: 'note', noteId: res.noteId, title: res.title });
@@ -1080,6 +1088,7 @@ function LazyNoteOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        settled = true;
         setResolvedOnce(true);
         setResolvedState({ phase: 'offline-blocked' });
         onUpdateStatusRef.current({
@@ -1090,11 +1099,14 @@ function LazyNoteOverlayHost({
 
     return () => {
       active = false;
-      controller.abort();
+      if (!settled) {
+        controller.abort();
+      }
     };
   }, [
     apiClient,
     cacheStore,
+    driveStore,
     initialTarget,
     isOffline,
     notesStagingStore,
@@ -1191,6 +1203,7 @@ function LazyDriveOverlayHost({
 }) {
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
+  const stores = useOptionalMobileAppStores();
   const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const queryClient = useContext(QueryClientContext);
 
@@ -1198,6 +1211,8 @@ function LazyDriveOverlayHost({
     options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const cacheStore =
     options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
+  const driveStore =
+    options.driveStore !== undefined ? options.driveStore : (stores?.drive ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
@@ -1227,12 +1242,13 @@ function LazyDriveOverlayHost({
     }
     const controller = new AbortController();
     let active = true;
+    let settled = false;
 
     void resolveDriveOverlayTarget({
       target: initialTarget,
       apiClient,
       queryClient,
-      cacheStore,
+      driveStore,
       isOffline,
       signal: controller.signal,
       onCachedHit: (cached) => {
@@ -1254,6 +1270,7 @@ function LazyDriveOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        settled = true;
         setResolvedOnce(true);
         if (res.kind === 'live') {
           setResolvedState({
@@ -1344,6 +1361,7 @@ function LazyDriveOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        settled = true;
         setResolvedOnce(true);
         setResolvedState({ phase: 'offline-blocked' });
         onUpdateStatusRef.current({
@@ -1354,9 +1372,11 @@ function LazyDriveOverlayHost({
 
     return () => {
       active = false;
-      controller.abort();
+      if (!settled) {
+        controller.abort();
+      }
     };
-  }, [apiClient, cacheStore, initialTarget, isOffline, queryClient, shouldFetch]);
+  }, [apiClient, driveStore, initialTarget, isOffline, queryClient, shouldFetch]);
 
   const handleOpenNestedNote = useCallback(
     (nestedNoteId: string) => {

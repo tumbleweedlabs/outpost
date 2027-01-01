@@ -42,12 +42,11 @@ import {
   readCachedContactsIndexFromDb,
 } from '../screens/contacts/contacts-queries';
 import {
+  DRIVE_PREFERENCES_QUERY_KEY,
   driveQueryKeys,
-  readCachedDriveListingFromDb,
-  readCachedDriveListingWithMetaFromDb,
-  readCachedDriveViewListingFromDb,
-} from '../screens/drive/drive-queries';
-import type { DriveItem } from '../screens/drive/drive-logic';
+  type DriveItem,
+  type DriveListing,
+} from '../drive';
 import {
   MAIL_QUERY_KEYS,
   fetchMailConversation,
@@ -76,10 +75,7 @@ import {
   reconcileContactsBulkCacheForSyncChanges,
   runContactsBackgroundPrefetch,
 } from './contacts-background-prefetch';
-import {
-  reconcileDriveBulkCacheForSyncChanges,
-  runDriveBackgroundPrefetch,
-} from './drive-background-prefetch';
+import { runDriveBackgroundPrefetch } from './drive-background-prefetch';
 import {
   createInactiveTabInvalidationRegistry,
   invalidateQueriesForChanges,
@@ -2681,10 +2677,10 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         ),
       } as unknown as OutpostApiClient;
 
+      const stores = createTestStores(store, apiClient);
       const persistedKeys: unknown[] = [];
       const runner = createDriveBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
         capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
         onPersistQueryKey: async (key) => {
@@ -2724,7 +2720,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       );
 
       // Derived per-folder counts & breadcrumbs work offline without server summary subqueries.
-      const rootListing = await readCachedDriveListingFromDb(store, {
+      const { listing: rootListing } = await stores.drive.readListing({
         view: 'folder',
         folderId: null,
         sort: 'name',
@@ -2737,7 +2733,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(rootListing.items?.[0]?.has_subfolders).toBe(true);
 
       // With showHidden: true, Projects count includes `.env`.
-      const rootWithHidden = await readCachedDriveListingFromDb(store, {
+      const { listing: rootWithHidden } = await stores.drive.readListing({
         view: 'folder',
         folderId: null,
         sort: 'name',
@@ -2747,7 +2743,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(rootWithHidden.items?.[0]?.item_count).toBe(2);
 
       // Unvisited nested folder `2026` has exact breadcrumbs and locally sorted children.
-      const nestedBySize = await readCachedDriveListingFromDb(store, {
+      const { listing: nestedBySize } = await stores.drive.readListing({
         view: 'folder',
         folderId: 'itm_02_fld_2026',
         sort: 'size',
@@ -2761,10 +2757,25 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(nestedBySize.items?.map((i) => i.name)).toEqual(['Spec.pdf', 'RenamedMoved.md']);
 
       // Recent and Starred were fetched separately and persisted.
-      const cachedRecent = await readCachedDriveViewListingFromDb(store, 'recent', false);
-      expect(cachedRecent?.map((i) => i.id)).toEqual(['itm_07_added_midpage', 'itm_04_spec']);
-      const cachedStarred = await readCachedDriveViewListingFromDb(store, 'starred', false);
-      expect(cachedStarred?.map((i) => i.id)).toEqual(['itm_02_fld_2026', 'itm_04_spec']);
+      const { listing: cachedRecent } = await stores.drive.readListing({
+        view: 'recent',
+        folderId: null,
+        sort: 'modified',
+        order: 'desc',
+        showHidden: false,
+      });
+      expect(cachedRecent.items?.map((i) => i.id)).toEqual([
+        'itm_07_added_midpage',
+        'itm_04_spec',
+      ]);
+      const { listing: cachedStarred } = await stores.drive.readListing({
+        view: 'starred',
+        folderId: null,
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect(cachedStarred.items?.map((i) => i.id)).toEqual(['itm_02_fld_2026', 'itm_04_spec']);
 
       expect(queryClient.getQueryData(driveQueryKeys.tags)).toEqual([{ path: 'work', count: 2 }]);
       expect(persistedKeys.length).toBeGreaterThanOrEqual(4);
@@ -2936,8 +2947,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       } as unknown as OutpostApiClient;
 
       const res = await runDriveBackgroundPrefetch({
-        apiClient,
-        cacheStore: store,
+        stores: createTestStores(store, apiClient),
         capabilities: [MOBILE_CAPABILITIES.MOBILE_OAUTH], // no drive_recursive_list
         bfsConcurrency: 2,
         budget: 'full',
@@ -2996,9 +3006,9 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         ),
       } as unknown as OutpostApiClient;
 
+      const resumeStores = createTestStores(store, resumeApi);
       const pass1 = await runDriveBackgroundPrefetch({
-        apiClient: resumeApi,
-        cacheStore: store,
+        stores: resumeStores,
         capabilities: [],
         bfsConcurrency: 1,
         maxBfsFolders: 3,
@@ -3011,8 +3021,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
 
       visitedInResumeTest.length = 0;
       const pass2 = await runDriveBackgroundPrefetch({
-        apiClient: resumeApi,
-        cacheStore: store,
+        stores: resumeStores,
         capabilities: [],
         bfsConcurrency: 1,
         maxBfsFolders: 10,
@@ -3093,7 +3102,8 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         },
       ]);
 
-      const unlistedMeta = await readCachedDriveListingWithMetaFromDb(store, {
+      const inspectStores = createTestStores(store, { GET: jest.fn() } as unknown as OutpostApiClient);
+      const unlistedMeta = await inspectStores.drive.readListing({
         view: 'folder',
         folderId: 'fld_unlisted',
         sort: 'name',
@@ -3102,7 +3112,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       });
       expect(unlistedMeta.hasCachedData).toBe(false);
 
-      const partialRoot = await readCachedDriveListingFromDb(store, {
+      const { listing: partialRoot } = await inspectStores.drive.readListing({
         view: 'folder',
         folderId: null,
         sort: 'name',
@@ -3147,7 +3157,6 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
             }
             if (url === '/api/v1/drive/items' && q.recursive === true) {
               if (!q.cursor) {
-                abortCtrl.abort();
                 return {
                   response: new Response(null, {
                     status: 200,
@@ -3171,25 +3180,32 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
                   },
                 };
               }
-              throw new Error('Should not fetch page 2 after abort');
+              abortCtrl.abort();
+              throw new DOMException('Aborted', 'AbortError');
             }
             return { response: new Response(null, { status: 200 }), data: { items: [] } };
           },
         ),
       } as unknown as OutpostApiClient;
 
+      const abortStores = createTestStores(store, abortApi);
       const abortedRes = await runDriveBackgroundPrefetch({
-        apiClient: abortApi,
-        cacheStore: store,
+        stores: abortStores,
         capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
         signal: abortCtrl.signal,
       });
       expect(abortedRes.treeComplete).toBe(false);
+      expect(abortedRes.aborted).toBe(true);
       expect(abortedRes.recentCount).toBe(1);
       expect(await getCachedDriveItem(store, 'fil_page1_saved')).not.toBeNull();
-      expect(
-        (await readCachedDriveViewListingFromDb(store, 'recent', false))?.map((i) => i.id),
-      ).toEqual(['fil_recent_abort']);
+      const { listing: recentAfterAbort } = await abortStores.drive.readListing({
+        view: 'recent',
+        folderId: null,
+        sort: 'modified',
+        order: 'desc',
+        showHidden: false,
+      });
+      expect(recentAfterAbort.items?.map((i) => i.id)).toEqual(['fil_recent_abort']);
 
       // 3. BFS fallback catches a file moved from unvisited folder B into already-visited folder A
       // via X-Outpost-Latest-Seq + /api/v1/sync/changes, preserves concurrent foreground writes
@@ -3216,6 +3232,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         size_bytes: 11,
       };
 
+      let bfsStores!: MobileAppStores;
       const bfsMoveApi = {
         GET: jest.fn(
           async (
@@ -3282,7 +3299,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
                   ],
                   { now: '2026-12-20T12:00:05.000Z' },
                 );
-                await reconcileDriveBulkCacheForSyncChanges(store, [
+                await bfsStores.reconcileSyncChanges([
                   {
                     seq: 62,
                     pillar: 'drive',
@@ -3344,17 +3361,16 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         ),
       } as unknown as OutpostApiClient;
 
+      bfsStores = createTestStores(store, bfsMoveApi);
       const [bfsRes1, bfsRes2] = await Promise.all([
         runDriveBackgroundPrefetch({
-          apiClient: bfsMoveApi,
-          cacheStore: store,
+          stores: bfsStores,
           capabilities: [],
           bfsConcurrency: 1,
           now: () => runStartMs,
         }),
         runDriveBackgroundPrefetch({
-          apiClient: bfsMoveApi,
-          cacheStore: store,
+          stores: bfsStores,
           capabilities: [],
           bfsConcurrency: 1,
           now: () => runStartMs + 1000,
@@ -3397,8 +3413,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       } as unknown as OutpostApiClient;
 
       const incRes = await runDriveBackgroundPrefetch({
-        apiClient: incrementalApi,
-        cacheStore: store,
+        stores: createTestStores(store, incrementalApi),
         capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
         budget: 'short',
         targetItemIds: ['fil_moved_bfs'],
@@ -3520,26 +3535,32 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         cachedAt: '2026-12-20T00:00:00Z',
       });
 
+      const apiStub = { GET: jest.fn() } as unknown as OutpostApiClient;
+      const stores = createTestStores(store, apiStub);
+
       // Deleting parent folder `fld_alpha` deletes nested grandchildren AND prunes Starred snapshot.
-      await reconcileDriveBulkCacheForSyncChanges(store, [
+      await stores.reconcileSyncChanges([
         { seq: 10, pillar: 'drive', resource_type: 'item', resource_id: 'fld_alpha', op: 'delete' },
       ]);
       expect(await getCachedDriveItem(store, 'fld_alpha')).toBeNull();
       expect(await getCachedDriveItem(store, 'fil_grandchild')).toBeNull();
       expect(await getCachedDriveItem(store, 'fil_keep')).not.toBeNull();
-      expect(
-        (await readCachedDriveViewListingFromDb(store, 'starred', false))?.map((i) => i.id),
-      ).toEqual(['fil_keep']);
+      const { listing: starredAfterDelete } = await stores.drive.readListing({
+        view: 'starred',
+        folderId: null,
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect(starredAfterDelete.items?.map((i) => i.id)).toEqual(['fil_keep']);
 
       // Pre-tripped diskFullGuard stops cleanly without modifying or deleting cached rows.
       const trippedGuard = createDiskFullGuard();
       await trippedGuard.run(async () => {
         throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), { errcode: 13 });
       });
-      const apiStub = { GET: jest.fn() } as unknown as OutpostApiClient;
       const fullOutcome = await runDriveBackgroundPrefetch({
-        apiClient: apiStub,
-        cacheStore: store,
+        stores,
         capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
         diskFullGuard: trippedGuard,
       });
@@ -3560,7 +3581,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
                 return false;
               }
               if (change.op === 'delete') {
-                await reconcileDriveBulkCacheForSyncChanges(store, [change]);
+                await stores.reconcileSyncChanges([change]);
               }
             },
             refresh: refreshSpy,
@@ -3610,6 +3631,244 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
     } finally {
       queryClient.clear();
       await store.close();
+    }
+  });
+
+  it('bridges incremental onStep snapshots via syncQueryClientEntry (preserving multi-page scroll state, resolving showHidden hint, propagating disk-full, and surfacing stale_generation) (#1746)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const recentListing: DriveListing = {
+      items: [
+        {
+          id: 'fil_recent_1',
+          kind: 'file',
+          name: 'Recent.md',
+          path: 'Recent.md',
+          hidden: false,
+          starred: false,
+          size_bytes: 128,
+        },
+      ],
+      breadcrumbs: [],
+      has_more: false,
+      next_cursor: null,
+    };
+    const rootListing: DriveListing = {
+      items: [
+        {
+          id: 'fld_root_1',
+          kind: 'folder',
+          name: 'RootFolder',
+          path: 'RootFolder',
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
+        },
+      ],
+      breadcrumbs: [],
+      has_more: false,
+      next_cursor: null,
+    };
+
+    try {
+      // Pre-populate a scrolled 2-page root listing and a preferences hint (`show_hidden_files: true`).
+      const rootKey = driveQueryKeys.listing('folder', null, 'name', 'asc', true);
+      const recentKey = driveQueryKeys.listing('recent', null, 'modified', 'desc', true);
+      queryClient.setQueryData(DRIVE_PREFERENCES_QUERY_KEY, { show_hidden_files: true });
+      const multiPageData = {
+        pages: [
+          { items: [], breadcrumbs: [], has_more: true, next_cursor: 'cur_2' },
+          { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
+        ],
+        pageParams: [null, 'cur_2'],
+      };
+      queryClient.setQueryData(rootKey, multiPageData);
+
+      const persistedKeys: unknown[] = [];
+      const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+      const prefetchBackground = jest.fn(async (opts) => {
+        const showHidden = opts?.showHidden ?? false;
+        await opts?.onStep?.({
+          kind: 'recent',
+          showHidden,
+          listing: recentListing,
+          latestSeq: '1',
+        });
+        await opts?.onStep?.({
+          kind: 'root_listing',
+          showHidden,
+          listing: rootListing,
+        });
+        return {
+          strategy: 'recursive' as const,
+          treeComplete: true,
+          itemsCached: 2,
+          foldersVisited: 0,
+          recursivePagesFetched: 1,
+          deltaChangesReplayed: 0,
+          recentCount: 1,
+          starredCount: 0,
+          tagsCount: 0,
+          stoppedOnDiskFull: false,
+          aborted: false,
+          staleGeneration: false,
+          skippedSweepDueToFenceDrop: false,
+          failedSteps: [],
+        };
+      });
+
+      const fakeStores = {
+        drive: { prefetchBackground },
+      } as unknown as Pick<MobileAppStores, 'drive'>;
+
+      await runDriveBackgroundPrefetch({
+        stores: fakeStores,
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+
+      // Resolved showHidden hint from QueryClient preferences.
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({ showHidden: true }),
+      );
+      // Empty recent entry was seeded with updatedAt: 0 and persisted.
+      expect(queryClient.getQueryData(recentKey)).toEqual({
+        pages: [recentListing],
+        pageParams: [null],
+      });
+      expect(queryClient.getQueryState(recentKey)?.dataUpdatedAt).toBe(0);
+      expect(persistedKeys).toEqual([recentKey]);
+
+      // Multi-page scrolled root listing was invalidated instead of collapsed or persisted!
+      expect(queryClient.getQueryData(rootKey)).toEqual(multiPageData);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: rootKey, exact: true });
+
+      // When showHidden is absent from both options and QueryClient preferences, passes undefined
+      // so `stores.drive.prefetchBackground` consults `ctx.getPreferences()`.
+      queryClient.clear();
+      prefetchBackground.mockClear();
+      await runDriveBackgroundPrefetch({
+        stores: fakeStores,
+        queryClient,
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({ showHidden: undefined }),
+      );
+
+      // Existing entry WITHOUT `onPersistQueryKey` invalidates instead of overwriting live state.
+      invalidateSpy.mockClear();
+      const existingRecentKey = driveQueryKeys.listing('recent', null, 'modified', 'desc', false);
+      const staleRecentData = {
+        pages: [{ items: [], breadcrumbs: [], has_more: false, next_cursor: null }],
+        pageParams: [null],
+      };
+      queryClient.setQueryData(existingRecentKey, staleRecentData);
+      await runDriveBackgroundPrefetch({
+        stores: fakeStores,
+        queryClient,
+      });
+      expect(queryClient.getQueryData(existingRecentKey)).toEqual(staleRecentData);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: existingRecentKey, exact: true });
+
+      // Disk-full error thrown by `onPersistQueryKey` propagates to `stores.drive.prefetchBackground`
+      // so the run stops immediately with `stoppedOnDiskFull: true`.
+      const { store: diskFullStore } = await openCacheDatabase({
+        dbPath: path.join(tempDir, 'disk-full-bridge.db'),
+        driver: createNodeSqliteDriver(),
+      });
+      try {
+        queryClient.clear();
+        const diskFullApi = {
+          GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            const q = opts?.params?.query ?? {};
+            if (url === '/api/v1/drive/items' && q.view === 'recent') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: recentListing,
+              };
+            }
+            throw new Error(`Should not fetch ${url} after disk-full in onPersistQueryKey`);
+          }),
+        } as unknown as OutpostApiClient;
+        const diskFullRes = await runDriveBackgroundPrefetch({
+          stores: createTestStores(diskFullStore, diskFullApi),
+          queryClient,
+          onPersistQueryKey: async () => {
+            throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
+              errcode: 13,
+            });
+          },
+        });
+        expect(diskFullRes.stoppedOnDiskFull).toBe(true);
+        expect(diskFullApi.GET).toHaveBeenCalledTimes(1);
+      } finally {
+        await diskFullStore.close();
+      }
+
+      // `createDriveBackgroundPrefetchRunner` maps `staleGeneration: true` to a failed step
+      // while leaving `aborted: true` with empty `failedSteps`.
+      const staleRunner = createDriveBackgroundPrefetchRunner({
+        stores: {
+          drive: {
+            prefetchBackground: jest.fn(async () => ({
+              strategy: 'recursive' as const,
+              treeComplete: false,
+              itemsCached: 0,
+              foldersVisited: 0,
+              recursivePagesFetched: 0,
+              deltaChangesReplayed: 0,
+              recentCount: 0,
+              starredCount: 0,
+              tagsCount: 0,
+              stoppedOnDiskFull: false,
+              aborted: false,
+              staleGeneration: true,
+              skippedSweepDueToFenceDrop: false,
+              failedSteps: [],
+            })),
+          },
+        } as unknown as Pick<MobileAppStores, 'drive'>,
+      });
+      const staleRes = await staleRunner({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-20T12:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(staleRes.failedSteps).toEqual(['drive:stale_generation']);
+
+      const abortedRunner = createDriveBackgroundPrefetchRunner({
+        stores: {
+          drive: {
+            prefetchBackground: jest.fn(async () => ({
+              strategy: 'recursive' as const,
+              treeComplete: false,
+              itemsCached: 0,
+              foldersVisited: 0,
+              recursivePagesFetched: 0,
+              deltaChangesReplayed: 0,
+              recentCount: 0,
+              starredCount: 0,
+              tagsCount: 0,
+              stoppedOnDiskFull: false,
+              aborted: true,
+              staleGeneration: false,
+              skippedSweepDueToFenceDrop: false,
+              failedSteps: [],
+            })),
+          },
+        } as unknown as Pick<MobileAppStores, 'drive'>,
+      });
+      const abortedRes = await abortedRunner({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-20T12:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(abortedRes.failedSteps).toEqual([]);
+    } finally {
+      queryClient.clear();
     }
   });
 });

@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { CALENDAR_QUERY_KEYS } from '../screens/calendar/query-keys';
 import type { TaskResource } from '../screens/tasks/types';
 import type { CacheStore, DurableNotesStagingStore } from '../storage';
+import type { DriveReadThroughStore } from '../stores/drive';
 import type { TasksReadThroughStore } from '../stores/tasks';
 import type { AppId } from './apps';
 import { openComposer, parseMailtoUrl, type ComposerSeed } from './composer-bus';
@@ -2651,6 +2652,7 @@ export interface ResolveNoteOverlayParams {
   readonly apiClient?: OutpostApiClient | null;
   readonly queryClient?: QueryClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly driveStore?: DriveReadThroughStore | null;
   readonly notesStagingStore?: DurableNotesStagingStore | null;
   readonly isOffline?: boolean;
   readonly signal?: AbortSignal;
@@ -2662,7 +2664,7 @@ export interface ResolveDriveOverlayParams {
   readonly target: WorkspaceLinkTarget;
   readonly apiClient?: OutpostApiClient | null;
   readonly queryClient?: QueryClient | null;
-  readonly cacheStore?: CacheStore | null;
+  readonly driveStore?: DriveReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly signal?: AbortSignal;
   /** Optional online SQLite-first callback fired immediately when a cached copy exists before server reconciliation completes. */
@@ -2897,53 +2899,15 @@ function lookupDriveItemInQueryCache(
   return null;
 }
 
-interface RawCachedDriveRow {
-  readonly item_id: string;
-  readonly parent_id: string | null;
-  readonly kind: string;
-  readonly name: string;
-  readonly path: string;
-  readonly size_bytes: number;
-  readonly starred: number;
-  readonly hidden: number;
-  readonly tags_json: string;
-  readonly modified_at: string;
-  readonly [key: string]: unknown;
-}
-
 async function lookupDriveItemInCacheDb(
-  cacheStore: CacheStore | null | undefined,
+  driveStore: DriveReadThroughStore | null | undefined,
   itemId: string,
 ): Promise<OverlayDriveItem | null> {
-  if (!cacheStore) {
+  if (!driveStore) {
     return null;
   }
   try {
-    const row = await cacheStore.withDatabase((db) =>
-      db.getFirst<RawCachedDriveRow>(
-        `SELECT item_id, parent_id, kind, name, path, size_bytes, starred, hidden, tags_json, modified_at
-         FROM drive_search_items
-         WHERE item_id = ?
-         LIMIT 1`,
-        [itemId],
-      ),
-    );
-    if (!row) {
-      return null;
-    }
-    const tags = safeJsonParseArray(row.tags_json);
-    return {
-      id: row.item_id,
-      name: row.name,
-      path: row.path,
-      kind: row.kind === 'folder' ? 'folder' : 'file',
-      size_bytes: Number(row.size_bytes) || 0,
-      starred: Boolean(row.starred),
-      hidden: Boolean(row.hidden),
-      ...(row.parent_id ? { parent_id: row.parent_id } : {}),
-      ...(row.modified_at ? { modified_at: row.modified_at } : {}),
-      ...(tags.length > 0 ? { tags } : {}),
-    };
+    return await driveStore.readItem(itemId);
   } catch {
     return null;
   }
@@ -2952,11 +2916,11 @@ async function lookupDriveItemInCacheDb(
 async function lookupDriveItemOffline(
   target: WorkspaceLinkTarget,
   queryClient?: QueryClient | null,
-  cacheStore?: CacheStore | null,
+  driveStore?: DriveReadThroughStore | null,
 ): Promise<DriveOverlayResolution> {
   const cached =
     lookupDriveItemInQueryCache(queryClient, target.id) ??
-    (await lookupDriveItemInCacheDb(cacheStore, target.id));
+    (await lookupDriveItemInCacheDb(driveStore, target.id));
   if (!cached) {
     return {
       kind: 'offline-unavailable',
@@ -3002,21 +2966,37 @@ function buildFallbackDriveItemFromResolution(
   };
 }
 
-async function fetchDriveItemForOverlay(
-  apiClient: OutpostApiClient,
-  id: string,
-  options: { readonly showHidden?: boolean; readonly signal?: AbortSignal },
-  queryClient?: QueryClient | null,
-): Promise<OverlayDriveItem> {
-  const res = await apiClient.GET('/api/v1/drive/items/{id}', {
-    signal: options.signal,
-    params: {
-      path: { id },
-      ...(options.showHidden ? { query: { show_hidden: true } } : {}),
-    },
-  });
-  const item = requireData(res);
-  queryClient?.setQueryData(['drive', 'item', item.id], item);
+async function fetchDriveItemForOverlay(options: {
+  readonly id: string;
+  readonly driveStore?: DriveReadThroughStore | null;
+  readonly apiClient?: OutpostApiClient | null;
+  readonly showHidden?: boolean;
+  readonly signal?: AbortSignal;
+  readonly queryClient?: QueryClient | null;
+}): Promise<OverlayDriveItem> {
+  let item: OverlayDriveItem;
+  if (options.driveStore) {
+    const res = await options.driveStore.fetchItem({
+      id: options.id,
+      showHidden: options.showHidden,
+      signal: options.signal,
+      backgroundCacheWrite: true,
+    });
+    item = res.data;
+  } else {
+    if (!options.apiClient) {
+      throw new Error('No Drive store or API client available');
+    }
+    const res = await options.apiClient.GET('/api/v1/drive/items/{id}', {
+      signal: options.signal,
+      params: {
+        path: { id: options.id },
+        ...(options.showHidden ? { query: { show_hidden: true } } : {}),
+      },
+    });
+    item = requireData(res);
+  }
+  options.queryClient?.setQueryData(['drive', 'item', item.id], item);
   return item;
 }
 
@@ -3037,6 +3017,7 @@ export async function resolveNoteOverlayTarget(
     apiClient,
     queryClient,
     cacheStore,
+    driveStore,
     notesStagingStore,
     isOffline = false,
     signal,
@@ -3221,12 +3202,14 @@ export async function resolveNoteOverlayTarget(
   if (resolved.is_folder || !resolved.in_note_folder) {
     let driveItem: OverlayDriveItem;
     try {
-      driveItem = await fetchDriveItemForOverlay(
+      driveItem = await fetchDriveItemForOverlay({
+        id: resolved.target_id || effectiveId,
+        driveStore,
         apiClient,
-        resolved.target_id || effectiveId,
-        { showHidden: Boolean(resolved.hidden), signal },
+        showHidden: Boolean(resolved.hidden),
+        signal,
         queryClient,
-      );
+      });
     } catch (itemError) {
       if (isAbortError(itemError)) {
         throw itemError;
@@ -3299,9 +3282,10 @@ export async function resolveNoteOverlayTarget(
  * Web-parity Drive file & folder overlay target resolution:
  * - Online: resolves via `POST /api/v1/notes/resolve-item-link` (handling live files &
  *   folders, hidden items, items moved into the Notes folder, trashed files/folders, deleted
- *   items, and pillar-disabled 503), then hydrates `GET /api/v1/drive/items/{id}`.
- * - Offline (or network error): serves cached metadata from TanStack Query or `cache.db`
- *   `drive_search_items`, else returns `"Can't open this offline"`.
+ *   items, and pillar-disabled 503), then hydrates via `stores.drive.fetchItem` (falling back
+ *   to online-only `apiClient` when `driveStore` is unavailable).
+ * - Offline (or network error): serves cached metadata from TanStack Query or
+ *   `stores.drive.readItem`, else returns `"Can't open this offline"`.
  */
 export async function resolveDriveOverlayTarget(
   params: ResolveDriveOverlayParams,
@@ -3310,19 +3294,19 @@ export async function resolveDriveOverlayTarget(
     target,
     apiClient,
     queryClient,
-    cacheStore,
+    driveStore,
     isOffline = false,
     signal,
     onCachedHit,
   } = params;
 
   if (isOffline || !apiClient) {
-    return lookupDriveItemOffline(target, queryClient, cacheStore);
+    return lookupDriveItemOffline(target, queryClient, driveStore);
   }
 
   // Online SQLite-first paint: surface cached Drive item immediately, then reconcile quietly with server.
   if (onCachedHit) {
-    const cachedHit = await lookupDriveItemOffline(target, queryClient, cacheStore);
+    const cachedHit = await lookupDriveItemOffline(target, queryClient, driveStore);
     if (cachedHit.kind === 'cached-offline' && !signal?.aborted) {
       onCachedHit(cachedHit);
     }
@@ -3358,7 +3342,7 @@ export async function resolveDriveOverlayTarget(
       };
     }
     if (status === null) {
-      return lookupDriveItemOffline(target, queryClient, cacheStore);
+      return lookupDriveItemOffline(target, queryClient, driveStore);
     }
     return {
       kind: 'deleted',
@@ -3415,12 +3399,14 @@ export async function resolveDriveOverlayTarget(
   const resolvedId = resolved.target_id || target.id;
   let item: OverlayDriveItem;
   try {
-    item = await fetchDriveItemForOverlay(
+    item = await fetchDriveItemForOverlay({
+      id: resolvedId,
+      driveStore,
       apiClient,
-      resolvedId,
-      { showHidden: Boolean(resolved.hidden), signal },
+      showHidden: Boolean(resolved.hidden),
+      signal,
       queryClient,
-    );
+    });
   } catch (itemError) {
     if (isAbortError(itemError)) {
       throw itemError;
@@ -3433,7 +3419,7 @@ export async function resolveDriveOverlayTarget(
       };
     }
     if (status === null) {
-      return lookupDriveItemOffline(target, queryClient, cacheStore);
+      return lookupDriveItemOffline(target, queryClient, driveStore);
     }
     // Metadata fetch failed with a non-404 HTTP error after resolve-item-link succeeded:
     // synthesize a minimal DriveItem so the user can still inspect/open it cleanly.
