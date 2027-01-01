@@ -4524,4 +4524,512 @@ describe('Drive normalized replay cache projections onto stores.drive (#1744)', 
       await harness.cleanup();
     }
   });
+
+  it('clears treeMeta.complete when a 202 folder rename refetch races with a concurrent listing updating the folder row at newPath (F1)', async () => {
+    const harness = await createDriveQueueHarness();
+    try {
+      await harness.engine.stop();
+      const now = '2026-12-23T09:00:00.000Z';
+
+      await harness.driveStore.upsertCachedItems(
+        [
+          {
+            id: 'fld_work',
+            kind: 'folder',
+            name: 'Work',
+            path: '/Work',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            modified_at: now,
+          },
+          {
+            id: 'fld_race',
+            kind: 'folder',
+            name: 'RaceOld',
+            path: '/Work/RaceOld',
+            parent_id: 'fld_work',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            modified_at: now,
+          },
+          {
+            id: 'fil_race_child',
+            kind: 'file',
+            name: 'child.txt',
+            path: '/Work/RaceOld/child.txt',
+            parent_id: 'fld_race',
+            size_bytes: 12,
+            starred: false,
+            hidden: false,
+            modified_at: now,
+          },
+        ],
+        { now },
+      );
+      await harness.cacheStore.setValue(DRIVE_CACHED_TREE_META_KEY, {
+        complete: true,
+        strategy: 'recursive',
+        syncedAt: now,
+        itemCount: 3,
+      });
+      await harness.driveStore.markFolderListed('fld_race', { now });
+      await harness.driveStore.markFolderListed('fld_work', { now });
+
+      const renamedFolder = {
+        id: 'fld_race',
+        kind: 'folder' as const,
+        name: 'RaceNew',
+        path: '/Work/RaceNew',
+        parent_id: 'fld_work',
+        size_bytes: 0,
+        starred: false,
+        hidden: false,
+        modified_at: '2026-12-23T10:35:00.000Z',
+      };
+
+      let concurrentListingApplied = false;
+      harness.setFetchHandler(async (req) => {
+        if (req.method === 'PATCH' && req.pathname === '/api/v1/drive/items/fld_race') {
+          return json({ job_id: 'job_race_1' }, 202);
+        }
+        if (req.method === 'GET' && req.pathname === '/api/v1/jobs/job_race_1') {
+          if (!concurrentListingApplied) {
+            concurrentListingApplied = true;
+            // Concurrent listing with a NEWER token writes ONLY the folder row at newPath,
+            // leaving `fil_race_child` at stale `/Work/RaceOld/child.txt`.
+            await harness.driveStore.upsertCachedItems([renamedFolder], {
+              now: '2026-12-23T10:35:01.000Z',
+            });
+          }
+          return json({ id: 'job_race_1', status: 'succeeded' }, 200);
+        }
+        if (req.method === 'GET' && req.pathname === '/api/v1/drive/items/fld_race') {
+          return json(renamedFolder, 200);
+        }
+        return json({ title: `Unexpected ${req.method} ${req.pathname}` }, 500);
+      });
+
+      await enqueueDriveItemRename(
+        harness.engine,
+        {
+          itemId: 'fld_race',
+          kind: 'folder',
+          previousName: 'RaceOld',
+          name: 'RaceNew',
+          parentId: 'fld_work',
+          driveStore: harness.driveStore,
+        },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+
+      await harness.engine.start();
+      expect((await harness.engine.flush()).counts.total).toBe(0);
+
+      // Even though prevCached.path === fetched.data.path and fetchItem was stale-dropped,
+      // treeMeta.complete and affected folder-listed markers MUST be cleared!
+      expect((await harness.driveStore.readTreeMeta())?.complete).toBe(false);
+      expect(await harness.driveStore.isFolderListed('fld_race')).toBe(false);
+      expect(await harness.driveStore.isFolderListed('fld_work')).toBe(false);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('clears affected destination/parent folder-listed markers on failed file move and new folder create without falsely clearing root or unrelated folders (F2)', async () => {
+    let failProject = false;
+    const harness = await createDriveQueueHarness({
+      wrapDriveStore: (base) => ({
+        ...base,
+        projectReplayedItem: async (item, options) => {
+          if (failProject) {
+            return {
+              ok: false,
+              skipped: true,
+              stoppedReason: 'disk_full',
+              writtenCount: 0,
+              fencedDroppedCount: 0,
+              staleDroppedCount: 0,
+              droppedByFence: false,
+              pathPrefixRewritten: false,
+              rewrittenBulkCount: 0,
+              rewrittenSearchCount: 0,
+              rewrittenNotesCount: 0,
+              fallbackApplied: false,
+            };
+          }
+          return base.projectReplayedItem(item, options);
+        },
+      }),
+    });
+
+    try {
+      await harness.engine.stop();
+      const now = '2026-12-23T09:00:00.000Z';
+
+      await harness.driveStore.upsertCachedItems(
+        [
+          {
+            id: 'fld_empty_dest',
+            kind: 'folder',
+            name: 'EmptyDest',
+            path: '/EmptyDest',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            modified_at: now,
+          },
+          {
+            id: 'fld_source',
+            kind: 'folder',
+            name: 'Source',
+            path: '/Source',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            modified_at: now,
+          },
+          {
+            id: 'fld_unrelated',
+            kind: 'folder',
+            name: 'Unrelated',
+            path: '/Unrelated',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            modified_at: now,
+          },
+          {
+            id: 'fil_to_move',
+            kind: 'file',
+            name: 'report.pdf',
+            path: '/Source/report.pdf',
+            parent_id: 'fld_source',
+            size_bytes: 10,
+            starred: false,
+            hidden: false,
+            modified_at: now,
+          },
+        ],
+        { now },
+      );
+
+      // Mark root, EmptyDest, Source, and Unrelated as listed. EmptyDest initially reads as
+      // cached empty (`hasCachedData: true, items: []`).
+      await harness.driveStore.markFolderListed(null, { now });
+      await harness.driveStore.markFolderListed('fld_empty_dest', { now });
+      await harness.driveStore.markFolderListed('fld_source', { now });
+      await harness.driveStore.markFolderListed('fld_unrelated', { now });
+
+      const beforeMove = await harness.driveStore.readListing({
+        view: 'folder',
+        folderId: 'fld_empty_dest',
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect(beforeMove.hasCachedData).toBe(true);
+      expect(beforeMove.listing.items ?? []).toEqual([]);
+
+      // Case A: File move into fld_empty_dest fails projection (`disk_full`).
+      failProject = true;
+      harness.setFetchHandler((req) => {
+        if (req.method === 'POST' && req.pathname === '/api/v1/drive/items/transfer') {
+          return json(
+            {
+              items: [
+                {
+                  id: 'fil_to_move',
+                  kind: 'file',
+                  name: 'report.pdf',
+                  path: '/EmptyDest/report.pdf',
+                  parent_id: 'fld_empty_dest',
+                  size_bytes: 10,
+                  starred: false,
+                  hidden: false,
+                  modified_at: '2026-12-23T10:40:00.000Z',
+                },
+              ],
+            },
+            200,
+          );
+        }
+        return json({ title: `Unexpected ${req.method} ${req.pathname}` }, 500);
+      });
+
+      await enqueueDriveItemMove(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'fil_to_move',
+          kind: 'file',
+          name: 'report.pdf',
+          sourceParentId: 'fld_source',
+          destinationId: 'fld_empty_dest',
+          driveStore: harness.driveStore,
+        },
+        harness.driveStagingStore,
+      );
+
+      await harness.engine.start();
+      expect((await harness.engine.flush()).counts.total).toBe(0);
+
+      // Both destination and source folder-listed markers cleared so EmptyDest no longer falsely
+      // reads as empty (`hasCachedData: false`), while root and Unrelated remain listed!
+      const afterMove = await harness.driveStore.readListing({
+        view: 'folder',
+        folderId: 'fld_empty_dest',
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect(afterMove.hasCachedData).toBe(false);
+      expect(await harness.driveStore.isFolderListed('fld_empty_dest')).toBe(false);
+      expect(await harness.driveStore.isFolderListed('fld_source')).toBe(false);
+      expect(await harness.driveStore.isFolderListed('fld_unrelated')).toBe(true);
+      expect(await harness.driveStore.isFolderListed(null)).toBe(true);
+
+      // Case B: New folder create inside fld_empty_dest returns partial payload whose refetch fails
+      // with HTTP 500 -> clears fld_empty_dest marker (NOT root null!).
+      failProject = false;
+      await harness.driveStore.markFolderListed('fld_empty_dest', { now });
+      harness.setFetchHandler((req) => {
+        if (req.method === 'POST' && req.pathname === '/api/v1/drive/items/folders') {
+          return json({ id: 'srv_new_sub', kind: 'folder', name: 'NewSub' }, 201);
+        }
+        if (req.method === 'GET' && req.pathname === '/api/v1/drive/items/srv_new_sub') {
+          return json({ detail: 'Temporary error' }, 500);
+        }
+        return json({ title: `Unexpected ${req.method} ${req.pathname}` }, 500);
+      });
+
+      await enqueueDriveFolderCreate(
+        harness.engine,
+        harness.durableStore,
+        {
+          name: 'NewSub',
+          parentId: 'fld_empty_dest',
+          driveStore: harness.driveStore,
+        },
+        harness.driveStagingStore,
+      );
+      expect((await harness.engine.flush()).counts.total).toBe(0);
+
+      const afterFolderCreateFail = await harness.driveStore.readListing({
+        view: 'folder',
+        folderId: 'fld_empty_dest',
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect(afterFolderCreateFail.hasCachedData).toBe(false);
+      expect(await harness.driveStore.isFolderListed('fld_empty_dest')).toBe(false);
+      expect(await harness.driveStore.isFolderListed(null)).toBe(true);
+      expect(await harness.driveStore.isFolderListed('fld_unrelated')).toBe(true);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it.each([
+    'folder.create',
+    'file.create',
+    'file.edit',
+    'item.rename',
+    'item.move',
+    'item.trash',
+  ] as const)(
+    'captures fenceToken and expectedGeneration strictly before the first HTTP request for %s (F3)',
+    async (ruleKind) => {
+      const harness = await createDriveQueueHarness();
+      try {
+        await harness.engine.stop();
+
+        harness.setFetchHandler((req) => {
+          if (req.method === 'POST' && req.pathname === '/api/v1/drive/items/folders') {
+            return json(
+              {
+                id: 'srv_ord_fld',
+                kind: 'folder',
+                name: 'OrderFld',
+                path: '/OrderFld',
+                size_bytes: 0,
+                starred: false,
+                hidden: false,
+                modified_at: '2026-12-23T10:50:00.000Z',
+              },
+              201,
+            );
+          }
+          if (req.method === 'POST' && req.pathname === '/api/v1/drive/items/upload') {
+            return json(
+              {
+                id: 'srv_ord_file',
+                kind: 'file',
+                name: 'order.txt',
+                path: '/order.txt',
+                size_bytes: 5,
+                write_etag: '"w-ord-2"',
+                starred: false,
+                hidden: false,
+                modified_at: '2026-12-23T10:50:00.000Z',
+              },
+              201,
+            );
+          }
+          if (req.method === 'GET' && req.pathname === '/api/v1/drive/items/srv_ord_file') {
+            return json({
+              id: 'srv_ord_file',
+              kind: 'file',
+              name: 'order.txt',
+              path: '/order.txt',
+              size_bytes: 5,
+              write_etag: '"w-ord-1"',
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T10:49:00.000Z',
+            });
+          }
+          if (req.method === 'PATCH' && req.pathname === '/api/v1/drive/items/srv_ord_file') {
+            return json({
+              id: 'srv_ord_file',
+              kind: 'file',
+              name: 'order-renamed.txt',
+              path: '/order-renamed.txt',
+              size_bytes: 5,
+              write_etag: '"w-ord-3"',
+              starred: false,
+              hidden: false,
+              modified_at: '2026-12-23T10:50:00.000Z',
+            });
+          }
+          if (req.method === 'POST' && req.pathname === '/api/v1/drive/items/transfer') {
+            return json({
+              items: [
+                {
+                  id: 'srv_ord_file',
+                  kind: 'file',
+                  name: 'order.txt',
+                  path: '/Dest/order.txt',
+                  parent_id: 'fld_dest',
+                  size_bytes: 5,
+                  write_etag: '"w-ord-4"',
+                  starred: false,
+                  hidden: false,
+                  modified_at: '2026-12-23T10:50:00.000Z',
+                },
+              ],
+            });
+          }
+          if (req.method === 'POST' && req.pathname === '/api/v1/drive/trash/impact') {
+            return json({ active_share_count: 0, affected_item_count: 1 });
+          }
+          if (req.method === 'POST' && req.pathname === '/api/v1/drive/trash') {
+            return new Response(null, { status: 204 });
+          }
+          return json({ title: `Unexpected ${req.method} ${req.pathname}` }, 500);
+        });
+
+        switch (ruleKind) {
+          case 'folder.create':
+            await enqueueDriveFolderCreate(
+              harness.engine,
+              harness.durableStore,
+              { name: 'OrderFld', parentId: null, driveStore: harness.driveStore },
+              harness.driveStagingStore,
+            );
+            break;
+          case 'file.create':
+            await enqueueDriveFileCreate(
+              harness.engine,
+              harness.durableStore,
+              {
+                name: 'order.txt',
+                parentId: null,
+                textContent: 'hello',
+                driveStore: harness.driveStore,
+              },
+              harness.driveStagingStore,
+            );
+            break;
+          case 'file.edit':
+            await enqueueDriveFileEdit(
+              harness.engine,
+              harness.durableStore,
+              {
+                itemId: 'srv_ord_file',
+                name: 'order.txt',
+                parentId: null,
+                textContent: 'hello',
+                baseWriteEtag: '"w-ord-1"',
+                driveStore: harness.driveStore,
+              },
+              harness.driveStagingStore,
+            );
+            break;
+          case 'item.rename':
+            await enqueueDriveItemRename(
+              harness.engine,
+              {
+                itemId: 'srv_ord_file',
+                kind: 'file',
+                previousName: 'order.txt',
+                name: 'order-renamed.txt',
+                parentId: null,
+                driveStore: harness.driveStore,
+              },
+              harness.durableStore,
+              harness.driveStagingStore,
+            );
+            break;
+          case 'item.move':
+            await enqueueDriveItemMove(
+              harness.engine,
+              harness.durableStore,
+              {
+                itemId: 'srv_ord_file',
+                kind: 'file',
+                name: 'order.txt',
+                sourceParentId: null,
+                destinationId: 'fld_dest',
+                driveStore: harness.driveStore,
+              },
+              harness.driveStagingStore,
+            );
+            break;
+          case 'item.trash':
+            await enqueueDriveItemTrash(
+              harness.engine,
+              {
+                itemId: 'srv_ord_file',
+                kind: 'file',
+                name: 'order.txt',
+                parentId: null,
+                driveStore: harness.driveStore,
+              },
+              harness.durableStore,
+              harness.driveStagingStore,
+            );
+            break;
+        }
+
+        harness.eventTimeline.length = 0;
+        await harness.engine.start();
+        expect((await harness.engine.flush()).counts.total).toBe(0);
+
+        const firstHttpIdx = harness.eventTimeline.findIndex((e) => e.startsWith('http:'));
+        const firstFenceIdx = harness.eventTimeline.indexOf('captureFenceToken');
+        const firstGenIdx = harness.eventTimeline.indexOf('captureGeneration');
+        expect(firstHttpIdx).toBeGreaterThan(0);
+        expect(firstFenceIdx).toBeGreaterThanOrEqual(0);
+        expect(firstGenIdx).toBeGreaterThanOrEqual(0);
+        expect(firstFenceIdx).toBeLessThan(firstHttpIdx);
+        expect(firstGenIdx).toBeLessThan(firstHttpIdx);
+      } finally {
+        await harness.cleanup();
+      }
+    },
+  );
 });
