@@ -21,7 +21,9 @@ import type { PendingChangesSnapshot } from '@/queue/types';
 import type { CacheStore } from '@/storage/cache-db';
 import type { PendingChangeRecord } from '@/storage/durable-db';
 import type { DurableNotesStagingStore } from '@/storage/durable-notes-staging';
+import type { FenceToken } from '@/stores/core';
 import { parseCacheValueEnvelope } from '@/stores/core/cache-values';
+import type { NotesReadThroughStore } from '@/stores/notes';
 import type { MobileSyncEngine } from '@/sync';
 
 import { SCRATCHPAD_OFFLINE_CACHE_KEY } from './query-keys';
@@ -89,10 +91,40 @@ export interface ScratchpadTransport {
   readonly load: (signal?: AbortSignal) => Promise<ScratchpadDocument>;
 }
 
+export interface ScratchpadOfflineCacheWriteOptions {
+  /**
+   * Optional pre-request write token captured strictly before dispatching a
+   * Scratchpad GET/refresh so slow GETs never overwrite newer committed saves.
+   */
+  readonly writeToken?: FenceToken;
+  /** Optional cache rebuild generation captured before dispatching a GET/refresh. */
+  readonly expectedGeneration?: number;
+}
+
 /** Optional last-known copy for offline cold starts (e.g. `cache.db`). */
 export interface ScratchpadOfflineCache {
+  readonly captureWriteToken?: () => FenceToken;
+  readonly captureGeneration?: () => number;
   readonly read: () => Promise<ScratchpadDocument | null>;
-  readonly write: (doc: ScratchpadDocument) => Promise<void>;
+  readonly write: (
+    doc: ScratchpadDocument,
+    options?: ScratchpadOfflineCacheWriteOptions,
+  ) => Promise<void>;
+}
+
+function captureCacheWriteOptions(
+  cache: ScratchpadOfflineCache | null | undefined,
+): ScratchpadOfflineCacheWriteOptions | undefined {
+  if (!cache) return undefined;
+  const writeToken = cache.captureWriteToken?.();
+  const expectedGeneration = cache.captureGeneration?.();
+  if (writeToken === undefined && expectedGeneration === undefined) {
+    return undefined;
+  }
+  return {
+    ...(writeToken !== undefined ? { writeToken } : {}),
+    ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+  };
 }
 
 /** `cache_values` key for the last Scratchpad copy read from the server. */
@@ -570,6 +602,7 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
         const baseBefore = serverContent;
         const etagBefore = serverEtag;
         const landedBefore = landedSaveCount;
+        const cacheWriteOptions = captureCacheWriteOptions(deps.cache);
         try {
           const doc = await deps.transport.load();
           if (disposed) return;
@@ -583,7 +616,7 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
             const nextRev = changedText ? snapshot.revision + 1 : snapshot.revision;
             serverContent = doc.content;
             serverEtag = doc.etag || null;
-            void deps.cache?.write(doc).catch(() => undefined);
+            void deps.cache?.write(doc, cacheWriteOptions).catch(() => undefined);
             if (changedText) {
               lastExternalUpdate = {
                 preBaseContent: baseBefore,
@@ -607,7 +640,7 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
             serverContent = doc.content;
             serverEtag = doc.etag || null;
             lastExternalUpdate = null;
-            void deps.cache?.write(doc).catch(() => undefined);
+            void deps.cache?.write(doc, cacheWriteOptions).catch(() => undefined);
             snapshot = { ...snapshot, updatedAt: doc.updated_at ?? null };
             applyStatus();
             continue;
@@ -616,7 +649,7 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
           if (doc.content === baseBefore) {
             // Remote text unchanged; adopt fresh ETag so pending local edits save cleanly.
             serverEtag = doc.etag || null;
-            void deps.cache?.write(doc).catch(() => undefined);
+            void deps.cache?.write(doc, cacheWriteOptions).catch(() => undefined);
             snapshot = { ...snapshot, updatedAt: doc.updated_at ?? null };
             applyStatus();
             continue;
@@ -630,7 +663,7 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
             const nextRev = changedText ? snapshot.revision + 1 : snapshot.revision;
             serverContent = doc.content;
             serverEtag = doc.etag || null;
-            void deps.cache?.write(doc).catch(() => undefined);
+            void deps.cache?.write(doc, cacheWriteOptions).catch(() => undefined);
             if (changedText) {
               lastExternalUpdate = {
                 preBaseContent: baseBefore,
@@ -720,10 +753,10 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
 
       let doc: ScratchpadDocument | null = null;
       let fromServer = false;
+      const cacheWriteOptions = captureCacheWriteOptions(deps.cache);
       try {
         doc = await deps.transport.load();
         fromServer = true;
-        void deps.cache?.write(doc).catch(() => undefined);
       } catch {
         doc = null;
       }
@@ -734,6 +767,9 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
         // `serverContent` already holds the landed text; the read may predate it.
         serverEtag = null;
       } else if (doc) {
+        if (fromServer) {
+          void deps.cache?.write(doc, cacheWriteOptions).catch(() => undefined);
+        }
         serverContent = doc.content;
         // A cached ETag may be stale: let the replay rule re-read before writing.
         serverEtag = fromServer ? doc.etag || null : null;
@@ -1124,7 +1160,8 @@ export interface UseScratchpadSessionOptions {
   readonly apiClient?: OutpostApiClient | null;
   readonly engine?: PendingChangesEngine | null;
   readonly stagingStore?: DurableNotesStagingStore | null;
-  readonly cacheStore?: Pick<CacheStore, 'getValue' | 'setValue'> | null;
+  readonly notesStore?: Pick<NotesReadThroughStore, 'createScratchpadOfflineCache'> | null;
+  readonly cache?: ScratchpadOfflineCache | null;
   readonly syncEngine?: Pick<
     MobileSyncEngine,
     'getSnapshot' | 'subscribe' | 'subscribeEvents'
@@ -1143,20 +1180,25 @@ export function useScratchpadSession(
     options.stagingStore !== undefined
       ? options.stagingStore
       : (workspace?.notesStagingStore ?? null);
-  const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
+  const notesStore =
+    options.notesStore !== undefined ? options.notesStore : (workspace?.stores?.notes ?? null);
+  const explicitCache = options.cache;
   const syncEngine =
     options.syncEngine !== undefined ? options.syncEngine : (workspace?.syncEngine ?? null);
 
   const session = useMemo(() => {
     if (!engine || !stagingStore || !apiClient) return null;
+    const cache =
+      explicitCache !== undefined
+        ? explicitCache
+        : (notesStore?.createScratchpadOfflineCache() ?? null);
     return getSharedScratchpadSession({
       engine,
       stagingStore,
       transport: createApiScratchpadTransport(apiClient),
-      cache: cacheStore ? createCacheScratchpadOfflineCache(cacheStore) : null,
+      cache,
     });
-  }, [apiClient, cacheStore, engine, stagingStore]);
+  }, [apiClient, engine, explicitCache, notesStore, stagingStore]);
 
   useEffect(() => {
     if (!session || !engine) return undefined;

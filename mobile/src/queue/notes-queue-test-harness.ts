@@ -1,19 +1,15 @@
-import { createOutpostClient } from '@outpost/api-client';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { AuthSessionState } from '../core/contracts';
-import type { CacheStore } from '../storage/cache-db';
-import { createDiskFullGuard } from '../storage/disk-full';
 import { openDurableDatabase, type DurableStore } from '../storage/durable-db';
 import {
   createDurableNotesStagingStore,
   type DurableNotesStagingStore,
 } from '../storage/durable-notes-staging';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
-import { createStoreCoreBundle } from '../stores/core';
-import { createNotesReadThroughStore, type NotesReadThroughStore } from '../stores/notes';
+import type { NotesReadThroughStore } from '../stores/notes';
 import type { SyncClock, SyncTimerHandle } from '../sync/types';
 import { createPendingChangesEngine, type PendingChangesEngine } from './engine';
 import { registerNoteReplayRules } from './notes-replay-rules';
@@ -37,12 +33,6 @@ export type FetchHandler = (url: string, method: string) => Response | Promise<R
 export interface NotesQueueHarnessOptions {
   readonly capabilities?: readonly string[];
   readonly notesStore?: NotesReadThroughStore | null;
-  /**
-   * Transitional option for unmigrated caller tests (#1768); wrapped in a real
-   * `NotesReadThroughStore` bound to the harness's fake server when `notesStore`
-   * is not explicitly supplied.
-   */
-  readonly cacheStore?: CacheStore | null;
 }
 
 export interface NotesQueueHarness {
@@ -111,30 +101,11 @@ export async function createNotesQueueHarness(
     return handler(new URL(url).pathname, method);
   }) as typeof fetch;
 
-  let resolvedNotesStore: NotesReadThroughStore | null | undefined = options.notesStore;
-  if (resolvedNotesStore === undefined && options.cacheStore) {
-    const core = createStoreCoreBundle({
-      storage: { cache: options.cacheStore },
-      createDiskFullGuard,
-      registerSessionTeardown: () => () => undefined,
-    });
-    const apiClient = createOutpostClient({
-      baseUrl: 'https://outpost.example.test',
-      fetch: harnessFetch,
-    });
-    resolvedNotesStore = createNotesReadThroughStore({
-      core,
-      apiClient,
-      backgroundApiClient: apiClient,
-      ...(options.capabilities !== undefined ? { getCapabilities: () => options.capabilities } : {}),
-    });
-  }
-
   const registry = createPendingChangesRegistry();
   registerNoteReplayRules(registry, {
     stagingStore: notesStagingStore,
     durableStore,
-    ...(resolvedNotesStore !== undefined ? { notesStore: resolvedNotesStore } : {}),
+    ...(options.notesStore !== undefined ? { notesStore: options.notesStore } : {}),
     ...(options.capabilities !== undefined ? { getCapabilities: () => options.capabilities } : {}),
   });
 

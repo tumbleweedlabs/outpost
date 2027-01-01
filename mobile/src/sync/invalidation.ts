@@ -17,9 +17,9 @@ import {
   type DiskFullGuard,
 } from '../storage/bulk-cache';
 import type { CacheStore } from '../storage/cache-db';
-import type { OfflineNotesHydrator } from '../storage/notes-offline-hydrator';
 import { reconcileSearchIndexForSyncChanges } from '../storage/search-index';
 import type { ReconcileSyncChangesResult, SyncReconcileCoordinator } from '../stores/core';
+import type { NotesReadThroughStore } from '../stores/notes';
 import type { SyncChangeItem } from './types';
 
 export type SyncPillarInvalidator = (
@@ -229,11 +229,11 @@ export function createPushDeviceInvalidationRegistry(
  * from a sync batch into a single incremental refresh of `notes_offline_text`.
  */
 export function createNotesHydratorInvalidationRegistry(
-  hydrator: OfflineNotesHydrator,
+  notesStore: Pick<NotesReadThroughStore, 'queueSyncChanges'>,
 ): SyncPillarInvalidationRegistry {
   const handleChange: SyncPillarInvalidator = (queryClient, change) => {
     invalidateDefaultQueriesForChange(queryClient, change);
-    hydrator.queueSyncChanges([change]);
+    notesStore.queueSyncChanges([change]);
   };
   return {
     notes: handleChange,

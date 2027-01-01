@@ -2,8 +2,15 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import type { OutpostApiClient } from '@outpost/api-client';
+import { createOutpostClient, type OutpostApiClient } from '@outpost/api-client';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
+import React from 'react';
+
+import {
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type MobileAppStores,
+} from '../core';
 
 import {
   createNotesQueueHarness,
@@ -11,14 +18,17 @@ import {
   problem,
   type NotesQueueHarness,
 } from '../queue/notes-queue-test-harness';
+import { createDiskFullGuard } from '../storage/disk-full';
+import { openCacheDatabase } from '../storage/cache-db';
+import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import { createStoreCoreBundle, type StoreCoreBundle } from '../stores/core';
+import { createNotesReadThroughStore, type NotesReadThroughStore } from '../stores/notes';
 import type {
   SyncEngineEvent,
   SyncEngineEventListener,
   SyncEngineListener,
   SyncEngineSnapshot,
 } from '../sync';
-import { openCacheDatabase } from '../storage/cache-db';
-import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import {
   SCRATCHPAD_OFFLINE_CACHE_KEY,
   createCacheScratchpadOfflineCache,
@@ -134,6 +144,45 @@ function until(
   });
 }
 
+async function createStoreBackedHarness(): Promise<{
+  readonly harness: NotesQueueHarness;
+  readonly notesStore: NotesReadThroughStore;
+  readonly core: StoreCoreBundle;
+  readonly cleanup: () => Promise<void>;
+}> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'outpost-scratchpad-store-'));
+  const { store: cacheStore } = await openCacheDatabase({
+    dbPath: path.join(dir, 'cache.db'),
+    driver: createNodeSqliteDriver(),
+  });
+  const core = createStoreCoreBundle({
+    storage: { cache: cacheStore },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const apiClient = createOutpostClient({
+    baseUrl: 'https://outpost.example.test',
+    fetch: (async () => problem(500, 'unexpected_store_fetch')) as typeof fetch,
+  });
+  const notesStore = createNotesReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  const harness = await createNotesQueueHarness({ notesStore });
+  return {
+    harness,
+    notesStore,
+    core,
+    cleanup: async () => {
+      await harness.cleanup();
+      await core.queue.teardown();
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 async function setup(initial?: string) {
   const harness = await createNotesQueueHarness();
   const server = installServer(harness, initial);
@@ -230,39 +279,33 @@ describe('ScratchpadSession', () => {
   });
 
   it('opens offline after a restart from the cache.db copy the last online read saved', async () => {
-    const { harness, server, session } = await setup('Ferry at 7:40');
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-scratchpad-cache-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
+    const env = await createStoreBackedHarness();
+    const server = installServer(env.harness, 'Ferry at 7:40');
     try {
-      session.dispose();
-      // A background refresh (or any online open) reads the server copy into cache.db.
+      // A background refresh (or any online open) reads the server copy into stores.notes.
       const online = createScratchpadSession({
-        engine: harness.engine,
-        stagingStore: harness.notesStagingStore,
+        engine: env.harness.engine,
+        stagingStore: env.harness.notesStagingStore,
         transport: server.transport,
-        cache: createCacheScratchpadOfflineCache(cacheStore),
+        cache: env.notesStore.createScratchpadOfflineCache(),
       });
       await online.load();
+      await env.core.queue.drain();
       online.dispose();
 
       // Relaunched with no connection: the text still opens.
       server.online = false;
       const offline = createScratchpadSession({
-        engine: harness.engine,
-        stagingStore: harness.notesStagingStore,
+        engine: env.harness.engine,
+        stagingStore: env.harness.notesStagingStore,
         transport: server.transport,
-        cache: createCacheScratchpadOfflineCache(cacheStore),
+        cache: env.notesStore.createScratchpadOfflineCache(),
       });
       await offline.load();
       expect(offline.getSnapshot()).toMatchObject({ loadState: 'ready', content: 'Ferry at 7:40' });
       offline.dispose();
     } finally {
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
-      await harness.cleanup();
+      await env.cleanup();
     }
   });
 
@@ -526,16 +569,12 @@ describe('ScratchpadSession', () => {
   });
 
   it('opens instantaneously from cache.db even when online, 3-way merges non-overlapping early edits, and writes live saves straight through to cache.db (#1331)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-scratchpad-instant-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-    const harness = await createNotesQueueHarness({ cacheStore });
+    const env = await createStoreBackedHarness();
+    const { harness, notesStore } = env;
     const server = installServer(harness, 'Top\nMiddle\nBottom (laptop)');
     server.etag = '"s2"';
     const timers = manualTimers();
-    const cache = createCacheScratchpadOfflineCache(cacheStore);
+    const cache = notesStore.createScratchpadOfflineCache();
     await cache.write({ content: 'Top\nMiddle\nBottom', etag: '"s1"' });
 
     let releaseLoad: (() => void) | undefined;
@@ -579,6 +618,7 @@ describe('ScratchpadSession', () => {
       expect(server.content).toBe('Top (phone)\nMiddle\nBottom (laptop)');
 
       // Confirmed save wrote straight through to cache.db.
+      await env.core.queue.drain();
       const cachedAfter = await cache.read();
       expect(cachedAfter).toMatchObject({
         content: 'Top (phone)\nMiddle\nBottom (laptop)',
@@ -587,23 +627,17 @@ describe('ScratchpadSession', () => {
     } finally {
       releaseLoad?.();
       session.dispose();
-      await harness.cleanup();
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
+      await env.cleanup();
     }
   });
 
   it('opens the conflict compare view on online cache-open reconciliation when both sides edited the same line (#1331)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-scratchpad-conflict-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-    const harness = await createNotesQueueHarness({ cacheStore });
+    const env = await createStoreBackedHarness();
+    const { harness, notesStore } = env;
     const server = installServer(harness, 'Top (laptop)\nBottom');
     server.etag = '"s2"';
     const timers = manualTimers();
-    const cache = createCacheScratchpadOfflineCache(cacheStore);
+    const cache = notesStore.createScratchpadOfflineCache();
     await cache.write({ content: 'Top\nBottom', etag: '"s1"' });
 
     let releaseLoad: (() => void) | undefined;
@@ -639,9 +673,7 @@ describe('ScratchpadSession', () => {
     } finally {
       releaseLoad?.();
       session.dispose();
-      await harness.cleanup();
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
+      await env.cleanup();
     }
   });
 
@@ -672,16 +704,12 @@ describe('ScratchpadSession', () => {
   });
 
   it('3-way merges a late pre-adopt debounced keystroke in Scratchpad and runs queued follow-up refresh + throwOnError (H2, L1, L2)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-scratchpad-pre-adopt-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-    const harness = await createNotesQueueHarness({ cacheStore });
+    const env = await createStoreBackedHarness();
+    const { harness, notesStore } = env;
     const server = installServer(harness, 'Top\nMiddle\nBottom (laptop)');
     server.etag = '"s2"';
     const timers = manualTimers();
-    const cache = createCacheScratchpadOfflineCache(cacheStore);
+    const cache = notesStore.createScratchpadOfflineCache();
     await cache.write({ content: 'Top\nMiddle\nBottom', etag: '"s1"' });
 
     let releaseFirstLoad: (() => void) | undefined;
@@ -730,9 +758,122 @@ describe('ScratchpadSession', () => {
     } finally {
       releaseFirstLoad?.();
       session.dispose();
-      await harness.cleanup();
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
+      await env.cleanup();
+    }
+  });
+
+  it('captures pre-request write tokens before load and refresh GETs so slow GETs never overwrite newer committed Scratchpad saves (#1768)', async () => {
+    const env = await createStoreBackedHarness();
+    let releaseColdLoad: (() => void) | undefined;
+    const coldLoadGate = new Promise<void>((resolve) => {
+      releaseColdLoad = resolve;
+    });
+    let coldLoadStarted!: () => void;
+    const coldLoadDispatched = new Promise<void>((resolve) => {
+      coldLoadStarted = resolve;
+    });
+
+    const coldSession = createScratchpadSession({
+      engine: env.harness.engine,
+      stagingStore: env.harness.notesStagingStore,
+      cache: env.notesStore.createScratchpadOfflineCache(),
+      transport: {
+        load: async () => {
+          coldLoadStarted();
+          await coldLoadGate;
+          return {
+            content: 'Stale cold-start GET',
+            etag: '"s1"',
+            updated_at: '2026-12-20T09:00:00Z',
+          };
+        },
+      },
+    });
+
+    let releaseRefresh: (() => void) | undefined;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let refreshStarted!: () => void;
+    const refreshDispatched = new Promise<void>((resolve) => {
+      refreshStarted = resolve;
+    });
+    let refreshCall = 0;
+
+    const refreshSession = createScratchpadSession({
+      engine: env.harness.engine,
+      stagingStore: env.harness.notesStagingStore,
+      cache: env.notesStore.createScratchpadOfflineCache(),
+      transport: {
+        load: async () => {
+          refreshCall += 1;
+          if (refreshCall === 1) {
+            refreshStarted();
+            await refreshGate;
+            return {
+              content: 'Stale refresh GET',
+              etag: '"s2"',
+              updated_at: '2026-12-20T10:01:00Z',
+            };
+          }
+          return {
+            content: 'Fresh server copy',
+            etag: '"s4"',
+            updated_at: '2026-12-20T10:10:00Z',
+          };
+        },
+      },
+    });
+
+    try {
+      // 1. Cold-start load() GET starts while cache.db is empty; a newer save commits before GET returns.
+      const coldLoading = coldSession.load();
+      await coldLoadDispatched;
+      const newerColdDoc = {
+        content: 'Newer committed save during cold load',
+        etag: '"s2"',
+        updated_at: '2026-12-20T10:00:00Z',
+      };
+      const coldSaveRes = await env.notesStore.writeScratchpad(newerColdDoc);
+      expect(coldSaveRes.written).toBe(true);
+
+      releaseColdLoad?.();
+      await coldLoading;
+      await env.core.queue.drain();
+      expect(await env.notesStore.readScratchpad()).toEqual(newerColdDoc);
+      coldSession.dispose();
+
+      // 2. Cached load() triggers background reconcileFromServer() whose GET is slow;
+      //    a newer save commits into stores.notes before the GET resolves.
+      await refreshSession.load();
+      await refreshDispatched;
+      const newerRefreshDoc = {
+        content: 'Newer committed save during refresh',
+        etag: '"s3"',
+        updated_at: '2026-12-20T10:05:00Z',
+      };
+      const refreshSaveRes = await env.notesStore.writeScratchpad(newerRefreshDoc);
+      expect(refreshSaveRes.written).toBe(true);
+
+      releaseRefresh?.();
+      await until(refreshSession, (s) => s.content === 'Stale refresh GET');
+      await env.core.queue.drain();
+      expect(await env.notesStore.readScratchpad()).toEqual(newerRefreshDoc);
+
+      // 3. A subsequent refresh() captured AFTER the commit updates cache.db cleanly.
+      await refreshSession.refresh();
+      await env.core.queue.drain();
+      expect(await env.notesStore.readScratchpad()).toEqual({
+        content: 'Fresh server copy',
+        etag: '"s4"',
+        updated_at: '2026-12-20T10:10:00Z',
+      });
+    } finally {
+      releaseColdLoad?.();
+      releaseRefresh?.();
+      coldSession.dispose();
+      refreshSession.dispose();
+      await env.cleanup();
     }
   });
 });
@@ -815,6 +956,98 @@ describe('useScratchpadSession', () => {
       notes.result.current.session!.dispose();
     } finally {
       await harness.cleanup();
+    }
+  });
+
+  it('wires ScratchpadSession offline cache via workspace.stores.notes.createScratchpadOfflineCache() (#1768)', async () => {
+    const env = await createStoreBackedHarness();
+    const createCacheSpy = jest.fn(() => env.notesStore.createScratchpadOfflineCache());
+    const spiedNotesStore = {
+      ...env.notesStore,
+      createScratchpadOfflineCache: createCacheSpy,
+    };
+
+    const cachedDoc = {
+      content: 'Seeded in stores.notes',
+      etag: '"s1"',
+      updated_at: '2026-12-20T08:00:00Z',
+    };
+    await env.notesStore.writeScratchpad(cachedDoc);
+
+    let releaseGet: (() => void) | undefined;
+    const getGate = new Promise<void>((resolve) => {
+      releaseGet = resolve;
+    });
+    let getStarted!: () => void;
+    const getDispatched = new Promise<void>((resolve) => {
+      getStarted = resolve;
+    });
+    const apiClient = {
+      GET: async () => {
+        getStarted();
+        await getGate;
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            content: 'Stale workspace GET',
+            etag: '"s1"',
+            updated_at: '2026-12-20T08:05:00Z',
+          },
+        };
+      },
+    } as unknown as OutpostApiClient;
+
+    const runtime = createStaticWorkspaceRuntime({
+      signedInSession: { apiClient },
+      activeWorkspace: {
+        queueEngine: env.harness.engine,
+        notesStagingStore: env.harness.notesStagingStore,
+        stores: { notes: spiedNotesStore } as unknown as MobileAppStores,
+      },
+    });
+    const wrapper = ({ children }: { readonly children: React.ReactNode }) =>
+      React.createElement(
+        WorkspaceRuntimeProvider as React.ComponentType<{
+          readonly runtime: typeof runtime;
+          readonly children?: React.ReactNode;
+        }>,
+        { runtime },
+        children,
+      );
+
+    try {
+      const hook = await renderHook(() => useScratchpadSession(), { wrapper });
+      // Opens immediately from stores.notes cache while the network GET is still gated.
+      await waitFor(() =>
+        expect(hook.result.current.snapshot).toMatchObject({
+          loadState: 'ready',
+          content: 'Seeded in stores.notes',
+        }),
+      );
+      expect(createCacheSpy).toHaveBeenCalledTimes(1);
+
+      // A newer save commits while the background GET is in flight -> slow GET must not clobber it.
+      await getDispatched;
+      const newerDoc = {
+        content: 'Committed while GET in flight',
+        etag: '"s2"',
+        updated_at: '2026-12-20T09:00:00Z',
+      };
+      await env.notesStore.writeScratchpad(newerDoc);
+      await act(async () => {
+        releaseGet?.();
+      });
+      await waitFor(() =>
+        expect(hook.result.current.snapshot.content).toBe('Stale workspace GET'),
+      );
+      await env.core.queue.drain();
+      expect(await env.notesStore.readScratchpad()).toEqual(newerDoc);
+
+      await hook.unmount();
+      hook.result.current.session?.dispose();
+    } finally {
+      releaseGet?.();
+      await env.cleanup();
     }
   });
 });
