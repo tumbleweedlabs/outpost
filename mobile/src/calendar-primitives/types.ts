@@ -3,6 +3,27 @@ import type { components } from '@outpost/api-client';
 /** Server Calendar resource from `/api/v1/calendars`. */
 export type CalendarResource = components['schemas']['CalendarResource'];
 
+/** Server Calendar occurrence/event resource from `/api/v1/calendar/occurrences`. */
+export type CalendarEventResource = components['schemas']['CalendarEventResource'];
+
+/** Full server Calendar event document from `/api/v1/calendar/events/{id}`. */
+export type CalendarEventDocument = components['schemas']['CalendarEventDocument'];
+
+/** Server Birthday occurrence from `/api/v1/calendar/birthdays`. */
+export type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
+
+/** Normalized Calendar occurrence range result shared across stores, prefetch, and queries. */
+export interface CalendarOccurrencesRangeResult {
+  readonly items: readonly CalendarEventResource[];
+  readonly incomplete: boolean;
+}
+
+/** Named color entry in Outpost's canonical Calendar color palette. */
+export interface CalendarColorOption {
+  readonly color: string;
+  readonly name: string;
+}
+
 /** Server RecurrenceRule contract from `/api/v1`. */
 export type RecurrenceRule = components['schemas']['RecurrenceRule'];
 
