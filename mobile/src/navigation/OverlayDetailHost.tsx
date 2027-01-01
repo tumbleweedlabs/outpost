@@ -45,6 +45,7 @@ import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
 import type { CacheStore, DurableNotesStagingStore } from '../storage';
 import type { CalendarReadThroughStore } from '../stores/calendar';
 import type { DriveReadThroughStore } from '../stores/drive';
+import type { NotesReadThroughStore } from '../stores/notes';
 import type { TasksReadThroughStore } from '../stores/tasks';
 import { shadowTokenToStyle } from '../surfaces/shadows';
 import {
@@ -919,6 +920,7 @@ export interface LazyWave3OverlayRenderersOptions {
   }>;
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly notesStore?: NotesReadThroughStore | null;
   readonly driveStore?: DriveReadThroughStore | null;
   readonly notesStagingStore?: DurableNotesStagingStore | null;
   readonly isOffline?: boolean;
@@ -949,6 +951,10 @@ function LazyNoteOverlayHost({
     options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const cacheStore =
     options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
+  const notesStore =
+    options.notesStore !== undefined
+      ? options.notesStore
+      : (workspace?.stores?.notes ?? stores?.notes ?? null);
   const driveStore =
     options.driveStore !== undefined ? options.driveStore : (stores?.drive ?? null);
   const notesStagingStore =
@@ -970,13 +976,17 @@ function LazyNoteOverlayHost({
   >({ phase: 'loading' });
 
   const [resolvedOnce, setResolvedOnce] = useState(false);
+  const [resolvedWithStore, setResolvedWithStore] = useState(false);
 
   const onUpdateStatusRef = useRef(props.onUpdateStatus);
   useLayoutEffect(() => {
     onUpdateStatusRef.current = props.onUpdateStatus;
   }, [props.onUpdateStatus]);
 
-  const shouldFetch = !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
+  const shouldFetch =
+    !resolvedOnce ||
+    (resolvedState.phase === 'offline-blocked' &&
+      (!isOffline || (!resolvedWithStore && notesStore !== null)));
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -990,7 +1000,7 @@ function LazyNoteOverlayHost({
       target: initialTarget,
       apiClient,
       queryClient,
-      cacheStore,
+      notesStore,
       driveStore,
       notesStagingStore,
       isOffline,
@@ -1012,6 +1022,7 @@ function LazyNoteOverlayHost({
         }
         settled = true;
         setResolvedOnce(true);
+        setResolvedWithStore(notesStore !== null);
         if (res.kind === 'live') {
           setResolvedState({ phase: 'note', noteId: res.noteId, title: res.title });
           onUpdateStatusRef.current({
@@ -1104,6 +1115,7 @@ function LazyNoteOverlayHost({
         }
         settled = true;
         setResolvedOnce(true);
+        setResolvedWithStore(notesStore !== null);
         setResolvedState({ phase: 'offline-blocked' });
         onUpdateStatusRef.current({
           status: 'offline',
@@ -1119,11 +1131,11 @@ function LazyNoteOverlayHost({
     };
   }, [
     apiClient,
-    cacheStore,
     driveStore,
     initialTarget,
     isOffline,
     notesStagingStore,
+    notesStore,
     queryClient,
     shouldFetch,
   ]);

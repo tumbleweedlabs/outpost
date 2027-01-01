@@ -11,18 +11,20 @@ import {
   serializeCacheFtsWrite,
   upsertCalendarSearchItems,
   upsertDriveSearchItems,
-  upsertNotesOfflineText,
   upsertTaskSearchItems,
   type CacheStore,
+  type DurableNotesStagingStore,
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import {
   createCalendarReadThroughStore,
   createDriveReadThroughStore,
+  createNotesReadThroughStore,
   createStoreCoreBundle,
   createTasksReadThroughStore,
   type CalendarReadThroughStore,
   type DriveReadThroughStore,
+  type NotesReadThroughStore,
   type TasksReadThroughStore,
 } from '../stores';
 import { resetComposerBus, subscribeComposerRequests, type ComposerSeed } from './composer-bus';
@@ -677,6 +679,23 @@ function createTestDriveStore(
     backgroundApiClient: apiClient,
   });
   return { driveStore, drain: () => core.queue.drain() };
+}
+
+function createTestNotesStore(
+  cache: CacheStore,
+  apiClient: OutpostApiClient,
+): { readonly notesStore: NotesReadThroughStore; readonly drain: () => Promise<void> } {
+  const core = createStoreCoreBundle({
+    storage: { cache },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const notesStore = createNotesReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  return { notesStore, drain: () => core.queue.drain() };
 }
 
 function createTestCalendarStore(
@@ -2571,9 +2590,35 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
     });
 
     const { driveStore, drain: drainDriveStore } = createTestDriveStore(opened.store, apiClient);
+    const { notesStore: rawNotesStore, drain: drainNotesStore } = createTestNotesStore(
+      opened.store,
+      apiClient,
+    );
+    const readLookupSpy = jest.fn((idOrWikilink: string, isWikilink: boolean) =>
+      rawNotesStore.readNoteForLinkLookup(idOrWikilink, isWikilink),
+    );
+    const notesStore: NotesReadThroughStore = {
+      ...rawNotesStore,
+      readNoteForLinkLookup: readLookupSpy,
+    };
 
     try {
-      await upsertNotesOfflineText(opened.store, [
+      await notesStore.upsertOfflineNotes([
+        {
+          noteId: 'nte_cached_old',
+          title: 'Offline Handbook',
+          name: 'Offline Handbook.md',
+          path: '/Notes/Archive/Offline Handbook.md',
+          relPath: 'Notes/Archive/Offline Handbook.md',
+          parentId: 'fld_archive',
+          noteFolderId: 'fld_notes',
+          inNoteFolder: true,
+          pinned: false,
+          tags: ['ops'],
+          content: '# Older Offline Handbook',
+          etag: '"etag-off-old"',
+          modifiedAt: '2026-12-19T10:00:00Z',
+        },
         {
           noteId: 'nte_cached',
           title: 'Offline Handbook',
@@ -2589,13 +2634,28 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           etag: '"etag-off"',
           modifiedAt: '2026-12-20T10:00:00Z',
         },
+        {
+          noteId: 'local_note_draft_1',
+          title: 'Queued Draft',
+          name: 'Queued Draft.md',
+          path: '/Notes/Queued Draft.md',
+          relPath: 'Notes/Queued Draft.md',
+          parentId: 'fld_notes',
+          noteFolderId: 'fld_notes',
+          inNoteFolder: true,
+          pinned: false,
+          tags: [],
+          content: '# Queued Draft',
+          etag: '"etag-local"',
+          modifiedAt: '2026-12-20T11:00:00Z',
+        },
       ]);
 
       const live = await resolveNoteOverlayTarget({
         target: { kind: 'note', appId: 'notes', id: 'nte_live', canonicalPath: '/notes/nte_live' },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        notesStore,
         isOffline: false,
       });
       expect(live).toMatchObject({
@@ -2616,7 +2676,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        notesStore,
         isOffline: false,
       });
       expect(wikilink).toMatchObject({
@@ -2637,7 +2697,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        notesStore,
         isOffline: false,
       });
       expect(missingWikilink).toEqual({
@@ -2654,7 +2714,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        notesStore,
         driveStore,
         isOffline: false,
       });
@@ -2681,7 +2741,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        notesStore,
         driveStore: null,
         isOffline: false,
       });
@@ -2700,7 +2760,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        notesStore,
         isOffline: false,
       });
       expect(trashed).toMatchObject({
@@ -2719,12 +2779,64 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         },
         apiClient,
         queryClient,
-        cacheStore: opened.store,
+        notesStore,
         isOffline: false,
       });
       expect(deleted).toEqual({
         kind: 'deleted',
         message: 'This note was deleted.',
+      });
+
+      // Locally staged `local_note_...` falls back to notesStore.readNoteForLinkLookup when not yet synced.
+      const fakeStagingStore = {
+        resolveServerId: jest.fn(async () => null),
+      } as unknown as DurableNotesStagingStore;
+      const localDraft = await resolveNoteOverlayTarget({
+        target: {
+          kind: 'note',
+          appId: 'notes',
+          id: 'local_note_draft_1',
+          canonicalPath: '/notes/local_note_draft_1',
+        },
+        apiClient,
+        queryClient,
+        notesStore,
+        notesStagingStore: fakeStagingStore,
+        isOffline: false,
+      });
+      expect(localDraft).toMatchObject({
+        kind: 'live',
+        noteId: 'local_note_draft_1',
+        title: 'Queued Draft',
+        parentId: 'fld_notes',
+        relPath: 'Notes/Queued Draft.md',
+      });
+      expect(readLookupSpy).toHaveBeenCalledWith('local_note_draft_1', false);
+
+      // Online SQLite-first onCachedHit paints from notesStore.readNoteForLinkLookup before server resolves.
+      const cachedHits: string[] = [];
+      const cachedNetworkErrClient = createFakeApiClient({
+        post: async () => {
+          throw new Error('network down');
+        },
+      });
+      const netFallback = await resolveNoteOverlayTarget({
+        target: {
+          kind: 'note',
+          appId: 'notes',
+          id: 'nte_cached',
+          canonicalPath: '/notes/nte_cached',
+        },
+        apiClient: cachedNetworkErrClient,
+        notesStore,
+        isOffline: false,
+        onCachedHit: (hit) => cachedHits.push(hit.noteId),
+      });
+      expect(cachedHits).toEqual(['nte_cached']);
+      expect(netFallback).toMatchObject({
+        kind: 'cached-offline',
+        noteId: 'nte_cached',
+        title: 'Offline Handbook',
       });
 
       const offlineHit = await resolveNoteOverlayTarget({
@@ -2734,31 +2846,37 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           id: 'nte_cached',
           canonicalPath: '/notes/nte_cached',
         },
-        cacheStore: opened.store,
+        notesStore,
         isOffline: true,
       });
       expect(offlineHit).toMatchObject({
         kind: 'cached-offline',
         noteId: 'nte_cached',
         title: 'Offline Handbook',
+        parentId: 'fld_notes',
+        relPath: 'Notes/Offline Handbook.md',
       });
+      expect(readLookupSpy).toHaveBeenCalledWith('nte_cached', false);
 
+      // Offline wikilink selects the newest-modified matching Note via notesStore.readNoteForLinkLookup.
       const offlineWikilink = await resolveNoteOverlayTarget({
         target: {
           kind: 'note',
           appId: 'notes',
-          id: 'Offline Handbook',
-          wikilinkTarget: 'Offline Handbook',
-          canonicalPath: '/notes/Offline%20Handbook',
+          id: 'offline handbook.md',
+          wikilinkTarget: 'offline handbook.md',
+          canonicalPath: '/notes/offline%20handbook.md',
         },
-        cacheStore: opened.store,
+        notesStore,
         isOffline: true,
       });
       expect(offlineWikilink).toMatchObject({
         kind: 'cached-offline',
         noteId: 'nte_cached',
         title: 'Offline Handbook',
+        parentId: 'fld_notes',
       });
+      expect(readLookupSpy).toHaveBeenCalledWith('offline handbook.md', true);
 
       const offlineMiss = await resolveNoteOverlayTarget({
         target: {
@@ -2767,14 +2885,31 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           id: 'nte_uncached',
           canonicalPath: '/notes/nte_uncached',
         },
-        cacheStore: opened.store,
+        notesStore,
         isOffline: true,
       });
       expect(offlineMiss).toEqual({
         kind: 'offline-unavailable',
         message: "Can't open this offline",
       });
+
+      // Missing notesStore offline degrades cleanly without throwing.
+      const noStoreOffline = await resolveNoteOverlayTarget({
+        target: {
+          kind: 'note',
+          appId: 'notes',
+          id: 'nte_cached',
+          canonicalPath: '/notes/nte_cached',
+        },
+        notesStore: null,
+        isOffline: true,
+      });
+      expect(noStoreOffline).toEqual({
+        kind: 'offline-unavailable',
+        message: "Can't open this offline",
+      });
     } finally {
+      await drainNotesStore();
       await drainDriveStore();
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });

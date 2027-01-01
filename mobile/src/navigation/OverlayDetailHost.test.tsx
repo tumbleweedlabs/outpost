@@ -27,7 +27,6 @@ import {
   serializeCacheFtsWrite,
   upsertCalendarSearchItems,
   upsertDriveSearchItems,
-  upsertNotesOfflineText,
   upsertTaskSearchItems,
   type CacheStore,
 } from '../storage';
@@ -36,16 +35,19 @@ import {
   createCalendarReadThroughStore,
   createDriveReadThroughStore,
   createMobileAppStores,
+  createNotesReadThroughStore,
   createStoreCoreBundle,
   createTasksReadThroughStore,
   type CalendarReadThroughStore,
   type DriveReadThroughStore,
+  type NotesReadThroughStore,
   type TasksReadThroughStore,
 } from '../stores';
 import { TOAST_BOTTOM_GAP, ToastHost, resetToastStore } from '../surfaces';
 import { ThemeProvider, type ResolvedColorMode, type SurfaceStyle } from '../theme';
 import {
   closeAllOverlayDetails,
+  createNoteWikilinkTarget,
   emitOverlayOpenInApp,
   getOverlayDetailRenderer,
   getOverlayDetailStack,
@@ -123,6 +125,23 @@ function createTestDriveStore(
     backgroundApiClient: apiClient,
   });
   return { driveStore, drain: () => core.queue.drain() };
+}
+
+function createTestNotesStore(
+  cache: CacheStore,
+  apiClient: OutpostApiClient,
+): { readonly notesStore: NotesReadThroughStore; readonly drain: () => Promise<void> } {
+  const core = createStoreCoreBundle({
+    storage: { cache },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const notesStore = createNotesReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  return { notesStore, drain: () => core.queue.drain() };
 }
 
 function createTestCalendarStore(
@@ -2779,7 +2798,11 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         updatedAt: '2026-12-20T09:00:00Z',
       },
     ]);
-    await upsertNotesOfflineText(opened.store, [
+    const { notesStore: warmNotesStore, drain: drainNotesStore } = createTestNotesStore(
+      opened.store,
+      {} as OutpostApiClient,
+    );
+    await warmNotesStore.upsertOfflineNotes([
       {
         noteId: 'nte_warm_1',
         title: 'Cached Note Title',
@@ -2956,6 +2979,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       }),
       apiClient: fakeApiClient,
       cacheStore: opened.store,
+      notesStore: warmNotesStore,
       driveStore,
       getIsOffline: () => false,
     });
@@ -3043,6 +3067,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       await drainCalendarStore();
       await drainTasksStore();
       await drainDriveStore();
+      await drainNotesStore();
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });
       queryClient.clear();
@@ -3565,6 +3590,267 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       await waitFor(() => {
         expect(screen.getByTestId('runtime-store-drive-pane').props.children).toBe(
           'MovedNote.md|"we-202"',
+        );
+      });
+    } finally {
+      await cleanup();
+      unregister();
+      unsubPromoted();
+      queryClient.clear();
+      for (const teardown of teardownCallbacks) {
+        await teardown();
+      }
+      await opened.store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads stores.notes automatically from WorkspaceRuntimeProvider (workspace.stores.notes) for SQLite-first paint, offline Note & wikilink lookup (newest-match order), and falls back cleanly when stores === null', async () => {
+    const initialMetrics = mockViewport(1024, 768);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-overlay-notes-stores-'));
+    const opened = await openCacheDatabase({
+      driver: createNodeSqliteDriver(),
+      dbPath: path.join(dir, 'cache.db'),
+    });
+    const onNavigateToApp = jest.fn();
+    const promoted: WorkspaceLinkTarget[] = [];
+    const unsubPromoted = subscribeOverlayOpenInApp((t) => promoted.push(t));
+
+    let releaseLiveNote!: () => void;
+    const liveNoteGate = new Promise<void>((resolve) => {
+      releaseLiveNote = resolve;
+    });
+    let liveResolveCalls = 0;
+
+    const apiClient = {
+      GET: jest.fn(async () => ({ response: { status: 404, ok: false }, error: { status: 404 } })),
+      POST: jest.fn(
+        async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
+          if (routePath === '/api/v1/notes/resolve-item-link') {
+            const { kind, target_id } = init?.body ?? {};
+            if (kind === 'note' && target_id === 'nte_runtime_1') {
+              liveResolveCalls += 1;
+              if (liveResolveCalls === 1) {
+                await liveNoteGate;
+              }
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'note',
+                  target_id: 'nte_runtime_1',
+                  title: 'Fresh Runtime Note',
+                  canonical_uri: 'outpost-item://note/nte_runtime_1',
+                  parent_id: 'fld_notes',
+                  in_note_folder: true,
+                  rel_path: 'Notes/Fresh Runtime Note.md',
+                },
+              };
+            }
+          }
+          return { response: { status: 404, ok: false }, error: { status: 404 } };
+        },
+      ),
+    } as unknown as OutpostApiClient;
+
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+    const stores = createMobileAppStores({
+      scope: {
+        instanceUrl: 'https://outpost.local',
+        familyId: 'fam_1',
+        userId: 'usr_1',
+      },
+      storage: { cache: opened.store },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => ({ has: () => true }) as never,
+      httpTransport: {
+        instanceUrl: 'https://outpost.local',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard,
+      getPreferences: async () => ({
+        calendar_timezone: 'UTC',
+        show_hidden_files: false,
+        mail_conversation_grouping: true,
+        mail_hidden_views: [],
+      }),
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+
+    await stores.notes.upsertOfflineNotes([
+      {
+        noteId: 'nte_runtime_1',
+        title: 'Cached Runtime Note',
+        name: 'Cached Runtime Note.md',
+        path: '/Notes/Cached Runtime Note.md',
+        relPath: 'Notes/Cached Runtime Note.md',
+        parentId: 'fld_notes',
+        noteFolderId: 'fld_notes',
+        inNoteFolder: true,
+        pinned: false,
+        tags: [],
+        content: '# Cached Runtime Note',
+        etag: '"n-rt-1"',
+        modifiedAt: '2026-12-20T09:00:00Z',
+      },
+      {
+        noteId: 'nte_wiki_old',
+        title: 'Field Guide',
+        name: 'Field Guide.md',
+        path: '/Notes/Archive/Field Guide.md',
+        relPath: 'Notes/Archive/Field Guide.md',
+        parentId: 'fld_old',
+        noteFolderId: 'fld_notes',
+        inNoteFolder: true,
+        pinned: false,
+        tags: [],
+        content: '# Old Field Guide',
+        etag: '"n-old"',
+        modifiedAt: '2026-12-18T08:00:00Z',
+      },
+      {
+        noteId: 'nte_wiki_new',
+        title: 'Field Guide',
+        name: 'Field Guide.md',
+        path: '/Notes/Field Guide.md',
+        relPath: 'Notes/Field Guide.md',
+        parentId: 'fld_notes',
+        noteFolderId: 'fld_notes',
+        inNoteFolder: true,
+        pinned: false,
+        tags: [],
+        content: '# New Field Guide',
+        etag: '"n-new"',
+        modifiedAt: '2026-12-20T12:00:00Z',
+      },
+    ]);
+
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient },
+      activeWorkspace: {
+        storage: { cache: opened.store } as unknown as ActiveWorkspace['storage'],
+        stores,
+      },
+      reachability: { status: 'online', lastReachableAt: null, reason: null },
+    });
+
+    // Register without explicit options.notesStore / options.apiClient — just like app/(tabs)/_layout.tsx!
+    const unregister = registerLazyWave3OverlayRenderers({
+      loadNoteOverlayPane: async () => ({
+        default: ({ noteId, initialTitle }) => (
+          <Text testID="runtime-notes-store-pane">{`${noteId}|${initialTitle ?? ''}`}</Text>
+        ),
+      }),
+      loadDriveOverlayPreview: async () => ({ default: () => null }),
+    });
+
+    try {
+      await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <SafeAreaProvider initialMetrics={initialMetrics}>
+              <ThemeProvider initialPaletteId="graphite" initialMode="light">
+                <OverlayDetailHost onNavigateToApp={onNavigateToApp} />
+                <ToastHost />
+              </ThemeProvider>
+            </SafeAreaProvider>
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      // 1) Online SQLite-first paint from workspace.stores.notes before server finishes, then fresh server title
+      await act(async () => {
+        openInAppLink('outpost-item://note/nte_runtime_1', { label: 'Runtime Note' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-notes-store-pane').props.children).toBe(
+          'nte_runtime_1|Cached Runtime Note',
+        );
+      });
+      expect(screen.queryByTestId('overlay-detail-offline-cached-banner')).toBeNull();
+      await act(async () => {
+        releaseLiveNote();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-notes-store-pane').props.children).toBe(
+          'nte_runtime_1|Fresh Runtime Note',
+        );
+      });
+
+      // 2) Flip runtime offline -> resolves Note by ID via workspace.stores.notes
+      await act(async () => {
+        closeAllOverlayDetails();
+        runtime.setSnapshot({
+          reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
+        });
+      });
+      await act(async () => {
+        openInAppLink('outpost-item://note/nte_runtime_1', { label: 'Runtime Note' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-notes-store-pane').props.children).toBe(
+          'nte_runtime_1|Cached Runtime Note',
+        );
+      });
+      expect(screen.getByTestId('overlay-detail-offline-cached-banner')).toBeTruthy();
+
+      // 3) Offline [[wikilink]] selects newest-modified Note via workspace.stores.notes
+      await act(async () => {
+        closeAllOverlayDetails();
+        openInAppLink(createNoteWikilinkTarget('field guide', 'Field Guide'));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-notes-store-pane').props.children).toBe(
+          'nte_wiki_new|Field Guide',
+        );
+      });
+      await fireEvent.press(screen.getByTestId('overlay-detail-open-in-app'));
+      expect(onNavigateToApp).toHaveBeenCalledWith('notes');
+      expect(promoted.at(-1)).toMatchObject({
+        kind: 'note',
+        appId: 'notes',
+        id: 'nte_wiki_new',
+        parentId: 'fld_notes',
+      });
+
+      // 4) Non-ready phase (`storage_error`, so stores === null) falls back cleanly to online-only apiClient
+      await act(async () => {
+        runtime.setSnapshot({
+          reachability: { status: 'online', lastReachableAt: null, reason: null },
+        });
+        const readyScope = {
+          instanceUrl: 'https://outpost.local',
+          familyId: 'fam_1',
+          userId: 'usr_1',
+        };
+        runtime.setPhase({
+          kind: 'storage_error',
+          scope: readyScope,
+          session: runtime.getSnapshot().signedInSession!,
+          error: {
+            message: 'Simulated cache open failure',
+            stage: 'open_storage',
+            occurredAt: '2026-12-20T09:00:00Z',
+            attemptCount: 1,
+          },
+        });
+      });
+      await act(async () => {
+        openInAppLink('outpost-item://note/nte_runtime_1', { label: 'Runtime Note' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-notes-store-pane').props.children).toBe(
+          'nte_runtime_1|Fresh Runtime Note',
         );
       });
     } finally {
