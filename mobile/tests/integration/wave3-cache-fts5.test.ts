@@ -101,9 +101,21 @@ function createTestStoresForSession(
     stores,
     dispose: async () => {
       teardownController.abort();
-      await stores.notes.waitForIdle().catch(() => undefined);
+      let firstError: unknown;
+      try {
+        await stores.notes.waitForIdle();
+      } catch (error) {
+        firstError ??= error;
+      }
       for (const fn of teardowns) {
-        await Promise.resolve(fn()).catch(() => undefined);
+        try {
+          await Promise.resolve(fn());
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) {
+        throw firstError;
       }
     },
   };
@@ -442,9 +454,16 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     const orphanAutoPath = path.join(storage.layout.automaticCacheDir, 'untracked-orphan.bin');
     await binaryFiles.writeBytes(orphanAutoPath, new Uint8Array(64).fill(3));
 
+    const warmupReasons: string[] = [];
+    let noteWasClearedBeforeRebuildRehydrate: boolean | null = null;
     const warmup = createMobileWarmupCoordinator({
       runners: {
-        notes: async ({ signal }) => {
+        notes: async ({ signal, reason }) => {
+          warmupReasons.push(reason);
+          if (reason === 'cache_rebuild') {
+            noteWasClearedBeforeRebuildRehydrate =
+              (await stores.notes.readNote(seededNote.id)) === null;
+          }
           const res = await stores.notes.hydrateAll({ signal });
           return {
             ok: !res.aborted && !res.staleGeneration && !res.stoppedOnDiskFull,
@@ -524,6 +543,12 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     // WarmupCoordinator automatically re-hydrated notes_offline_text via stores.notes after the 410 rebuild!
     await warmup.waitForIdle();
     await stores.notes.waitForIdle();
+    assert.deepEqual(warmupReasons, ['sign_in', 'cache_rebuild']);
+    assert.equal(
+      noteWasClearedBeforeRebuildRehydrate,
+      true,
+      '410 rebuild must clear notes_offline_text before WarmupCoordinator re-hydrates it',
+    );
     const rehydratedNote = await stores.notes.readNote(seededNote.id);
     assert.ok(
       rehydratedNote,

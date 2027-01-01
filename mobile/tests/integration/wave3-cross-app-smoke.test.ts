@@ -247,9 +247,21 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
     });
     disposeStores = async () => {
       teardownController.abort();
-      await stores.notes.waitForIdle().catch(() => undefined);
+      let firstError: unknown;
+      try {
+        await stores.notes.waitForIdle();
+      } catch (error) {
+        firstError ??= error;
+      }
       for (const fn of teardowns) {
-        await Promise.resolve(fn()).catch(() => undefined);
+        try {
+          await Promise.resolve(fn());
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) {
+        throw firstError;
       }
     };
     note = await createServerNote(

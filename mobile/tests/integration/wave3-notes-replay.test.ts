@@ -280,11 +280,28 @@ function createNotesEngine(
     stagingStore,
     stores,
     dispose: async () => {
-      await engine.stop();
-      teardownController.abort();
-      await stores.notes.waitForIdle().catch(() => undefined);
-      for (const fn of teardowns) {
-        await Promise.resolve(fn()).catch(() => undefined);
+      let firstError: unknown;
+      try {
+        await engine.stop();
+      } catch (error) {
+        firstError ??= error;
+      } finally {
+        teardownController.abort();
+        try {
+          await stores.notes.waitForIdle();
+        } catch (error) {
+          firstError ??= error;
+        }
+        for (const fn of teardowns) {
+          try {
+            await Promise.resolve(fn());
+          } catch (error) {
+            firstError ??= error;
+          }
+        }
+      }
+      if (firstError !== undefined) {
+        throw firstError;
       }
     },
   };
