@@ -2305,4 +2305,96 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
       await harness.cleanup();
     }
   });
+
+  it('wires stores.contacts into Contacts replay rules during foreground session startup (#1730)', async () => {
+    const deleteHandled = createDeferred<void>();
+    const evictedIds: string[][] = [];
+    const evictionCalled = createDeferred<void>();
+
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createSignedInFetch({
+        onRequest: (url, init) => {
+          if (init?.method?.toUpperCase() === 'DELETE' && url.includes('/api/v1/contacts/cnt_fg_1')) {
+            deleteHandled.resolve();
+            return new Response(null, { status: 204 });
+          }
+          return null;
+        },
+      }),
+    });
+
+    try {
+      const sessionMetaStore = createSessionMetadataStore(
+        harness.storageRoots,
+        harness.ports.platform.textFileStore,
+      );
+      await sessionMetaStore.write({
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_sess_1',
+        userId: 'usr_sess_1',
+      });
+
+      const seedStorage = await openMobileStorage({
+        roots: harness.storageRoots,
+        scope: { instanceUrl: 'https://outpost.example.test', userId: 'usr_sess_1' },
+        driver: harness.ports.platform.sqliteDriver,
+        filesystem: harness.ports.platform.filesystem,
+      });
+      await seedStorage.durable.enqueuePendingChange({
+        id: 'chg_contacts_fg_1',
+        itemKey: 'contact:cnt_fg_1',
+        entityType: 'contact',
+        entityId: 'cnt_fg_1',
+        action: 'contacts.contact.delete',
+        ifMatch: '"etag-fg-1"',
+        payload: {
+          contactId: 'cnt_fg_1',
+          addressBookId: 'ab_1',
+          displayName: 'Foreground Contact',
+          ifMatch: '"etag-fg-1"',
+        },
+        idempotencyKey: '66666666-7777-4888-8999-aaaaaaaaaaaa',
+        displayLabel: 'Delete Foreground Contact',
+      });
+      await seedStorage.close();
+
+      const runtime = createTestWorkspaceRuntime(harness, {
+        createAppStores: () =>
+          createTestMobileAppStores({
+            contacts: {
+              evictContacts: async (ids) => {
+                evictedIds.push([...ids]);
+                evictionCalled.resolve();
+                return {
+                  ok: true,
+                  skipped: false,
+                  stoppedReason: null,
+                  deletedIds: [...ids],
+                  bulkDeleted: ids.length,
+                  ftsDeleted: ids.length,
+                  recentItemsRemoved: 0,
+                  indexKeysDeleted: 0,
+                };
+              },
+            },
+          }),
+      });
+      const detach = runtime.attachForeground(harness.uiShell);
+      try {
+        await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        await deleteHandled.promise;
+        await evictionCalled.promise;
+        expect(evictedIds).toEqual([['cnt_fg_1']]);
+      } finally {
+        detach();
+        await runtime.dispose();
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
 });
