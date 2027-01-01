@@ -23,6 +23,7 @@ import {
   type ReadCalendarOccurrencesRangeOptions,
 } from './calendar-read-fetch';
 import {
+  createBirthdayRangeWatermarkTracker,
   createMonotonicWatermarkClock,
   type CalendarReadFetchDeps,
   type CalendarStoreFetchResult,
@@ -76,11 +77,13 @@ export function createCalendarReadThroughStore(
   deps: CalendarReadThroughStoreDeps,
 ): CalendarReadThroughStore {
   const watermarkClock = createMonotonicWatermarkClock(deps.nowMs);
+  const birthdayRangeWatermarks = createBirthdayRangeWatermarkTracker();
   const readFetchDeps: CalendarReadFetchDeps = {
     core: deps.core,
     apiClient: deps.apiClient,
     backgroundApiClient: deps.backgroundApiClient,
     watermarkClock,
+    birthdayRangeWatermarks,
     ...(deps.getCapabilities ? { getCapabilities: deps.getCapabilities } : {}),
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };

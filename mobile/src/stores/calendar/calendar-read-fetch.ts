@@ -52,6 +52,7 @@ import {
   type CalendarReadFetchDeps,
   type CalendarStoreFetchOptions,
   type CalendarStoreFetchResult,
+  type CivilDateRange,
 } from './calendar-sql-core';
 
 export interface ReadCalendarOccurrencesRangeOptions {
@@ -212,18 +213,13 @@ function isRecurringMasterStartExcluded(
   const civilDateCandidates = new Set<string>();
   const instantMsCandidates = new Set<number>();
 
-  const registerCandidate = (value: string) => {
+  const registerExactAndInstant = (value: string) => {
     const trimmed = value.trim();
     if (!trimmed) {
       return;
     }
     exactCandidates.add(trimmed);
-    const normalizedFloating = normalizeFloatingDateTime(trimmed);
-    exactCandidates.add(normalizedFloating);
-    const datePrefix = trimmed.slice(0, 10);
-    if (isValidCivilDate(datePrefix)) {
-      civilDateCandidates.add(datePrefix);
-    }
+    exactCandidates.add(normalizeFloatingDateTime(trimmed));
     if (ZONED_TIMESTAMP_SUFFIX_RE.test(trimmed)) {
       const parsedMs = Date.parse(trimmed);
       if (Number.isFinite(parsedMs)) {
@@ -232,16 +228,44 @@ function isRecurringMasterStartExcluded(
     }
   };
 
-  registerCandidate(resolvedStart);
-  registerCandidate(startsAt);
-  registerCandidate(wallStart);
+  registerExactAndInstant(resolvedStart);
+  registerExactAndInstant(startsAt);
+  registerExactAndInstant(wallStart);
 
-  if (!isAllDay && row.timezone.trim() && isValidTimeZone(row.timezone) && startsAt) {
-    if (ZONED_TIMESTAMP_SUFFIX_RE.test(startsAt)) {
+  // Resolve the civil start date for date-only `EXDATE` matching:
+  // - For all-day events, use the civil date directly.
+  // - For timed events, prefer `wall_start` or project the zoned instant into the
+  //   event's `timezone` so a UTC date roll-over (e.g. 20:00 America/New_York on
+  //   Mar 10 = 00:00Z Mar 11) never matches a Mar 11 date-only `EXDATE`.
+  // - Only fall back to `starts_at.slice(0, 10)` for floating/unresolvable zones.
+  if (isAllDay) {
+    const datePrefix = resolvedStart.slice(0, 10);
+    if (isValidCivilDate(datePrefix)) {
+      civilDateCandidates.add(datePrefix);
+    }
+  } else {
+    const wallPrefix = wallStart.slice(0, 10);
+    if (isValidCivilDate(wallPrefix)) {
+      civilDateCandidates.add(wallPrefix);
+    } else if (
+      row.timezone.trim() &&
+      isValidTimeZone(row.timezone) &&
+      startsAt &&
+      ZONED_TIMESTAMP_SUFFIX_RE.test(startsAt)
+    ) {
       const parsedMs = Date.parse(startsAt);
       if (Number.isFinite(parsedMs)) {
-        const wall = instantToWallClock(parsedMs, normalizeTimeZone(row.timezone));
-        registerCandidate(wall);
+        const projectedWall = instantToWallClock(parsedMs, normalizeTimeZone(row.timezone));
+        registerExactAndInstant(projectedWall);
+        const projectedDate = projectedWall.slice(0, 10);
+        if (isValidCivilDate(projectedDate)) {
+          civilDateCandidates.add(projectedDate);
+        }
+      }
+    } else {
+      const fallbackPrefix = (resolvedStart || startsAt).slice(0, 10);
+      if (isValidCivilDate(fallbackPrefix)) {
+        civilDateCandidates.add(fallbackPrefix);
       }
     }
   }
@@ -737,11 +761,22 @@ export async function fetchCalendarsInStore(
     },
   );
 
+  const visibleItems = items.filter((cal) => !fences.isIdFenced('calendar', cal.id, fenceToken));
+
   return {
-    data: items,
+    data: visibleItems,
     latestSeq,
     ...resolveCalendarPersistedWriteStatus(persisted),
   };
+}
+
+function isDateInAnyCivilRange(date: string, ranges: readonly CivilDateRange[]): boolean {
+  for (const range of ranges) {
+    if (date >= range.from && date <= range.to) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function fetchBirthdaysRangeInStore(
@@ -812,7 +847,18 @@ export async function fetchBirthdaysRangeInStore(
     'calendar:birthdays',
     options.backgroundCacheWrite,
     async (scope) => {
+      let committedRanges: readonly CivilDateRange[] = [];
       const outcome = await scope.runTransaction(async (tx) => {
+        const uncovered = deps.birthdayRangeWatermarks.computeUncoveredSubRanges(
+          options.from,
+          options.to,
+          requestStartedAt,
+          expectedGeneration,
+        );
+        if (uncovered.length === 0) {
+          return { committed: false as const };
+        }
+
         const existingEnvelope = await readCachedBirthdaysEnvelopeTx(tx);
         const existing = existingEnvelope?.value ?? [];
 
@@ -822,7 +868,9 @@ export async function fetchBirthdaysRangeInStore(
           if (!entry?.contact_id || !entry?.date) {
             continue;
           }
-          if (entry.date >= options.from && entry.date <= options.to) {
+          // Replace only dates inside uncovered sub-ranges; retain dates outside
+          // `[from, to]` AND dates already committed by a newer overlapping request.
+          if (isDateInAnyCivilRange(entry.date, uncovered)) {
             continue;
           }
           const key = `${entry.contact_id}::${entry.date}`;
@@ -832,6 +880,9 @@ export async function fetchBirthdaysRangeInStore(
           }
         }
         for (const entry of items) {
+          if (!isDateInAnyCivilRange(entry.date, uncovered)) {
+            continue;
+          }
           const key = `${entry.contact_id}::${entry.date}`;
           if (!mergedSeen.has(key)) {
             mergedSeen.add(key);
@@ -849,9 +900,22 @@ export async function fetchBirthdaysRangeInStore(
             ? existingEnvelope.cachedAt
             : requestStartedAt;
         await writeCachedBirthdaysEnvelopeTx(tx, merged, envelopeTimestamp);
+        committedRanges = uncovered;
+        return { committed: true as const };
       });
 
-      return outcome.ok ? { committed: true } : { committed: false, skipReason: outcome.reason };
+      if (!outcome.ok) {
+        return { committed: false, skipReason: outcome.reason };
+      }
+      if (!outcome.value.committed) {
+        return { committed: false };
+      }
+      deps.birthdayRangeWatermarks.recordCommittedRanges(
+        committedRanges,
+        requestStartedAt,
+        expectedGeneration,
+      );
+      return { committed: true };
     },
     {
       expectedGeneration,

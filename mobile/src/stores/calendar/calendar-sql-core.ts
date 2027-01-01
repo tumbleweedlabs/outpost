@@ -7,7 +7,7 @@ import type {
   CalendarEventResource,
   CalendarResource,
 } from '../../calendar-primitives/types';
-import { isValidCivilDate } from '../../calendar-primitives/wall-clock';
+import { addCivilDays, isValidCivilDate } from '../../calendar-primitives/wall-clock';
 import type { CacheOperationPriority, CacheStore } from '../../storage/cache-db';
 import type { SqliteQueryExecutor, SqliteTransaction } from '../../storage/types';
 import {
@@ -77,10 +77,39 @@ export interface MonotonicWatermarkClock {
    * combining wall-clock time with an in-session +1ms increment so same-millisecond
    * requests and backward clock jumps remain strictly ordered in SQLite TEXT comparisons.
    *
-   * When `overrideNow` is explicitly provided (e.g. deterministic tests), returns that
-   * exact timestamp while advancing the internal floor if `overrideNow` is newer.
+   * When a valid `overrideNow` is explicitly provided (e.g. deterministic tests),
+   * canonicalizes it to 24-char UTC ISO (`YYYY-MM-DDTHH:mm:ss.sssZ`) while advancing
+   * the internal floor if newer. Invalid override strings fall back to the monotonic tick.
    */
   next(overrideNow?: string): string;
+}
+
+export interface CivilDateRange {
+  readonly from: string;
+  readonly to: string;
+}
+
+export interface BirthdayRangeWatermarkTracker {
+  /**
+   * Subtracts any committed `[from, to]` intervals for `generation` whose watermark
+   * is strictly newer than `requestStartedAt`, returning the remaining uncovered
+   * civil-date sub-ranges that `requestStartedAt` may safely replace.
+   */
+  computeUncoveredSubRanges(
+    from: string,
+    to: string,
+    requestStartedAt: string,
+    generation: number,
+  ): readonly CivilDateRange[];
+  /**
+   * Records committed sub-ranges for `generation` at `requestStartedAt`, pruning
+   * older entries subsumed by newer watermarks and resetting on rebuild generation changes.
+   */
+  recordCommittedRanges(
+    ranges: readonly CivilDateRange[],
+    requestStartedAt: string,
+    generation: number,
+  ): void;
 }
 
 export interface CalendarReadFetchDeps {
@@ -89,6 +118,7 @@ export interface CalendarReadFetchDeps {
   readonly backgroundApiClient: OutpostApiClient;
   readonly getCapabilities?: () => CapabilitySource;
   readonly watermarkClock: MonotonicWatermarkClock;
+  readonly birthdayRangeWatermarks: BirthdayRangeWatermarkTracker;
   readonly onBackgroundError?: (error: unknown) => void;
 }
 
@@ -169,12 +199,14 @@ export function createMonotonicWatermarkClock(
   return {
     next(overrideNow?: string): string {
       if (typeof overrideNow === 'string' && overrideNow.trim().length > 0) {
-        const trimmed = overrideNow.trim();
-        const parsed = Date.parse(trimmed);
-        if (Number.isFinite(parsed) && parsed > lastMs) {
-          lastMs = Math.floor(parsed);
+        const parsed = Date.parse(overrideNow.trim());
+        if (Number.isFinite(parsed)) {
+          const ms = Math.floor(parsed);
+          if (ms > lastMs) {
+            lastMs = ms;
+          }
+          return new Date(ms).toISOString();
         }
-        return trimmed;
       }
 
       const raw = nowMs();
@@ -182,6 +214,129 @@ export function createMonotonicWatermarkClock(
       const nextMs = wallMs > lastMs ? wallMs : lastMs + 1;
       lastMs = nextMs;
       return new Date(nextMs).toISOString();
+    },
+  };
+}
+
+interface RecordedBirthdayRangeWatermark {
+  readonly from: string;
+  readonly to: string;
+  readonly watermark: string;
+}
+
+const MAX_BIRTHDAY_WATERMARK_ENTRIES = 256;
+
+function subtractCivilDateRange(
+  ranges: readonly CivilDateRange[],
+  subtract: CivilDateRange,
+): CivilDateRange[] {
+  const next: CivilDateRange[] = [];
+  for (const current of ranges) {
+    if (subtract.to < current.from || subtract.from > current.to) {
+      next.push(current);
+      continue;
+    }
+    if (subtract.from > current.from) {
+      const leftEnd = addCivilDays(subtract.from, -1);
+      if (leftEnd && leftEnd >= current.from) {
+        next.push({ from: current.from, to: leftEnd });
+      }
+    }
+    if (subtract.to < current.to) {
+      const rightStart = addCivilDays(subtract.to, 1);
+      if (rightStart && rightStart <= current.to) {
+        next.push({ from: rightStart, to: current.to });
+      }
+    }
+  }
+  return next;
+}
+
+/**
+ * Tracks committed Birthdays civil-date ranges and their `requestStartedAt`
+ * watermarks per cache rebuild generation so out-of-order overlapping
+ * `fetchBirthdaysRange` completions never overwrite newer dates while still
+ * allowing non-overlapping sub-ranges to merge cleanly.
+ */
+export function createBirthdayRangeWatermarkTracker(): BirthdayRangeWatermarkTracker {
+  let trackedGeneration: number | null = null;
+  let entries: RecordedBirthdayRangeWatermark[] = [];
+
+  function syncGeneration(generation: number): void {
+    if (trackedGeneration !== generation) {
+      trackedGeneration = generation;
+      entries = [];
+    }
+  }
+
+  return {
+    computeUncoveredSubRanges(
+      from: string,
+      to: string,
+      requestStartedAt: string,
+      generation: number,
+    ): readonly CivilDateRange[] {
+      syncGeneration(generation);
+      if (!isValidCivilDate(from) || !isValidCivilDate(to) || from > to) {
+        return [];
+      }
+      let uncovered: CivilDateRange[] = [{ from, to }];
+      for (const entry of entries) {
+        if (entry.watermark > requestStartedAt) {
+          uncovered = subtractCivilDateRange(uncovered, entry);
+          if (uncovered.length === 0) {
+            return [];
+          }
+        }
+      }
+      return uncovered;
+    },
+
+    recordCommittedRanges(
+      ranges: readonly CivilDateRange[],
+      requestStartedAt: string,
+      generation: number,
+    ): void {
+      syncGeneration(generation);
+      if (ranges.length === 0) {
+        return;
+      }
+
+      // Trim any older-or-equal tracked intervals that are now superseded by `ranges`.
+      let updated: RecordedBirthdayRangeWatermark[] = [];
+      for (const existing of entries) {
+        if (existing.watermark <= requestStartedAt) {
+          let remaining: CivilDateRange[] = [{ from: existing.from, to: existing.to }];
+          for (const added of ranges) {
+            remaining = subtractCivilDateRange(remaining, added);
+            if (remaining.length === 0) {
+              break;
+            }
+          }
+          for (const piece of remaining) {
+            updated.push({ from: piece.from, to: piece.to, watermark: existing.watermark });
+          }
+        } else {
+          updated.push(existing);
+        }
+      }
+
+      for (const range of ranges) {
+        if (isValidCivilDate(range.from) && isValidCivilDate(range.to) && range.from <= range.to) {
+          updated.push({ from: range.from, to: range.to, watermark: requestStartedAt });
+        }
+      }
+
+      if (updated.length > MAX_BIRTHDAY_WATERMARK_ENTRIES) {
+        updated.sort((a, b) =>
+          a.watermark === b.watermark
+            ? a.from.localeCompare(b.from)
+            : b.watermark.localeCompare(a.watermark),
+        );
+        updated = updated.slice(0, MAX_BIRTHDAY_WATERMARK_ENTRIES);
+      }
+
+      entries = updated;
     },
   };
 }
@@ -277,24 +432,34 @@ function isCalendarResourceEntry(value: unknown): value is CalendarResource {
   return isPlainRecord(value) && typeof value.id === 'string' && typeof value.name === 'string';
 }
 
-function isCalendarResourceArray(value: unknown): value is readonly CalendarResource[] {
-  return Array.isArray(value) && value.every(isCalendarResourceEntry);
-}
-
-export const CACHED_CALENDARS_ENVELOPE_OPTIONS: ReadCacheValueEnvelopeOptions<
-  readonly CalendarResource[]
-> = {
-  validate: isCalendarResourceArray,
+const RAW_CALENDARS_ENVELOPE_OPTIONS: ReadCacheValueEnvelopeOptions<readonly unknown[]> = {
+  validate: (value): value is readonly unknown[] => Array.isArray(value),
   fromLegacy: (raw) => {
     if (isPlainRecord(raw) && Array.isArray(raw.calendars)) {
       return {
-        value: raw.calendars as readonly CalendarResource[],
+        value: raw.calendars,
         cachedAt: typeof raw.cachedAt === 'string' ? raw.cachedAt : null,
       };
     }
     return undefined;
   },
 };
+
+function sanitizeCachedCalendarsEnvelope(
+  rawEnvelope: ReadCacheValueEnvelopeResult<readonly unknown[]> | null,
+): ReadCacheValueEnvelopeResult<readonly CalendarResource[]> | null {
+  if (!rawEnvelope) {
+    return null;
+  }
+  const valid = rawEnvelope.value.filter(isCalendarResourceEntry);
+  if (rawEnvelope.value.length > 0 && valid.length === 0) {
+    return null;
+  }
+  return {
+    ...rawEnvelope,
+    value: valid,
+  };
+}
 
 function isBirthdayOccurrenceEntry(value: unknown): value is BirthdayOccurrence {
   return (
@@ -302,18 +467,12 @@ function isBirthdayOccurrenceEntry(value: unknown): value is BirthdayOccurrence 
   );
 }
 
-function isBirthdayOccurrenceArray(value: unknown): value is readonly BirthdayOccurrence[] {
-  return Array.isArray(value) && value.every(isBirthdayOccurrenceEntry);
-}
-
-export const CACHED_BIRTHDAYS_ENVELOPE_OPTIONS: ReadCacheValueEnvelopeOptions<
-  readonly BirthdayOccurrence[]
-> = {
-  validate: isBirthdayOccurrenceArray,
+const RAW_BIRTHDAYS_ENVELOPE_OPTIONS: ReadCacheValueEnvelopeOptions<readonly unknown[]> = {
+  validate: (value): value is readonly unknown[] => Array.isArray(value),
   fromLegacy: (raw) => {
     if (isPlainRecord(raw) && Array.isArray(raw.items)) {
       return {
-        value: raw.items as readonly BirthdayOccurrence[],
+        value: raw.items,
         cachedAt: typeof raw.cachedAt === 'string' ? raw.cachedAt : null,
       };
     }
@@ -321,24 +480,38 @@ export const CACHED_BIRTHDAYS_ENVELOPE_OPTIONS: ReadCacheValueEnvelopeOptions<
   },
 };
 
-export function readCachedCalendarsEnvelope(
-  cache: CacheStore,
-): Promise<ReadCacheValueEnvelopeResult<readonly CalendarResource[]> | null> {
-  return readCacheValueEnvelope(
-    cache,
-    CALENDAR_CACHED_CALENDARS_KEY,
-    CACHED_CALENDARS_ENVELOPE_OPTIONS,
-  );
+function sanitizeCachedBirthdaysEnvelope(
+  rawEnvelope: ReadCacheValueEnvelopeResult<readonly unknown[]> | null,
+): ReadCacheValueEnvelopeResult<readonly BirthdayOccurrence[]> | null {
+  if (!rawEnvelope) {
+    return null;
+  }
+  return {
+    ...rawEnvelope,
+    value: rawEnvelope.value.filter(isBirthdayOccurrenceEntry),
+  };
 }
 
-export function readCachedCalendarsEnvelopeTx(
+export async function readCachedCalendarsEnvelope(
+  cache: CacheStore,
+): Promise<ReadCacheValueEnvelopeResult<readonly CalendarResource[]> | null> {
+  const raw = await readCacheValueEnvelope(
+    cache,
+    CALENDAR_CACHED_CALENDARS_KEY,
+    RAW_CALENDARS_ENVELOPE_OPTIONS,
+  );
+  return sanitizeCachedCalendarsEnvelope(raw);
+}
+
+export async function readCachedCalendarsEnvelopeTx(
   db: SqliteQueryExecutor,
 ): Promise<ReadCacheValueEnvelopeResult<readonly CalendarResource[]> | null> {
-  return readCacheValueEnvelopeTx(
+  const raw = await readCacheValueEnvelopeTx(
     db,
     CALENDAR_CACHED_CALENDARS_KEY,
-    CACHED_CALENDARS_ENVELOPE_OPTIONS,
+    RAW_CALENDARS_ENVELOPE_OPTIONS,
   );
+  return sanitizeCachedCalendarsEnvelope(raw);
 }
 
 export function writeCachedCalendarsEnvelopeTx(
@@ -349,24 +522,26 @@ export function writeCachedCalendarsEnvelopeTx(
   return writeCacheValueEnvelopeTx(tx, CALENDAR_CACHED_CALENDARS_KEY, calendars, { now });
 }
 
-export function readCachedBirthdaysEnvelope(
+export async function readCachedBirthdaysEnvelope(
   cache: CacheStore,
 ): Promise<ReadCacheValueEnvelopeResult<readonly BirthdayOccurrence[]> | null> {
-  return readCacheValueEnvelope(
+  const raw = await readCacheValueEnvelope(
     cache,
     CALENDAR_CACHED_BIRTHDAYS_KEY,
-    CACHED_BIRTHDAYS_ENVELOPE_OPTIONS,
+    RAW_BIRTHDAYS_ENVELOPE_OPTIONS,
   );
+  return sanitizeCachedBirthdaysEnvelope(raw);
 }
 
-export function readCachedBirthdaysEnvelopeTx(
+export async function readCachedBirthdaysEnvelopeTx(
   db: SqliteQueryExecutor,
 ): Promise<ReadCacheValueEnvelopeResult<readonly BirthdayOccurrence[]> | null> {
-  return readCacheValueEnvelopeTx(
+  const raw = await readCacheValueEnvelopeTx(
     db,
     CALENDAR_CACHED_BIRTHDAYS_KEY,
-    CACHED_BIRTHDAYS_ENVELOPE_OPTIONS,
+    RAW_BIRTHDAYS_ENVELOPE_OPTIONS,
   );
+  return sanitizeCachedBirthdaysEnvelope(raw);
 }
 
 export function writeCachedBirthdaysEnvelopeTx(

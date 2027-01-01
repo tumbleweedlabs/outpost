@@ -190,11 +190,21 @@ describe('CalendarReadThroughStore foundation (#1713)', () => {
       expect(t5).toBe('2026-12-20T10:00:05.000Z');
       expect(t5 > t4).toBe(true);
 
-      // Explicit override returns exact value without regressing future auto-generated ticks
-      const explicitPast = clock.next('2026-12-20T09:00:00.000Z');
+      // Explicit override canonicalizes to 24-char UTC ISO without regressing future ticks
+      const explicitPast = clock.next('2026-12-20T09:00:00Z');
       expect(explicitPast).toBe('2026-12-20T09:00:00.000Z');
+      expect(explicitPast < '2026-12-20T09:00:00.500Z').toBe(true);
+
+      const explicitOffset = clock.next('2026-12-20T11:00:00+02:00');
+      expect(explicitOffset).toBe('2026-12-20T09:00:00.000Z');
+
+      // Invalid override string falls back cleanly to a strictly monotonic generated tick
+      const fromInvalid = clock.next('not-a-timestamp');
+      expect(fromInvalid > t5).toBe(true);
+      expect(fromInvalid).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
       const t6 = clock.next();
-      expect(t6 > t5).toBe(true);
+      expect(t6 > fromInvalid).toBe(true);
     });
   });
 
@@ -293,6 +303,13 @@ describe('CalendarReadThroughStore foundation (#1713)', () => {
         cachedAt: '2026-12-21T00:00:00.000Z',
       });
       expect(await store.readCalendars()).toEqual([]);
+
+      // 6. Malformed entry inside cached array is filtered out without discarding valid entries
+      await env.cache.setValue(CALENDAR_CACHED_CALENDARS_KEY, {
+        data: [canonicalCal, { broken: true }, null],
+        cachedAt: '2026-12-22T00:00:00.000Z',
+      });
+      expect(await store.readCalendars()).toEqual([canonicalCal]);
     });
   });
 
@@ -486,6 +503,37 @@ describe('CalendarReadThroughStore foundation (#1713)', () => {
       });
       expect(res.items.map((e) => e.id)).toEqual(['evt_rec_master_valid']);
     });
+
+    it('uses event local civil date (not UTC date) when matching date-only EXDATE on timed recurring masters', async () => {
+      const { env, store } = await setup();
+
+      await env.cache.withTransaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO calendar_search_items (
+            event_id, recurrence_id, calendar_id, calendar_name, summary,
+            starts_at, ends_at, wall_start, wall_end, timezone, all_day, recurring, excluded_dates_json, indexed_at
+          ) VALUES
+            -- Starts 2026-03-10 20:00 America/New_York (= 2026-03-11T00:00:00Z); date-only EXDATE is 2026-03-11 -> MUST NOT suppress
+            ('evt_ny_wall', '', 'cal_work', 'Work', 'NY Evening (wall_start)',
+             '2026-03-11T00:00:00Z', '2026-03-11T01:00:00Z', '2026-03-10T20:00:00', '2026-03-10T21:00:00', 'America/New_York', 0, 1, '["2026-03-11"]', '2026-03-10T00:00:00.000Z'),
+
+            -- Same NY evening event without wall_start -> projected via timezone to 2026-03-10 -> date-only EXDATE 2026-03-11 MUST NOT suppress
+            ('evt_ny_tz_only', '', 'cal_work', 'Work', 'NY Evening (tz projection)',
+             '2026-03-11T00:00:00Z', '2026-03-11T01:00:00Z', '', '', 'America/New_York', 0, 1, '["2026-03-11"]', '2026-03-10T00:00:00.000Z'),
+
+            -- Same NY evening event with date-only EXDATE 2026-03-10 (actual NY civil date) -> MUST suppress
+            ('evt_ny_excluded_local', '', 'cal_work', 'Work', 'NY Evening (excluded Mar 10)',
+             '2026-03-11T00:00:00Z', '2026-03-11T01:00:00Z', '2026-03-10T20:00:00', '2026-03-10T21:00:00', 'America/New_York', 0, 1, '["2026-03-10"]', '2026-03-10T00:00:00.000Z')`,
+        );
+      });
+
+      const res = await store.readOccurrencesRange({
+        start: '2026-03-10',
+        end: '2026-03-11',
+        timezone: 'America/New_York',
+      });
+      expect(res.items.map((e) => e.id).sort()).toEqual(['evt_ny_tz_only', 'evt_ny_wall']);
+    });
   });
 
   describe('readBirthdaysRange', () => {
@@ -531,6 +579,16 @@ describe('CalendarReadThroughStore foundation (#1713)', () => {
       });
       expect(await store.readBirthdaysRange({ from: '2026-12-15', to: '2026-12-15' })).toEqual([
         b2,
+      ]);
+
+      // One malformed entry in cached birthdays does not discard valid entries
+      await env.cache.setValue(CALENDAR_CACHED_BIRTHDAYS_KEY, {
+        data: [b1, { corrupted: true }, null, b3],
+        cachedAt: '2026-12-03T00:00:00.000Z',
+      });
+      expect(await store.readBirthdaysRange({ from: '2026-12-01', to: '2026-12-31' })).toEqual([
+        b1,
+        b3,
       ]);
     });
   });
@@ -806,7 +864,8 @@ describe('CalendarReadThroughStore foundation (#1713)', () => {
       req1Gate.resolve();
       const res1 = await fetch1;
       expect(res1.cacheCommitted).toBe(true);
-      // Persisted cache drops cal_deleted while keeping cal_keep
+      // Both returned data and persisted cache drop cal_deleted while keeping cal_keep
+      expect(res1.data).toEqual([calKeep]);
       expect(await store.readCalendars()).toEqual([calKeep]);
 
       // Now verify out-of-order freshness: older slow request does NOT overwrite newer committed fetch
@@ -1029,9 +1088,9 @@ describe('CalendarReadThroughStore foundation (#1713)', () => {
         date: '2026-06-20',
       };
 
-      // Pre-seed legacy { items, cachedAt } envelope spanning Jan, Jun, Dec
+      // Pre-seed legacy { items, cachedAt } envelope spanning Jan, Jun, Dec (plus one malformed entry)
       await env.cache.setValue(CALENDAR_CACHED_BIRTHDAYS_KEY, {
-        items: [janBday, oldJunBday, decBday],
+        items: [janBday, { malformed: true }, oldJunBday, decBday],
         cachedAt: '2026-01-01T00:00:00.000Z',
       });
 
@@ -1094,6 +1153,116 @@ describe('CalendarReadThroughStore foundation (#1713)', () => {
       expect(okRes.cacheCommitted).toBe(true);
       expect(await store.readBirthdaysRange({ from: '2026-12-01', to: '2026-12-31' })).toEqual([
         decBday,
+      ]);
+    });
+
+    it('prevents out-of-order overlapping fetchBirthdaysRange responses from overwriting newer dates while still committing non-overlapping dates', async () => {
+      const { env, store, setHandler } = await setup({
+        capabilities: ['calendar', 'calendar_occurrence_batch'],
+      });
+
+      const oldJun5: BirthdayOccurrence = {
+        contact_id: 'c_jun5',
+        summary: 'June 5 (older wide fetch)',
+        date: '2026-06-05',
+      };
+      const oldJun20: BirthdayOccurrence = {
+        contact_id: 'c_jun20',
+        summary: 'June 20 (STALE)',
+        date: '2026-06-20',
+      };
+      const oldJul1: BirthdayOccurrence = {
+        contact_id: 'c_jul1_deleted',
+        summary: 'July 1 (DELETED in newer fetch)',
+        date: '2026-07-01',
+      };
+      const oldJul25: BirthdayOccurrence = {
+        contact_id: 'c_jul25',
+        summary: 'July 25 (older wide fetch)',
+        date: '2026-07-25',
+      };
+      const freshJun20: BirthdayOccurrence = {
+        contact_id: 'c_jun20',
+        summary: 'June 20 (FRESH)',
+        date: '2026-06-20',
+      };
+
+      const wideGate = createDeferred<void>();
+      setHandler(async (url) => {
+        const from = url.searchParams.get('from');
+        if (from === '2026-06-01') {
+          await wideGate.promise;
+          return jsonResponse({
+            items: [oldJun5, oldJun20, oldJul1, oldJul25],
+            next_cursor: null,
+          });
+        }
+        // Newer narrower request [2026-06-15, 2026-07-15]: updated Jun 20 & removed Jul 1
+        return jsonResponse({ items: [freshJun20], next_cursor: null });
+      });
+
+      // Start older wide request [2026-06-01, 2026-07-31] first
+      const wideReq = store.fetchBirthdaysRange({ from: '2026-06-01', to: '2026-07-31' });
+      await flushMicrotasks();
+
+      // Start and finish newer overlapping request [2026-06-15, 2026-07-15] first
+      const narrowRes = await store.fetchBirthdaysRange({ from: '2026-06-15', to: '2026-07-15' });
+      expect(narrowRes.cacheCommitted).toBe(true);
+      const afterNarrow = await env.cache.getValue<{ cachedAt?: string }>(
+        CALENDAR_CACHED_BIRTHDAYS_KEY,
+      );
+      const narrowCachedAt = afterNarrow?.cachedAt ?? '';
+      expect(narrowCachedAt).not.toBe('');
+
+      // Now let the older wide request resolve and commit
+      wideGate.resolve();
+      const wideRes = await wideReq;
+      expect(wideRes.cacheCommitted).toBe(true);
+
+      // Overlap [2026-06-15, 2026-07-15] keeps freshJun20 and does NOT resurrect oldJul1,
+      // while non-overlapping dates (Jun 5 and Jul 25) committed cleanly!
+      expect(await store.readBirthdaysRange({ from: '2026-06-01', to: '2026-07-31' })).toEqual([
+        oldJun5,
+        freshJun20,
+        oldJul25,
+      ]);
+
+      // Envelope cachedAt stays monotonic (>= narrowCachedAt)
+      const afterWide = await env.cache.getValue<{ cachedAt?: string }>(
+        CALENDAR_CACHED_BIRTHDAYS_KEY,
+      );
+      expect((afterWide?.cachedAt ?? '') >= narrowCachedAt).toBe(true);
+
+      // A completely covered older request skips committing cleanly
+      const fullyCoveredGate = createDeferred<void>();
+      setHandler(async (url) => {
+        if (url.searchParams.get('from') === '2026-08-01') {
+          await fullyCoveredGate.promise;
+          return jsonResponse({
+            items: [{ contact_id: 'c_aug_stale', summary: 'Stale Aug', date: '2026-08-10' }],
+            next_cursor: null,
+          });
+        }
+        return jsonResponse({
+          items: [{ contact_id: 'c_aug_fresh', summary: 'Fresh Aug', date: '2026-08-10' }],
+          next_cursor: null,
+        });
+      });
+
+      const staleAugReq = store.fetchBirthdaysRange({ from: '2026-08-01', to: '2026-08-31' });
+      await flushMicrotasks();
+      const freshAugRes = await store.fetchBirthdaysRange({
+        from: '2026-07-20',
+        to: '2026-09-10',
+      });
+      expect(freshAugRes.cacheCommitted).toBe(true);
+
+      fullyCoveredGate.resolve();
+      const staleAugRes = await staleAugReq;
+      expect(staleAugRes.cacheCommitted).toBe(false);
+      expect(staleAugRes.cacheWriteOutcome).toBe('skipped');
+      expect(await store.readBirthdaysRange({ from: '2026-08-01', to: '2026-08-31' })).toEqual([
+        { contact_id: 'c_aug_fresh', summary: 'Fresh Aug', date: '2026-08-10' },
       ]);
     });
   });
