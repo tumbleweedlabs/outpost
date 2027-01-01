@@ -35,12 +35,16 @@ import {
   type TestRuntimePortsHarness,
 } from '../runtime/test-harness';
 import type { CreateMobileWorkspaceRuntimeOptions, MobileWorkspaceRuntime } from '../runtime/types';
-import { createLiveMobileAppStores, getLiveWorkspaceRuntime } from './live-runtime';
+import {
+  createLiveLegacyBulkReconcilers,
+  createLiveMobileAppStores,
+  getLiveWorkspaceRuntime,
+} from './live-runtime';
 
 const BASE_URL = 'https://outpost.example.test';
 const INITIAL_EPOCH_MS = Date.parse('2026-01-15T12:00:00.000Z');
 
-type LegacyReconcilerApp = 'mail' | 'calendar' | 'contacts' | 'drive';
+type ReconciledApp = 'mail' | 'calendar' | 'contacts' | 'drive';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -113,8 +117,8 @@ async function seedSessionMetadata(harness: TestRuntimePortsHarness): Promise<vo
   });
 }
 
-interface LegacyAppFixture {
-  readonly app: LegacyReconcilerApp;
+interface ReconciledAppFixture {
+  readonly app: ReconciledApp;
   readonly changes: readonly SyncChangeItem[];
   readonly expectedAffectedThreadIds: readonly string[];
   readonly seed: (cacheStore: CacheStore) => Promise<void>;
@@ -122,7 +126,7 @@ interface LegacyAppFixture {
   readonly assertEvicted: (cacheStore: CacheStore, stores?: MobileAppStores) => Promise<void>;
 }
 
-const LEGACY_APP_FIXTURES: readonly LegacyAppFixture[] = [
+const RECONCILED_APP_FIXTURES: readonly ReconciledAppFixture[] = [
   {
     app: 'mail',
     changes: [
@@ -402,7 +406,16 @@ const LEGACY_APP_FIXTURES: readonly LegacyAppFixture[] = [
   },
 ];
 
-describe('live-runtime default createLiveMobileAppStores factory (#1695)', () => {
+describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717)', () => {
+  it('omits Calendar from createLiveLegacyBulkReconcilers while keeping Mail, Contacts, and Drive legacy reconcilers intact (#1717)', () => {
+    const legacyReconcilers = createLiveLegacyBulkReconcilers();
+    expect(Object.keys(legacyReconcilers).sort()).toEqual(['contacts', 'drive', 'mail']);
+    expect(legacyReconcilers.calendar).toBeUndefined();
+    expect(typeof legacyReconcilers.mail).toBe('function');
+    expect(typeof legacyReconcilers.contacts).toBe('function');
+    expect(typeof legacyReconcilers.drive).toBe('function');
+  });
+
   it('defaults getLiveWorkspaceRuntime options.createAppStores to createLiveMobileAppStores', async () => {
     let capturedOptions: CreateMobileWorkspaceRuntimeOptions | undefined;
     const fakeRuntime: MobileWorkspaceRuntime = {
@@ -438,7 +451,7 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
     }
   });
 
-  it.each(LEGACY_APP_FIXTURES)(
+  it.each(RECONCILED_APP_FIXTURES)(
     'evicts deleted $app item from offline SQLite cache via foreground ActiveWorkspace.stores.reconcileSyncChanges',
     async (fixture) => {
       const fetchImpl = createSignedInFetch();
@@ -454,8 +467,14 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
       });
       await seedSessionMetadata(harness);
 
+      const legacyCalendarSpy = jest.fn(async () => undefined);
       const runtime = createTestWorkspaceRuntime(harness, {
-        createAppStores: createLiveMobileAppStores,
+        createAppStores: (ctx) =>
+          createLiveMobileAppStores(ctx, {
+            legacyBulkReconcilers: {
+              calendar: legacyCalendarSpy,
+            },
+          }),
       });
       try {
         const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
@@ -468,6 +487,7 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
         expect(reconcileRes.ok).toBe(true);
         expect(reconcileRes.skipped).toBe(false);
         expect(reconcileRes.mailAffectedThreadIds).toEqual(fixture.expectedAffectedThreadIds);
+        expect(legacyCalendarSpy).not.toHaveBeenCalled();
 
         await fixture.assertEvicted(storage.cache, stores);
       } finally {
@@ -477,7 +497,7 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
     },
   );
 
-  it.each(LEGACY_APP_FIXTURES)(
+  it.each(RECONCILED_APP_FIXTURES)(
     'evicts deleted $app item identically during cold headless push_new_mail and periodic read_prefetch wakes',
     async (fixture) => {
       for (const wakeMode of ['push_new_mail', 'periodic_prefetch'] as const) {

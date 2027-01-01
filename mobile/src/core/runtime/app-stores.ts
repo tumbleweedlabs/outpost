@@ -5,6 +5,7 @@ import type { CacheStore } from '../../storage/cache-db';
 import type { DiskFullGuard, DiskFullGuardOptions } from '../../storage/disk-full';
 import type { DurableStore } from '../../storage/durable-db';
 import { createMobileAppStores } from '../../stores';
+import type { CalendarReadThroughStore } from '../../stores/calendar';
 import type { SyncReconcileCoordinator } from '../../stores/core';
 import type { OfflineSearchStore } from '../../stores/search';
 import type { TasksReadThroughStore } from '../../stores/tasks';
@@ -97,17 +98,17 @@ export interface CreateAppStoresContext {
 
 /**
  * Bundle of per-App read-through stores produced by `createAppStores(ctx)`.
- * Exposes concrete required `search`, `tasks`, `reconcileSyncChanges`, and
- * `markSyncTombstones` members whenever a session is `ready` (Spec #1685),
- * with pre-wired optional per-App slots for Specs 12-16.
+ * Exposes concrete required `search`, `calendar`, `tasks`, `reconcileSyncChanges`,
+ * and `markSyncTombstones` members whenever a session is `ready` (Specs #1685 &
+ * #1708), with pre-wired optional per-App slots for Specs 13-16.
  */
 export interface MobileAppStores {
   readonly search: OfflineSearchStore;
+  readonly calendar: CalendarReadThroughStore;
   readonly tasks: TasksReadThroughStore;
   readonly reconcileSyncChanges: SyncReconcileCoordinator['reconcileSyncChanges'];
   readonly markSyncTombstones: SyncReconcileCoordinator['markSyncTombstones'];
   readonly mail?: unknown;
-  readonly calendar?: unknown;
   readonly contacts?: unknown;
   readonly drive?: unknown;
   readonly notes?: unknown;
@@ -119,9 +120,9 @@ export type CreateAppStoresFn = (ctx: CreateAppStoresContext) => MobileAppStores
  * Default `createAppStores` factory delegating directly to `createMobileAppStores`
  * so foreground and headless store assembly share one single path with zero drift.
  *
- * Note: this core-only default omits the four legacy bulk reconcilers (Mail,
- * Calendar, Contacts, Drive); live runtime assembly (`createLiveMobileAppStores`
- * in `core/runtime-live/live-runtime.ts`) composes them outside `stores/` so
+ * Note: this core-only default omits the three remaining legacy bulk reconcilers
+ * (Mail, Contacts, Drive); live runtime assembly (`createLiveMobileAppStores` in
+ * `core/runtime-live/live-runtime.ts`) composes them outside `stores/` so
  * `stores/**` never imports `sync/`.
  */
 export function createDefaultMobileAppStores(ctx: CreateAppStoresContext): MobileAppStores {

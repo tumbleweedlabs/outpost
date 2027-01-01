@@ -2545,6 +2545,28 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
               },
             ]);
             expect(upsertRes.ok).toBe(true);
+            const calPushRes = await ctx.stores.calendar.upsertCachedEventDocuments([
+              {
+                id: 'evt_headless_push_1',
+                calendar_id: 'cal_work',
+                summary: 'Warmed by cold push wake',
+                start: '2026-01-15T15:00:00Z',
+                end: '2026-01-15T16:00:00Z',
+                wall_start: '2026-01-15T15:00:00',
+                wall_end: '2026-01-15T16:00:00',
+                timezone: 'UTC',
+                availability: 'busy',
+                editable_start: true,
+                recurring: false,
+                etag: 'etag_evt_headless_push_1',
+                icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+                alarm_offsets: null,
+                other_alarms: 0,
+                attendees: null,
+                can_counter: false,
+              },
+            ]);
+            expect(calPushRes.ok).toBe(true);
             timeline.push('push:stores_used');
             return { status: 'completed' };
           },
@@ -2571,6 +2593,28 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
                   },
                 ]);
                 expect(upsertRes.ok).toBe(true);
+                const calPeriodicRes = await ctx.stores.calendar.upsertCachedEventDocuments([
+                  {
+                    id: 'evt_headless_periodic_1',
+                    calendar_id: 'cal_work',
+                    summary: 'Warmed by cold periodic wake',
+                    start: '2026-01-16T15:00:00Z',
+                    end: '2026-01-16T16:00:00Z',
+                    wall_start: '2026-01-16T15:00:00',
+                    wall_end: '2026-01-16T16:00:00',
+                    timezone: 'UTC',
+                    availability: 'busy',
+                    editable_start: true,
+                    recurring: false,
+                    etag: 'etag_evt_headless_periodic_1',
+                    icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+                    alarm_offsets: null,
+                    other_alarms: 0,
+                    attendees: null,
+                    can_counter: false,
+                  },
+                ]);
+                expect(calPeriodicRes.ok).toBe(true);
                 timeline.push('periodic:stores_used');
               },
             };
@@ -2688,6 +2732,15 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           expect(rows.map((r) => r.task_id)).toEqual([
             'tsk_headless_periodic_1',
             'tsk_headless_push_1',
+          ]);
+          const calendarRows = await verifyCache.withDatabase((db) =>
+            db.getAll<{ readonly event_id: string }>(
+              'SELECT event_id FROM calendar_cached_events ORDER BY event_id',
+            ),
+          );
+          expect(calendarRows.map((r) => r.event_id)).toEqual([
+            'evt_headless_periodic_1',
+            'evt_headless_push_1',
           ]);
         } finally {
           await verifyCache.close();
@@ -2834,8 +2887,10 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         expect(createAppStoresSpy).toHaveBeenCalledTimes(1);
         expect(observedPushStores).toHaveLength(1);
         expect(observedPushStores[0]).toBe(activeStores);
+        expect(observedPushStores[0]?.calendar).toBe(activeStores.calendar);
         expect(observedPrefetchStores).toHaveLength(1);
         expect(observedPrefetchStores[0]).toBe(activeStores);
+        expect(observedPrefetchStores[0]?.calendar).toBe(activeStores.calendar);
 
         // Disposing the runtime aborts foreground teardownSignal before draining teardowns and closing cache.db.
         await runtime.dispose();
