@@ -1336,8 +1336,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             contacts: async (_cache, changes) => {
               legacyCalls.push({ pillar: 'contacts', changes });
             },
-            // Simulates real `reconcileDriveBulkCacheForSyncChanges`, which internally calls
-            // `evictDriveSearchItems` (acquiring `serializeCacheFtsWrite`) — must NOT deadlock!
+            // Simulates a legacy Phase 2 bulk reconciler that internally calls a flat
+            // FTS eviction helper (acquiring `serializeCacheFtsWrite`) — must NOT deadlock!
             drive: async (cache, changes) => {
               legacyCalls.push({ pillar: 'drive', changes });
               await evictDriveSearchItems(
