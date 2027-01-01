@@ -970,6 +970,7 @@ function LazyNoteOverlayHost({
     }
     const controller = new AbortController();
     let active = true;
+    let settled = false;
 
     void resolveNoteOverlayTarget({
       target: initialTarget,
@@ -995,6 +996,7 @@ function LazyNoteOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        settled = true;
         setResolvedOnce(true);
         if (res.kind === 'live') {
           setResolvedState({ phase: 'note', noteId: res.noteId, title: res.title });
@@ -1086,6 +1088,7 @@ function LazyNoteOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        settled = true;
         setResolvedOnce(true);
         setResolvedState({ phase: 'offline-blocked' });
         onUpdateStatusRef.current({
@@ -1096,7 +1099,9 @@ function LazyNoteOverlayHost({
 
     return () => {
       active = false;
-      controller.abort();
+      if (!settled) {
+        controller.abort();
+      }
     };
   }, [
     apiClient,
@@ -1237,6 +1242,7 @@ function LazyDriveOverlayHost({
     }
     const controller = new AbortController();
     let active = true;
+    let settled = false;
 
     void resolveDriveOverlayTarget({
       target: initialTarget,
@@ -1264,6 +1270,7 @@ function LazyDriveOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        settled = true;
         setResolvedOnce(true);
         if (res.kind === 'live') {
           setResolvedState({
@@ -1354,6 +1361,7 @@ function LazyDriveOverlayHost({
         if (!active || controller.signal.aborted) {
           return;
         }
+        settled = true;
         setResolvedOnce(true);
         setResolvedState({ phase: 'offline-blocked' });
         onUpdateStatusRef.current({
@@ -1364,7 +1372,9 @@ function LazyDriveOverlayHost({
 
     return () => {
       active = false;
-      controller.abort();
+      if (!settled) {
+        controller.abort();
+      }
     };
   }, [apiClient, driveStore, initialTarget, isOffline, queryClient, shouldFetch]);
 

@@ -24,6 +24,7 @@ import { TasksScreen } from '../screens/tasks/TasksScreen';
 import {
   createDiskFullGuard,
   openCacheDatabase,
+  serializeCacheFtsWrite,
   upsertCalendarSearchItems,
   upsertDriveSearchItems,
   upsertNotesOfflineText,
@@ -3545,6 +3546,179 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       }
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not abort queued backgroundCacheWrite when Drive or moved-out-of-Notes overlay resolution settles while the FTS write lane is busy', async () => {
+    const initialMetrics = mockViewport(1024, 768);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-overlay-drive-fts-lane-'));
+    const opened = await openCacheDatabase({
+      driver: createNodeSqliteDriver(),
+      dbPath: path.join(dir, 'cache.db'),
+    });
+
+    const apiClient = {
+      GET: jest.fn(async (routePath: string, init?: { params?: { path?: { id?: string } } }) => {
+        const id = init?.params?.path?.id;
+        if (routePath === '/api/v1/drive/items/{id}' && id === 'drv_busy_lane') {
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              id: 'drv_busy_lane',
+              name: 'Busy Lane Spec.pdf',
+              path: '/Docs/Busy Lane Spec.pdf',
+              kind: 'file',
+              mime_type: 'application/pdf',
+              size_bytes: 1024,
+              starred: false,
+              hidden: false,
+              write_etag: '"we-busy-1"',
+              modified_at: '2026-12-20T12:00:00Z',
+            },
+          };
+        }
+        if (routePath === '/api/v1/drive/items/{id}' && id === 'drv_busy_moved_note') {
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              id: 'drv_busy_moved_note',
+              name: 'Moved While Busy.md',
+              path: '/Archive/Moved While Busy.md',
+              kind: 'file',
+              mime_type: 'text/markdown',
+              size_bytes: 256,
+              starred: false,
+              hidden: false,
+              write_etag: '"we-busy-2"',
+              modified_at: '2026-12-20T12:05:00Z',
+            },
+          };
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      }),
+      POST: jest.fn(
+        async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
+          if (routePath === '/api/v1/notes/resolve-item-link') {
+            const { kind, target_id } = init?.body ?? {};
+            if (kind === 'file' && target_id === 'drv_busy_lane') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'file',
+                  target_id: 'drv_busy_lane',
+                  title: 'Busy Lane Spec.pdf',
+                  canonical_uri: 'outpost-item://file/drv_busy_lane',
+                  rel_path: 'Docs/Busy Lane Spec.pdf',
+                },
+              };
+            }
+            if (kind === 'note' && target_id === 'drv_busy_moved_note') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'note',
+                  target_id: 'drv_busy_moved_note',
+                  title: 'Moved While Busy.md',
+                  canonical_uri: 'outpost-item://note/drv_busy_moved_note',
+                  rel_path: 'Archive/Moved While Busy.md',
+                },
+              };
+            }
+          }
+          return { response: { status: 404, ok: false }, error: { status: 404 } };
+        },
+      ),
+    } as unknown as OutpostApiClient;
+
+    const { driveStore, drain: drainDriveStore } = createTestDriveStore(opened.store, apiClient);
+    const unregister = registerLazyWave3OverlayRenderers({
+      loadNoteOverlayPane: async () => ({ default: () => null }),
+      loadDriveOverlayPreview: async () => ({
+        default: ({ item }) => (
+          <Text testID={`busy-lane-drive-pane-${item.id}`}>{item.name}</Text>
+        ),
+      }),
+      apiClient,
+      cacheStore: opened.store,
+      driveStore,
+      getIsOffline: () => false,
+    });
+
+    let releaseFtsLane!: () => void;
+    let markFtsLaneAcquired!: () => void;
+    const ftsLaneAcquired = new Promise<void>((resolve) => {
+      markFtsLaneAcquired = resolve;
+    });
+    const ftsLaneReleased = new Promise<void>((resolve) => {
+      releaseFtsLane = resolve;
+    });
+    const ftsBlocker = serializeCacheFtsWrite(opened.store, async () => {
+      markFtsLaneAcquired();
+      await ftsLaneReleased;
+    });
+
+    try {
+      await ftsLaneAcquired;
+
+      await render(
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaProvider initialMetrics={initialMetrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <OverlayDetailHost />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+
+      // 1) Open Drive overlay while FTS write lane is held: renders immediately & settles effect.
+      await act(async () => {
+        openInAppLink('outpost-item://file/drv_busy_lane', { label: 'Busy Lane Spec.pdf' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('busy-lane-drive-pane-drv_busy_lane').props.children).toBe(
+          'Busy Lane Spec.pdf',
+        );
+      });
+
+      // 2) Open moved-out-of-Notes overlay while FTS write lane is still held: renders immediately & settles effect.
+      await act(async () => {
+        openInAppLink('outpost-item://note/drv_busy_moved_note', { label: 'Moved While Busy.md' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('busy-lane-drive-pane-drv_busy_moved_note').props.children).toBe(
+          'Moved While Busy.md',
+        );
+      });
+
+      // Release the FTS write lane and confirm both queued backgroundCacheWrites commit cleanly.
+      releaseFtsLane();
+      await ftsBlocker;
+      await drainDriveStore();
+
+      expect(await driveStore.readItem('drv_busy_lane')).toMatchObject({
+        id: 'drv_busy_lane',
+        name: 'Busy Lane Spec.pdf',
+        write_etag: '"we-busy-1"',
+      });
+      expect(await driveStore.readItem('drv_busy_moved_note')).toMatchObject({
+        id: 'drv_busy_moved_note',
+        name: 'Moved While Busy.md',
+        write_etag: '"we-busy-2"',
+      });
+    } finally {
+      releaseFtsLane();
+      await ftsBlocker;
+      await cleanup();
+      unregister();
+      await drainDriveStore();
+      await opened.store.close();
+      await rm(dir, { recursive: true, force: true });
+      queryClient.clear();
     }
   });
 });
