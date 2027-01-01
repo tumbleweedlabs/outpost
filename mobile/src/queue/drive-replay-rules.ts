@@ -19,6 +19,11 @@ import {
 import { joinStoragePath } from '../storage/paths';
 import { evictDriveSearchItems, upsertDriveSearchItems } from '../storage/search-index';
 import type { BinaryFileStore, StorageFilesystem } from '../storage/types';
+import {
+  readDriveParentIdFromStore,
+  readDriveParentMapFromStore,
+  type DriveReadThroughStore,
+} from '../stores/drive';
 import type { PendingChangesEngine } from './engine';
 import { classifyHttpReplayResponse } from './registry';
 import type {
@@ -448,8 +453,16 @@ export interface DriveReplayUploadLimits {
 
 export interface DriveReplayRulesDeps {
   readonly durableStore: DurableStore;
-  /** Optional cache store (`drive_search_items`) used to resolve deep folder ancestry offline. */
+  /**
+   * Optional cache store (`cache.db`); retained alongside `driveStore` for compatibility
+   * (and fallback when `driveStore` is omitted).
+   */
   readonly cacheStore?: CacheStore;
+  /**
+   * Optional Drive read-through store (`stores.drive`) used to resolve two-table
+   * (`drive_cached_items` + `drive_search_items`) folder ancestry offline.
+   */
+  readonly driveStore?: DriveReadThroughStore;
   /** Optional staging store (defaults to a store opened over `durableStore`). */
   readonly driveStagingStore?: DurableDriveStagingStore;
   /** Optional capability source used to gate structural mutations on older Instances (ADR-0037). */
@@ -955,6 +968,7 @@ interface DriveAncestryGraph {
 async function buildDriveAncestryGraph(
   driveRows: readonly PendingChangeRecord[],
   staging: DurableDriveStagingStore,
+  driveStore?: DriveReadThroughStore,
   cacheStore?: CacheStore,
 ): Promise<DriveAncestryGraph> {
   const links = await staging.listLinks();
@@ -1009,16 +1023,13 @@ async function buildDriveAncestryGraph(
     }
   }
 
-  if (cacheStore) {
+  if (driveStore || cacheStore) {
     try {
-      const cachedRows = await cacheStore.withDatabase((db) =>
-        db.getAll<{
-          readonly item_id: string;
-          readonly parent_id: string | null;
-        }>('SELECT item_id, parent_id FROM drive_search_items'),
-      );
-      for (const cached of cachedRows) {
-        linkParent(cached.item_id, cached.parent_id);
+      const parentMap = driveStore
+        ? await driveStore.readParentMap()
+        : await readDriveParentMapFromStore({ cache: cacheStore! });
+      for (const [itemId, parentId] of parentMap) {
+        linkParent(itemId, parentId?.trim() || null);
       }
     } catch {
       // Cache is disposable/optional; fall back cleanly to durable links and queue rows.
@@ -1115,10 +1126,11 @@ export async function discoverCausalDriveDependencies(
   candidate: CausalDependencyCandidate,
   driveStagingStore?: DurableDriveStagingStore,
   cacheStore?: CacheStore,
+  driveStore?: DriveReadThroughStore,
 ): Promise<string[]> {
   const driveRows = await durableStore.listPendingChanges({ entityType: 'drive' });
   const staging = driveStagingStore ?? createDurableDriveStagingStore({ durableStore });
-  const graph = await buildDriveAncestryGraph(driveRows, staging, cacheStore);
+  const graph = await buildDriveAncestryGraph(driveRows, staging, driveStore, cacheStore);
 
   graph.linkParent(candidate.entityId, candidate.parentId);
   graph.linkParent(candidate.entityId, candidate.destinationId);
@@ -1316,6 +1328,7 @@ export interface EnqueueDriveFolderCreateInput {
   readonly localModifiedAt?: string;
   readonly reuseExisting?: boolean;
   readonly dependsOnIds?: readonly string[];
+  readonly driveStore?: DriveReadThroughStore;
   readonly onAfterDurableCommit?: (record: PendingChangeRecord) => Promise<void> | void;
 }
 
@@ -1329,6 +1342,7 @@ export async function enqueueDriveFolderCreate(
   durableStore: DurableStore,
   input: EnqueueDriveFolderCreateInput,
   driveStagingStore?: DurableDriveStagingStore,
+  driveStore?: DriveReadThroughStore,
 ): Promise<EnqueueDriveFolderCreateResult> {
   const name = input.name.trim();
   if (!name) {
@@ -1347,6 +1361,8 @@ export async function enqueueDriveFolderCreate(
       targetName: name,
     },
     staging,
+    undefined,
+    driveStore ?? input.driveStore,
   );
   const idempotencyKey = newIdempotencyKey();
   const localModifiedAt = input.localModifiedAt ?? new Date().toISOString();
@@ -1401,6 +1417,7 @@ export interface EnqueueDriveFileCreateInput {
   readonly binaryFiles?: BinaryFileStore;
   readonly filesystem?: StorageFilesystem;
   readonly pendingUploadsDir?: string;
+  readonly driveStore?: DriveReadThroughStore;
   readonly onAfterDurableCommit?: (record: PendingChangeRecord) => Promise<void> | void;
 }
 
@@ -1415,6 +1432,7 @@ export async function enqueueDriveFileCreate(
   durableStore: DurableStore,
   input: EnqueueDriveFileCreateInput,
   driveStagingStore?: DurableDriveStagingStore,
+  driveStore?: DriveReadThroughStore,
 ): Promise<EnqueueDriveFileCreateResult> {
   const name = input.name.trim();
   if (!name) {
@@ -1433,6 +1451,8 @@ export async function enqueueDriveFileCreate(
       targetName: name,
     },
     staging,
+    undefined,
+    driveStore ?? input.driveStore,
   );
   const idempotencyKey = newIdempotencyKey();
   const localModifiedAt = input.localModifiedAt ?? new Date().toISOString();
@@ -1527,6 +1547,7 @@ export interface EnqueueDriveFileEditInput {
   readonly binaryFiles?: BinaryFileStore;
   readonly filesystem?: StorageFilesystem;
   readonly pendingUploadsDir?: string;
+  readonly driveStore?: DriveReadThroughStore;
   readonly onAfterDurableCommit?: (record: PendingChangeRecord) => Promise<void> | void;
 }
 
@@ -1535,6 +1556,7 @@ export async function enqueueDriveFileEdit(
   durableStore: DurableStore,
   input: EnqueueDriveFileEditInput,
   driveStagingStore?: DurableDriveStagingStore,
+  driveStore?: DriveReadThroughStore,
 ): Promise<PendingChangeRecord> {
   const itemId = input.itemId.trim();
   if (!itemId) {
@@ -1552,6 +1574,8 @@ export async function enqueueDriveFileEdit(
       parentId,
     },
     staging,
+    undefined,
+    driveStore ?? input.driveStore,
   );
   const localModifiedAt = input.localModifiedAt ?? new Date().toISOString();
   const editKey = newIdempotencyKey();
@@ -1640,6 +1664,7 @@ export interface EnqueueDriveItemRenameInput {
   readonly localModifiedAt?: string;
   readonly capabilities?: CapabilitySource;
   readonly dependsOnIds?: readonly string[];
+  readonly driveStore?: DriveReadThroughStore;
   readonly onAfterDurableCommit?: (record: PendingChangeRecord) => Promise<void> | void;
 }
 
@@ -1648,6 +1673,7 @@ export async function enqueueDriveItemRename(
   input: EnqueueDriveItemRenameInput,
   durableStore?: DurableStore,
   driveStagingStore?: DurableDriveStagingStore,
+  driveStore?: DriveReadThroughStore,
 ): Promise<PendingChangeRecord> {
   const itemId = input.itemId.trim();
   const name = input.name.trim();
@@ -1678,6 +1704,8 @@ export async function enqueueDriveItemRename(
           targetName: name,
         },
         staging,
+        undefined,
+        driveStore ?? input.driveStore,
       )
     : [];
   if (durableStore && staging) {
@@ -1726,6 +1754,7 @@ export interface EnqueueDriveItemMoveInput {
   readonly localModifiedAt?: string;
   readonly capabilities?: CapabilitySource;
   readonly dependsOnIds?: readonly string[];
+  readonly driveStore?: DriveReadThroughStore;
   readonly onAfterDurableCommit?: (record: PendingChangeRecord) => Promise<void> | void;
 }
 
@@ -1734,6 +1763,7 @@ export async function enqueueDriveItemMove(
   durableStore: DurableStore,
   input: EnqueueDriveItemMoveInput,
   driveStagingStore?: DurableDriveStagingStore,
+  driveStore?: DriveReadThroughStore,
 ): Promise<PendingChangeRecord> {
   const itemId = input.itemId.trim();
   if (!itemId) {
@@ -1759,6 +1789,8 @@ export async function enqueueDriveItemMove(
       targetName: name,
     },
     staging,
+    undefined,
+    driveStore ?? input.driveStore,
   );
   const expectedWriteEtag = isStrongETag(input.expectedWriteEtag)
     ? input.expectedWriteEtag.trim()
@@ -1811,6 +1843,7 @@ export interface EnqueueDriveItemTrashInput {
   readonly dependsOnIds?: readonly string[];
   readonly durableStore?: DurableStore;
   readonly cacheStore?: CacheStore;
+  readonly driveStore?: DriveReadThroughStore;
   readonly onAfterDurableCommit?: (record: PendingChangeRecord) => Promise<void> | void;
 }
 
@@ -1819,6 +1852,7 @@ export async function enqueueDriveItemTrash(
   input: EnqueueDriveItemTrashInput,
   durableStore?: DurableStore,
   driveStagingStore?: DurableDriveStagingStore,
+  driveStore?: DriveReadThroughStore,
 ): Promise<PendingChangeRecord> {
   const effectiveDurableStore = durableStore ?? input.durableStore;
   const itemId = input.itemId.trim();
@@ -1854,6 +1888,7 @@ export async function enqueueDriveItemTrash(
         },
         staging,
         input.cacheStore,
+        driveStore ?? input.driveStore,
       )
     : [];
   if (effectiveDurableStore && staging) {
@@ -1897,7 +1932,7 @@ export function registerDriveReplayRules(
   registry: PendingChangesRegistry,
   deps: DriveReplayRulesDeps,
 ): () => void {
-  const { durableStore, cacheStore, binaryFiles, filesystem, pendingUploadsDir } = deps;
+  const { durableStore, cacheStore, driveStore, binaryFiles, filesystem, pendingUploadsDir } = deps;
   const staging = deps.driveStagingStore ?? createDurableDriveStagingStore({ durableStore });
   function resolveUploadLimits(): { readonly maxSimple: number; readonly chunkBytes: number } {
     const dynamic = deps.getUploadLimits?.();
@@ -2787,16 +2822,14 @@ export function registerDriveReplayRules(
       if (link?.parentId && !isLocalDriveId(link.parentId)) {
         return link.parentId;
       }
-      if (cacheStore) {
+      if (driveStore || cacheStore) {
         try {
-          const row = await cacheStore.withDatabase((db) =>
-            db.getFirst<{ readonly parent_id: string | null }>(
-              'SELECT parent_id FROM drive_search_items WHERE item_id = ?',
-              [folderId],
-            ),
-          );
-          if (row?.parent_id && !isLocalDriveId(row.parent_id)) {
-            return row.parent_id;
+          const rawParentId = driveStore
+            ? await driveStore.readParentId(folderId)
+            : await readDriveParentIdFromStore({ cache: cacheStore! }, folderId);
+          const parentId = rawParentId?.trim() || null;
+          if (parentId && !isLocalDriveId(parentId)) {
+            return parentId;
           }
         } catch {
           // Cache is optional/disposable; fall through to Drive root.
@@ -4860,15 +4893,22 @@ export function registerDriveReplayRules(
 
       // Replay-time transitive descendant safety net for folder Move to Trash:
       // even if intermediate server folders were not cached when Trash was queued,
-      // inspect cached drive_search_items and walk unknown server ancestors before
-      // trashing so an ancestor folder Move to Trash never overtakes a deeper edit.
+      // inspect cached Drive ancestry (`driveStore.readParentMap()`, covering both
+      // `drive_cached_items` and `drive_search_items`) and walk unknown server
+      // ancestors before trashing so an ancestor folder Move to Trash never overtakes
+      // a deeper edit.
       if (current.kind === 'folder') {
         const allDriveRows = await durableStore.listPendingChanges({ entityType: 'drive' });
         const earlierRows = allDriveRows.filter(
           (row) => row.id !== ctx.record.id && row.seq < ctx.record.seq,
         );
         if (earlierRows.length > 0) {
-          const graph = await buildDriveAncestryGraph(allDriveRows, staging, cacheStore);
+          const graph = await buildDriveAncestryGraph(
+            allDriveRows,
+            staging,
+            driveStore,
+            cacheStore,
+          );
           const missingDeps: string[] = [];
           const fetchedFolders = new Set<string>();
 
@@ -5846,6 +5886,7 @@ export interface ResolveDriveConflictKeepBothOptions {
   readonly binaryFiles?: BinaryFileStore;
   readonly filesystem?: StorageFilesystem;
   readonly pendingUploadsDir?: string;
+  readonly driveStore?: DriveReadThroughStore;
 }
 
 export interface ResolveDriveConflictKeepBothResult {
@@ -6039,6 +6080,7 @@ export async function resolveDriveConflictKeepBoth(
         binaryFiles: options.binaryFiles,
         filesystem: options.filesystem,
         pendingUploadsDir: options.pendingUploadsDir,
+        driveStore: options.driveStore,
       },
       driveStagingStore,
     );
@@ -6174,6 +6216,7 @@ export async function resolveDriveConflictKeepBoth(
             binaryFiles: options.binaryFiles,
             filesystem: options.filesystem,
             pendingUploadsDir: options.pendingUploadsDir,
+            driveStore: options.driveStore,
           },
           driveStagingStore,
         );
@@ -6307,6 +6350,7 @@ export async function resolveDriveConflictKeepBoth(
             binaryFiles: options.binaryFiles,
             filesystem: options.filesystem,
             pendingUploadsDir: options.pendingUploadsDir,
+            driveStore: options.driveStore,
           },
           driveStagingStore,
         );

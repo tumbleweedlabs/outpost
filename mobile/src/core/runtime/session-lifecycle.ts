@@ -671,7 +671,8 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       // -----------------------------------------------------------------------
       // Stage 3: Pending Changes (staging stores -> replay rules including Spec 4
-      // `cacheStore: storage.cache` for Drive -> PendingChangesEngine.start())
+      // `cacheStore: storage.cache` and Spec 14 `driveStore: stores.drive` for
+      // Drive -> PendingChangesEngine.start())
       // -----------------------------------------------------------------------
       const handleTerminalRejection = (event: TerminalWipeEvent): void => {
         if (ctx.authStore.getState().status !== 'signed_in') {
@@ -812,6 +813,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       unregisterDriveRules = registerDriveReplayRules(queueRegistry, {
         durableStore: storage.durable,
         cacheStore: storage.cache,
+        driveStore: stores.drive,
         driveStagingStore,
         binaryFiles: binaryFileStore,
         filesystem,

@@ -494,6 +494,10 @@ async function flushSafePendingChangesHeadless(options: {
       }),
       durableStore: options.durableStore,
     }),
+    // Headless background wakeups intentionally omit `cacheStore` and `driveStore`
+    // because this path never opens `cache.db`. Any Drive mutations replayed here
+    // converge local SQLite state via the subsequent periodic read prefetch or the
+    // next foreground delta sync.
     registerDriveReplayRules(registry, {
       durableStore: options.durableStore,
       getCapabilities,

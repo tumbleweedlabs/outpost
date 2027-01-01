@@ -26,6 +26,7 @@ import {
 import { resolveStorageNamespaceRoots } from '../../storage/paths';
 import { upsertDriveSearchItems } from '../../storage/search-index';
 import { openMobileStorage } from '../../storage/storage';
+import { upsertDriveBulkItemsTx } from '../../stores/drive';
 import {
   createInstanceHealthProbe,
   createInstanceReachabilityTracker,
@@ -33,7 +34,11 @@ import {
 import type { SyncChangeItem } from '../../sync/types';
 import type { AuthCredentialRecord } from '../contracts';
 import { createHostHttpScheduler } from '../http';
-import { DEFAULT_APP_PREFERENCES, type CreateAppStoresContext } from './app-stores';
+import {
+  DEFAULT_APP_PREFERENCES,
+  createDefaultMobileAppStores,
+  type CreateAppStoresContext,
+} from './app-stores';
 import type { RuntimeSessionStartContext } from './create-runtime';
 import { COLD_LAUNCH_HYDRATION_TIMEOUT_MS, createForegroundLifecycleBridge } from './helpers';
 import type {
@@ -1116,11 +1121,13 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
     }
   });
 
-  it('pre-registers dev.diagnostics.test_ping so persisted offline probes drain cleanly after cold restart, passes cacheStore to Drive replay rules (Spec 4), and retries held Drive rows on capability updates', async () => {
+  it('pre-registers dev.diagnostics.test_ping so persisted offline probes drain cleanly after cold restart, passes driveStore alongside cacheStore to Drive replay rules for two-table ancestry (Spec 14), and retries held Drive rows on capability updates', async () => {
     const devPingRequests: string[] = [];
     const driveGetItemRequests: string[] = [];
     const driveRenameRequests: string[] = [];
     const driveTrashRequests: string[] = [];
+    const driveMutationOrder: string[] = [];
+    let readParentMapCalls = 0;
     let currentCapabilities: readonly string[] = ['mobile_oauth'];
     const devPingDrained = createDeferred<void>();
     const renameDrained = createDeferred<void>();
@@ -1169,6 +1176,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           }
           if (method === 'PATCH' && url.includes('/api/v1/drive/items/itm_rename_1')) {
             driveRenameRequests.push(url);
+            driveMutationOrder.push('rename');
             renameDrained.resolve();
             return new Response(
               JSON.stringify({
@@ -1189,6 +1197,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           }
           if (method === 'POST' && url.includes('/api/v1/drive/trash')) {
             driveTrashRequests.push(url);
+            driveMutationOrder.push('trash');
             return new Response(JSON.stringify({ trashed: true }), {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
@@ -1224,8 +1233,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         userId: 'usr_sess_1',
       });
 
-      // Seed a persisted `dev.diagnostics.test_ping` pending change AND a deep Drive folder
-      // ancestry ONLY inside cache.db (`drive_search_items`: `fld_root` -> `fld_sub` -> `itm_rename_1`).
+      // Seed a persisted `dev.diagnostics.test_ping` pending change AND a two-table Drive folder
+      // ancestry in cache.db: `fld_root` (parent_id = '') -> `fld_sub` ONLY in `drive_cached_items`,
+      // plus `itm_rename_1` -> `fld_sub` in `drive_search_items`.
       const seedStorage = await openMobileStorage({
         roots: harness.storageRoots,
         scope: { instanceUrl: 'https://outpost.example.test', userId: 'usr_sess_1' },
@@ -1242,21 +1252,36 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         idempotencyKey: '33333333-4444-4555-8666-777777777777',
         displayLabel: 'Dev sync test change',
       });
+      await seedStorage.cache.withDatabase(async (db) => {
+        await upsertDriveBulkItemsTx(
+          db,
+          [
+            {
+              id: 'fld_root',
+              kind: 'folder',
+              name: 'Root Folder',
+              path: 'Root Folder',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-01-15T12:00:00.000Z',
+            },
+            {
+              id: 'fld_sub',
+              kind: 'folder',
+              name: 'Sub Folder',
+              parent_id: 'fld_root',
+              path: 'Root Folder/Sub Folder',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-01-15T12:00:00.000Z',
+            },
+          ],
+          { now: '2026-01-15T12:00:00.000Z' },
+        );
+      });
       await upsertDriveSearchItems(seedStorage.cache, [
-        {
-          itemId: 'fld_root',
-          kind: 'folder',
-          name: 'Root Folder',
-          parentId: null,
-          path: '/Root Folder',
-        },
-        {
-          itemId: 'fld_sub',
-          kind: 'folder',
-          name: 'Sub Folder',
-          parentId: 'fld_root',
-          path: '/Root Folder/Sub Folder',
-        },
         {
           itemId: 'itm_rename_1',
           kind: 'file',
@@ -1267,7 +1292,21 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
       ]);
       await seedStorage.close();
 
-      const runtime = createTestWorkspaceRuntime(harness);
+      const runtime = createTestWorkspaceRuntime(harness, {
+        createAppStores: (ctx) => {
+          const stores = createDefaultMobileAppStores(ctx);
+          return {
+            ...stores,
+            drive: {
+              ...stores.drive,
+              readParentMap: async () => {
+                readParentMapCalls += 1;
+                return stores.drive.readParentMap();
+              },
+            },
+          };
+        },
+      });
       try {
         const readySnap = await waitForSnapshot(
           runtime,
@@ -1307,9 +1346,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         );
 
         // 3. Also enqueue a Trash of ancestor `fld_root` whose link to `fld_sub` ONLY exists in
-        // `storage.cache`'s `drive_search_items` (Spec 4 / PR #1625):
+        // `drive_cached_items` (two-table ancestry via `stores.drive.readParentMap()`):
         // when capabilities upgrade, `drive.item.trash` discovers the descendant dependency from
-        // `storage.cache` with ZERO `GET /api/v1/drive/items/...` ancestry fetches and waits for
+        // `stores.drive` with ZERO `GET /api/v1/drive/items/...` ancestry fetches and waits for
         // `itm_rename_1` to finish first!
         await enqueueDriveItemTrash(
           ws.queueEngine,
@@ -1339,8 +1378,11 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
 
         expect(driveRenameRequests).toHaveLength(1);
         expect(driveTrashRequests).toHaveLength(1);
-        // Zero fallback GET /api/v1/drive/items/... lookups proves `cacheStore: storage.cache` resolved ancestry!
+        expect(driveMutationOrder).toEqual(['rename', 'trash']);
+        // Zero fallback GET /api/v1/drive/items/... lookups + observed `stores.drive.readParentMap()`
+        // proves foreground session lifecycle wired `driveStore: stores.drive` for two-table ancestry!
         expect(driveGetItemRequests).toEqual([]);
+        expect(readParentMapCalls).toBeGreaterThan(0);
         expect(ws.queueEngine.getSnapshot().items).toEqual([]);
       } finally {
         await runtime.dispose();
