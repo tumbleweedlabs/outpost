@@ -94,3 +94,84 @@ export {
   type WriteNotesPrefOptions,
   type WriteScratchpadOptions,
 } from './notes-scratchpad-drafts';
+
+export {
+  NOTES_TAGS_FETCH_LIMIT,
+  createNotesFetchOperations,
+  fetchNoteFolderTreeInStore,
+  fetchNoteInStore,
+  fetchNoteTagsInStore,
+  fetchNotesPageInStore,
+  fetchScratchpadInStore,
+  persistNotesCacheWriteSafely,
+  toNotesRequestError,
+  unwrapNotesResponse,
+  type FetchNoteFolderTreeOptions,
+  type FetchNoteOptions,
+  type FetchNoteTagsOptions,
+  type FetchNotesPageOptions,
+  type FetchScratchpadOptions,
+  type NoteDocument,
+  type NoteList,
+  type NotesFetchDeps,
+  type NotesFetchOperations,
+  type NotesStoreApiClientMode,
+  type NotesStoreCacheWriteResult,
+  type NotesStoreCacheWriteStatus,
+  type NotesStoreFetchOptions,
+  type NotesStoreFetchResult,
+  type PersistNotesCacheWriteResult,
+} from './notes-fetches';
+
+export {
+  createNotesProjectionOperations,
+  createNotesSyncReconcileDelegate,
+  evictNotesInStore,
+  projectReplayedNoteInStore,
+  reconcileNotesSyncChangeInTx,
+  recordExternalNoteWriteInStore,
+  setNotesPinnedInStore,
+  touchNoteOpenedInStore,
+  upsertOfflineNotesInStore,
+  writeNoteDocumentInStore,
+  type EvictNotesOptions,
+  type NotesProjectionOperations,
+  type NotesProjectionsReconcileDeps,
+  type NotesSyncReconcileDelegateDeps,
+  type ProjectReplayedNoteInput,
+  type ProjectReplayedNoteOptions,
+  type ProjectReplayedNoteResult,
+  type SetNotesPinnedOptions,
+  type SetNotesPinnedResult,
+  type TouchNoteOpenedOptions,
+  type UpsertOfflineNotesOptions,
+  type UpsertOfflineNotesResult,
+  type WriteNoteDocumentOptions,
+  type WriteNoteDocumentResult,
+} from './notes-projections-reconcile';
+
+export {
+  NOTES_HYDRATION_LIST_PAGE_LIMIT,
+  createNotesHydrationOperations,
+  extractNoteIdsToRefreshFromSyncChanges,
+  type HydrateAllNotesOptions,
+  type NotesHydrateResult,
+  type NotesHydrationDeps,
+  type NotesHydrationOperations,
+  type RefreshNoteIdsOptions,
+} from './notes-hydration';
+
+export {
+  prefetchNotesBackgroundInStore,
+  type NotesBackgroundPrefetchOptions,
+  type NotesBackgroundPrefetchResult,
+  type NotesBackgroundPrefetchStepEvent,
+  type NotesPrefetchBudget,
+  type NotesPrefetchDeps,
+} from './notes-prefetch';
+
+export {
+  createNotesReadThroughStore,
+  type NotesReadThroughStore,
+  type NotesReadThroughStoreDeps,
+} from './notes-store';
