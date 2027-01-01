@@ -1850,6 +1850,275 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
     }
   });
 
+  it('Calendar snapshot bridge preserves isInvalidated & dataUpdatedAt on partial occurrence/birthday patches, deduplicates rescheduled events on incomplete steps, and merges complete partial windows cleanly (#1718 critic)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    try {
+      // 1. Incomplete partial occurrence step + partial birthday step on invalidated partial windows:
+      //    - Preserves `isInvalidated === true` and `dataUpdatedAt` BEFORE `onPersistQueryKey`.
+      //    - Drops old-start duplicate of rescheduled event on `incomplete: true` while keeping truncated sibling.
+      //    - Replaces in-step birthdays while keeping outside-step birthdays.
+      const partialOccKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-01', '2026-12-20', 'UTC');
+      const partialBdayKey = CALENDAR_QUERY_KEYS.birthdays('2026-11-15', '2026-12-31');
+      const priorOccUpdatedAt = 1_700_000_000_000;
+      const priorBdayUpdatedAt = 1_700_000_000_500;
+
+      queryClient.setQueryData(
+        partialOccKey,
+        {
+          items: [
+            {
+              id: 'evt_outside_early',
+              calendar_id: 'cal_work',
+              summary: 'Early Dec Outside',
+              start: '2026-12-03T10:00:00Z',
+              end: '2026-12-03T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"early"',
+            },
+            {
+              id: 'evt_rescheduled',
+              calendar_id: 'cal_work',
+              summary: 'Standup (old slot)',
+              start: '2026-12-12T10:00:00Z',
+              end: '2026-12-12T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"v1"',
+            },
+            {
+              id: 'evt_truncated_keep',
+              calendar_id: 'cal_work',
+              summary: 'Truncated Sibling',
+              start: '2026-12-18T10:00:00Z',
+              end: '2026-12-18T11:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"trunc"',
+            },
+          ],
+          incomplete: false,
+        },
+        { updatedAt: priorOccUpdatedAt },
+      );
+      await queryClient.invalidateQueries({
+        queryKey: partialOccKey,
+        exact: true,
+        refetchType: 'none',
+      });
+
+      queryClient.setQueryData(
+        partialBdayKey,
+        [
+          { contact_id: 'cnt_nov', summary: 'Nov Outside Step', date: '2026-11-20' },
+          { contact_id: 'cnt_stale_dec', summary: 'Removed Dec Birthday', date: '2026-12-10' },
+        ],
+        { updatedAt: priorBdayUpdatedAt },
+      );
+      await queryClient.invalidateQueries({
+        queryKey: partialBdayKey,
+        exact: true,
+        refetchType: 'none',
+      });
+
+      const persistObservedStates: {
+        readonly key: unknown;
+        readonly isInvalidated: boolean | undefined;
+        readonly dataUpdatedAt: number | undefined;
+      }[] = [];
+
+      const incompleteStores = createTestMobileAppStores({
+        calendar: {
+          prefetchBackground: async (opts) => {
+            await opts?.onStep?.({
+              kind: 'occurrences',
+              items: [
+                {
+                  id: 'evt_rescheduled',
+                  calendar_id: 'cal_work',
+                  summary: 'Standup (new slot)',
+                  start: '2026-12-16T10:00:00Z',
+                  end: '2026-12-16T11:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"v2"',
+                },
+              ],
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              timezone: 'UTC',
+              incomplete: true,
+              latestSeq: '50',
+            });
+            await opts?.onStep?.({
+              kind: 'birthdays',
+              items: [
+                { contact_id: 'cnt_fresh_dec', summary: 'Fresh Dec Birthday', date: '2026-12-18' },
+                { contact_id: 'cnt_jan_out', summary: 'Outside Query End', date: '2027-01-05' },
+              ],
+              from: '2026-12-01',
+              to: '2027-01-31',
+              latestSeq: '51',
+            });
+            return {
+              status: 'completed',
+              timezone: 'UTC',
+              calendarsCount: 0,
+              occurrencesCached: 1,
+              eventsHydrated: 0,
+              birthdaysCount: 2,
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              stoppedOnDiskFull: false,
+              aborted: false,
+              failedSteps: [],
+            };
+          },
+        },
+      });
+
+      await runCalendarBackgroundPrefetch({
+        stores: incompleteStores,
+        queryClient,
+        budget: 'short',
+        onPersistQueryKey: async (key) => {
+          const state = queryClient.getQueryState(key);
+          persistObservedStates.push({
+            key,
+            isInvalidated: state?.isInvalidated,
+            dataUpdatedAt: state?.dataUpdatedAt,
+          });
+        },
+      });
+
+      // Partial windows preserved invalidation & dataUpdatedAt BEFORE onPersistQueryKey ran.
+      expect(persistObservedStates).toEqual([
+        { key: partialOccKey, isInvalidated: true, dataUpdatedAt: priorOccUpdatedAt },
+        { key: partialBdayKey, isInvalidated: true, dataUpdatedAt: priorBdayUpdatedAt },
+      ]);
+      expect(queryClient.getQueryState(partialOccKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(partialOccKey)?.dataUpdatedAt).toBe(priorOccUpdatedAt);
+      expect(queryClient.getQueryState(partialBdayKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(partialBdayKey)?.dataUpdatedAt).toBe(priorBdayUpdatedAt);
+
+      // Rescheduled event appears ONLY once (at the new slot); outside & truncated events stay.
+      const mergedIncomplete = queryClient.getQueryData<{
+        readonly items: readonly { readonly id: string; readonly start: string }[];
+        readonly incomplete: boolean;
+      }>(partialOccKey);
+      expect(mergedIncomplete?.incomplete).toBe(true);
+      expect(mergedIncomplete?.items.map((item) => `${item.id}@${item.start}`)).toEqual([
+        'evt_rescheduled@2026-12-16T10:00:00Z',
+        'evt_outside_early@2026-12-03T10:00:00Z',
+        'evt_truncated_keep@2026-12-18T10:00:00Z',
+      ]);
+
+      // Partial birthdays merge kept Nov outside-step birthday, dropped stale Dec birthday, added fresh Dec birthday.
+      expect(queryClient.getQueryData(partialBdayKey)).toEqual([
+        { contact_id: 'cnt_nov', summary: 'Nov Outside Step', date: '2026-11-20' },
+        { contact_id: 'cnt_fresh_dec', summary: 'Fresh Dec Birthday', date: '2026-12-18' },
+      ]);
+
+      // 2. Complete (`incomplete: false`) step on a partial occurrence window removes stale in-range
+      //    events while keeping outside-range events and preserving invalidation + dataUpdatedAt.
+      const completePartialKey = CALENDAR_QUERY_KEYS.occurrences('2026-12-01', '2026-12-20', 'UTC');
+      const priorCompleteUpdatedAt = 1_700_000_001_000;
+      queryClient.setQueryData(
+        completePartialKey,
+        {
+          items: [
+            {
+              id: 'evt_keep_outside',
+              calendar_id: 'cal_work',
+              summary: 'Kept Outside Step',
+              start: '2026-12-04T09:00:00Z',
+              end: '2026-12-04T10:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"out"',
+            },
+            {
+              id: 'evt_cancelled_in_range',
+              calendar_id: 'cal_work',
+              summary: 'Cancelled In Step',
+              start: '2026-12-14T09:00:00Z',
+              end: '2026-12-14T10:00:00Z',
+              editable_start: true,
+              recurring: false,
+              etag: '"gone"',
+            },
+          ],
+          incomplete: false,
+        },
+        { updatedAt: priorCompleteUpdatedAt },
+      );
+
+      const completeStores = createTestMobileAppStores({
+        calendar: {
+          prefetchBackground: async (opts) => {
+            await opts?.onStep?.({
+              kind: 'occurrences',
+              items: [
+                {
+                  id: 'evt_fresh_in_range',
+                  calendar_id: 'cal_work',
+                  summary: 'Fresh In Step',
+                  start: '2026-12-15T11:00:00Z',
+                  end: '2026-12-15T12:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"fresh"',
+                },
+              ],
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              timezone: 'UTC',
+              incomplete: false,
+              latestSeq: '60',
+            });
+            return {
+              status: 'completed',
+              timezone: 'UTC',
+              calendarsCount: 0,
+              occurrencesCached: 1,
+              eventsHydrated: 0,
+              birthdaysCount: 0,
+              rangeStart: '2026-12-10',
+              rangeEnd: '2026-12-25',
+              stoppedOnDiskFull: false,
+              aborted: false,
+              failedSteps: [],
+            };
+          },
+        },
+      });
+
+      await runCalendarBackgroundPrefetch({
+        stores: completeStores,
+        queryClient,
+        budget: 'short',
+      });
+
+      const mergedComplete = queryClient.getQueryData<{
+        readonly items: readonly { readonly id: string }[];
+        readonly incomplete: boolean;
+      }>(completePartialKey);
+      expect(mergedComplete?.incomplete).toBe(false);
+      expect(mergedComplete?.items.map((item) => item.id)).toEqual([
+        'evt_fresh_in_range',
+        'evt_keep_outside',
+      ]);
+      expect(queryClient.getQueryState(completePartialKey)?.dataUpdatedAt).toBe(
+        priorCompleteUpdatedAt,
+      );
+    } finally {
+      queryClient.clear();
+    }
+  });
+
   it('Contacts: prefetches Address Books, Contact Groups, A-Z index, list metadata, and group memberships; stops cleanly on disk-full', async () => {
     const { store } = await openCacheDatabase({
       dbPath: path.join(tempDir, 'contacts.db'),

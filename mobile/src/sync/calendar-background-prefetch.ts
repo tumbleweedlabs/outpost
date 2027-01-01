@@ -110,6 +110,18 @@ function createCalendarPrefetchStepBridge(
   if (!queryClient) {
     return undefined;
   }
+  const occurrenceIdentityKey = (
+    event: Pick<CalendarEventResource, 'id' | 'recurrence_id'>,
+  ): string => `${event.id}\u0000${(event.recurrence_id ?? '').trim()}`;
+
+  const patchPartiallyCoveredQuery = async <T>(key: QueryKey, next: T): Promise<void> => {
+    const prior = queryClient.getQueryState(key);
+    queryClient.setQueryData<T>(key, next, { updatedAt: prior?.dataUpdatedAt });
+    if (prior?.isInvalidated) {
+      await queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
+    }
+  };
+
   return async (step) => {
     switch (step.kind) {
       case 'calendars':
@@ -134,6 +146,7 @@ function createCalendarPrefetchStepBridge(
         const cachedQueries = queryClient.getQueriesData<CalendarOccurrencesRangeResult>({
           queryKey: CALENDAR_QUERY_KEYS.occurrencesRoot,
         });
+        const stepIdentityKeys = new Set(step.items.map(occurrenceIdentityKey));
         for (const [key, existing] of cachedQueries) {
           if (!Array.isArray(key) || key.length < 5) {
             continue;
@@ -162,9 +175,12 @@ function createCalendarPrefetchStepBridge(
             });
           } else {
             const retained = step.incomplete
-              ? (existing?.items ?? [])
+              ? (existing?.items ?? []).filter(
+                  (event) => !stepIdentityKeys.has(occurrenceIdentityKey(event)),
+                )
               : (existing?.items ?? []).filter(
                   (event) =>
+                    !stepIdentityKeys.has(occurrenceIdentityKey(event)) &&
                     !calendarEventOverlapsRange(
                       event,
                       step.rangeStart,
@@ -178,7 +194,7 @@ function createCalendarPrefetchStepBridge(
               qEnd,
               qTz,
             );
-            queryClient.setQueryData<CalendarOccurrencesRangeResult>(key, {
+            await patchPartiallyCoveredQuery<CalendarOccurrencesRangeResult>(key, {
               items: merged,
               incomplete: Boolean(existing?.incomplete) || step.incomplete,
             });
@@ -212,18 +228,20 @@ function createCalendarPrefetchStepBridge(
             continue;
           }
           const stepMatches = step.items.filter((item) => item.date >= qFrom && item.date <= qTo);
-          const next = fullyCovered
-            ? stepMatches
-            : [
-                ...(existing ?? []).filter(
-                  (item) =>
-                    item.date >= qFrom &&
-                    item.date <= qTo &&
-                    (item.date < step.from || item.date > step.to),
-                ),
-                ...stepMatches,
-              ];
-          queryClient.setQueryData<readonly BirthdayOccurrence[]>(key, next);
+          if (fullyCovered) {
+            queryClient.setQueryData<readonly BirthdayOccurrence[]>(key, stepMatches);
+          } else {
+            const next = [
+              ...(existing ?? []).filter(
+                (item) =>
+                  item.date >= qFrom &&
+                  item.date <= qTo &&
+                  (item.date < step.from || item.date > step.to),
+              ),
+              ...stepMatches,
+            ];
+            await patchPartiallyCoveredQuery<readonly BirthdayOccurrence[]>(key, next);
+          }
           await onPersistQueryKey?.(key);
         }
         return;
