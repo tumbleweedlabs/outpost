@@ -17,8 +17,10 @@ import {
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import {
+  createCalendarReadThroughStore,
   createStoreCoreBundle,
   createTasksReadThroughStore,
+  type CalendarReadThroughStore,
   type TasksReadThroughStore,
 } from '../stores';
 import { resetComposerBus, subscribeComposerRequests, type ComposerSeed } from './composer-bus';
@@ -658,6 +660,23 @@ function createTestTasksStore(
   return { tasksStore, drain: () => core.queue.drain() };
 }
 
+function createTestCalendarStore(
+  cache: CacheStore,
+  apiClient: OutpostApiClient,
+): { readonly calendarStore: CalendarReadThroughStore; readonly drain: () => Promise<void> } {
+  const core = createStoreCoreBundle({
+    storage: { cache },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const calendarStore = createCalendarReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  return { calendarStore, drain: () => core.queue.drain() };
+}
+
 describe('web-parity Calendar event & Task overlay target resolution', () => {
   let tempDir: string;
 
@@ -881,12 +900,14 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
       document: { id: 'evt_qcache', summary: 'Cached Query Event' },
     });
 
-    // Now test cache.db FTS5 fallback when not in TanStack Query cache
+    // Now test stores.calendar offline fallback (full cached event + search-index fallback)
     const driver = createNodeSqliteDriver();
     const opened = await openCacheDatabase({
       dbPath: path.join(tempDir, 'cache.db'),
       driver,
     });
+    const offlineApi = createFakeApiClient({});
+    const { calendarStore, drain } = createTestCalendarStore(opened.store, offlineApi);
     try {
       await upsertCalendarSearchItems(opened.store, [
         {
@@ -916,7 +937,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           canonicalPath: '/calendar/events/evt_fts',
         },
         queryClient,
-        cacheStore: opened.store,
+        calendarStore,
         isOffline: true,
       });
       expect(fromFts.kind).toBe('cached-offline');
@@ -935,7 +956,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           canonicalPath: '/calendar/events/evt_uncached',
         },
         queryClient,
-        cacheStore: opened.store,
+        calendarStore,
         isOffline: true,
       });
       expect(missingOffline).toEqual({
@@ -944,6 +965,439 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
       });
     } finally {
       queryClient.clear();
+      await drain();
+      await opened.store.close();
+    }
+  });
+
+  it('fetches live Calendar events via stores.calendar.fetchEventDetail (non-blocking cache write) and falls back cleanly to apiClient when calendarStore is null', async () => {
+    const liveDoc = makeEventDoc({
+      id: 'evt_store_live',
+      summary: 'Store Live Sync',
+      description: 'Fetched through stores.calendar',
+    });
+    const apiClient = createFakeApiClient({
+      get: async (routePath, init) => {
+        const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
+        if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_store_live') {
+          return { response: { status: 200, ok: true }, data: liveDoc };
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      },
+    });
+
+    const opened = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-cal-store.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const { calendarStore, drain } = createTestCalendarStore(opened.store, apiClient);
+
+    try {
+      // Hold the shared FTS5 write lane open while resolving live so we prove
+      // backgroundCacheWrite: true never blocks overlay paint on a contended FTS lane.
+      let releaseFtsLane!: () => void;
+      const ftsLaneEntered = new Promise<void>((resolveEntered) => {
+        void serializeCacheFtsWrite(opened.store, async () => {
+          resolveEntered();
+          await new Promise<void>((resolveRelease) => {
+            releaseFtsLane = resolveRelease;
+          });
+        });
+      });
+      await ftsLaneEntered;
+
+      try {
+        const liveRes = await resolveCalendarEventOverlayTarget({
+          target: {
+            kind: 'calendar-event',
+            appId: 'calendar',
+            id: 'evt_store_live',
+            canonicalPath: '/calendar/events/evt_store_live',
+          },
+          calendarStore,
+          apiClient,
+          isOffline: false,
+        });
+        expect(liveRes).toMatchObject({
+          kind: 'live',
+          document: { id: 'evt_store_live', summary: 'Store Live Sync' },
+        });
+      } finally {
+        releaseFtsLane();
+      }
+
+      await drain();
+      const persisted = await calendarStore.readEventDetail('evt_store_live');
+      expect(persisted?.summary).toBe('Store Live Sync');
+
+      // When calendarStore === null (hydrating / storage_error), falls back cleanly to online-only apiClient
+      const nullStoreRes = await resolveCalendarEventOverlayTarget({
+        target: {
+          kind: 'calendar-event',
+          appId: 'calendar',
+          id: 'evt_store_live',
+          canonicalPath: '/calendar/events/evt_store_live',
+        },
+        calendarStore: null,
+        apiClient,
+        isOffline: false,
+      });
+      expect(nullStoreRes).toMatchObject({
+        kind: 'live',
+        document: { id: 'evt_store_live', summary: 'Store Live Sync' },
+      });
+    } finally {
+      await drain();
+      await opened.store.close();
+    }
+  });
+
+  it('keeps online recurring-occurrence seeding strictly exact (no master RSVP bleed or other-occurrence retarget) and strips participation on offline master fallback', async () => {
+    const occ1 = '2026-12-21T10:00:00Z';
+    const occ2 = '2026-12-28T10:00:00Z';
+    const masterDoc = makeEventDoc({
+      id: 'evt_series',
+      summary: 'Weekly Sync (Master)',
+      start: '2026-12-07T10:00:00Z',
+      end: '2026-12-07T10:30:00Z',
+      wall_start: '2026-12-07T10:00:00',
+      wall_end: '2026-12-07T10:30:00',
+      recurring: true,
+      can_counter: true,
+      participation: 'accepted',
+      attendee_statuses: [{ email: 'alice@example.test', name: 'Alice', status: 'accepted' }],
+    });
+    const otherOccDoc = makeEventDoc({
+      id: 'evt_series',
+      recurrence_id: occ2,
+      summary: 'Weekly Sync (Dec 28)',
+      start: occ2,
+      end: '2026-12-28T10:30:00Z',
+      wall_start: '2026-12-28T10:00:00',
+      wall_end: '2026-12-28T10:30:00',
+      recurring: true,
+      participation: 'declined',
+    });
+    const liveOcc1Doc = makeEventDoc({
+      id: 'evt_series',
+      recurrence_id: occ1,
+      summary: 'Weekly Sync (Dec 21)',
+      start: occ1,
+      end: '2026-12-21T10:30:00Z',
+      wall_start: '2026-12-21T10:00:00',
+      wall_end: '2026-12-21T10:30:00',
+      recurring: true,
+      participation: 'needs_action',
+    });
+
+    const apiClient = createFakeApiClient({
+      get: async (routePath, init) => {
+        const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
+        const recId = (init as { params?: { query?: { recurrence_id?: string } } })?.params?.query
+          ?.recurrence_id;
+        if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_series' && recId === occ1) {
+          return { response: { status: 200, ok: true }, data: liveOcc1Doc };
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      },
+    });
+
+    const opened = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-cal-recurring.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const { calendarStore, drain } = createTestCalendarStore(opened.store, apiClient);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
+    });
+
+    const occ1Target: WorkspaceLinkTarget = {
+      kind: 'calendar-event',
+      appId: 'calendar',
+      id: 'evt_series',
+      occurrence: occ1,
+      date: '2026-12-21',
+      canonicalPath: `/calendar/events/evt_series?occ=${encodeURIComponent(occ1)}&date=2026-12-21`,
+    };
+
+    try {
+      // Seed BOTH QueryClient and SQLite with master + a DIFFERENT occurrence (occ2), NOT occ1.
+      queryClient.setQueryData(['calendar', 'event', 'evt_series', ''], masterDoc);
+      queryClient.setQueryData(['calendar', 'event', 'evt_series', occ2], otherOccDoc);
+      queryClient.setQueryData(['calendar', 'occurrences', '2026-12-01', '2027-01-01', 'UTC'], {
+        items: [
+          {
+            id: 'evt_series',
+            calendar_id: 'cal_work',
+            summary: 'Weekly Sync (Dec 28)',
+            start: occ2,
+            end: '2026-12-28T10:30:00Z',
+            editable_start: true,
+            recurring: true,
+            recurrence_id: occ2,
+            etag: '"o2"',
+            participation: 'declined',
+          },
+        ],
+        incomplete: false,
+      });
+      await calendarStore.upsertCachedEventDocuments([masterDoc, otherOccDoc]);
+
+      // (a) Online resolution for occ1 MUST NOT invoke onCachedHit with master or occ2.
+      const onlineCachedHits: CalendarEventDocument[] = [];
+      const onlineRes = await resolveCalendarEventOverlayTarget({
+        target: occ1Target,
+        calendarStore,
+        apiClient,
+        queryClient,
+        isOffline: false,
+        onCachedHit: (hit) => {
+          onlineCachedHits.push(hit.document);
+        },
+      });
+      expect(onlineCachedHits).toEqual([]);
+      expect(onlineRes).toMatchObject({
+        kind: 'live',
+        document: {
+          id: 'evt_series',
+          recurrence_id: occ1,
+          participation: 'needs_action',
+        },
+      });
+      await drain();
+
+      // Now test (b) offline master fallback when ONLY master + occ2 exist (no occ1).
+      const openedOffline = await openCacheDatabase({
+        dbPath: path.join(tempDir, 'cache-cal-recurring-offline.db'),
+        driver: createNodeSqliteDriver(),
+      });
+      const { calendarStore: offlineStore, drain: drainOffline } = createTestCalendarStore(
+        openedOffline.store,
+        apiClient,
+      );
+      const offlineQueryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+
+      try {
+        // Case b1: ONLY occ2 (different occurrence) exists in BOTH QueryClient and SQLite -> MUST NOT retarget to occ2!
+        offlineQueryClient.setQueryData(['calendar', 'event', 'evt_series', occ2], otherOccDoc);
+        offlineQueryClient.setQueryData(
+          ['calendar', 'occurrences', '2026-12-01', '2027-01-01', 'UTC'],
+          {
+            items: [
+              {
+                id: 'evt_series',
+                calendar_id: 'cal_work',
+                summary: 'Weekly Sync (Dec 28)',
+                start: occ2,
+                end: '2026-12-28T10:30:00Z',
+                editable_start: true,
+                recurring: true,
+                recurrence_id: occ2,
+                etag: '"o2"',
+              },
+            ],
+            incomplete: false,
+          },
+        );
+        await offlineStore.upsertCachedOccurrences([
+          {
+            id: 'evt_series',
+            calendar_id: 'cal_work',
+            summary: 'Weekly Sync (Dec 28)',
+            start: occ2,
+            end: '2026-12-28T10:30:00Z',
+            editable_start: true,
+            recurring: true,
+            recurrence_id: occ2,
+            etag: '"o2"',
+          },
+        ]);
+
+        const wrongOccOffline = await resolveCalendarEventOverlayTarget({
+          target: occ1Target,
+          calendarStore: offlineStore,
+          queryClient: offlineQueryClient,
+          isOffline: true,
+        });
+        expect(wrongOccOffline).toEqual({
+          kind: 'offline-unavailable',
+          message: "Can't open this offline",
+        });
+
+        // Case b2: Master exists in SQLite (with participation + attendee_statuses + can_counter: true)
+        // -> offline fallback strips interactive participation and preserves requested occurrence & date.
+        await offlineStore.upsertCachedEventDocuments([masterDoc]);
+        const sqlMasterFallback = await resolveCalendarEventOverlayTarget({
+          target: occ1Target,
+          calendarStore: offlineStore,
+          queryClient: offlineQueryClient,
+          isOffline: true,
+        });
+        expect(sqlMasterFallback.kind).toBe('cached-offline');
+        if (sqlMasterFallback.kind === 'cached-offline') {
+          expect(sqlMasterFallback.document.summary).toBe('Weekly Sync (Master)');
+          expect(sqlMasterFallback.document.participation).toBeUndefined();
+          expect(sqlMasterFallback.document.attendee_statuses).toBeUndefined();
+          expect(sqlMasterFallback.document.can_counter).toBe(false);
+          expect(sqlMasterFallback.resolvedTarget.occurrence).toBe(occ1);
+          expect(sqlMasterFallback.resolvedTarget.date).toBe('2026-12-21');
+        }
+
+        // Case b3: Master exists ONLY in QueryClient (stores === null) -> strips participation too!
+        offlineQueryClient.setQueryData(['calendar', 'event', 'evt_series', ''], masterDoc);
+        const qcMasterFallback = await resolveCalendarEventOverlayTarget({
+          target: occ1Target,
+          calendarStore: null,
+          queryClient: offlineQueryClient,
+          isOffline: true,
+        });
+        expect(qcMasterFallback.kind).toBe('cached-offline');
+        if (qcMasterFallback.kind === 'cached-offline') {
+          expect(qcMasterFallback.document.summary).toBe('Weekly Sync (Master)');
+          expect(qcMasterFallback.document.participation).toBeUndefined();
+          expect(qcMasterFallback.document.attendee_statuses).toBeUndefined();
+          expect(qcMasterFallback.document.can_counter).toBe(false);
+          expect(qcMasterFallback.resolvedTarget.occurrence).toBe(occ1);
+          expect(qcMasterFallback.resolvedTarget.date).toBe('2026-12-21');
+        }
+      } finally {
+        offlineQueryClient.clear();
+        await drainOffline();
+        await openedOffline.store.close();
+      }
+    } finally {
+      queryClient.clear();
+      await drain();
+      await opened.store.close();
+    }
+  });
+
+  it('purges QueryClient detail and occurrence caches on direct 404 and returns offline-unavailable when link-healing hits a network error', async () => {
+    const occId = '2026-12-21T10:00:00Z';
+    const deletedDoc = makeEventDoc({
+      id: 'evt_404_neterr',
+      summary: 'Deleted Cached Event',
+      recurrence_id: occId,
+    });
+    const masterDeletedDoc = makeEventDoc({
+      id: 'evt_404_neterr',
+      summary: 'Deleted Cached Master',
+    });
+
+    const apiClient = createFakeApiClient({
+      get: async (routePath, init) => {
+        const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
+        if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_404_neterr') {
+          return {
+            response: { status: 404, ok: false },
+            error: { status: 404, code: 'not_found', detail: 'Not found' },
+          };
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      },
+      post: async (routePath) => {
+        if (routePath === '/api/v1/notes/resolve-item-link') {
+          throw new TypeError('Network request failed');
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      },
+    });
+
+    const opened = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-cal-404-neterr.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const { calendarStore, drain } = createTestCalendarStore(opened.store, apiClient);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
+    });
+
+    try {
+      queryClient.setQueryData(['calendar', 'event', 'evt_404_neterr', ''], masterDeletedDoc);
+      queryClient.setQueryData(['calendar', 'event', 'evt_404_neterr', occId], deletedDoc);
+      queryClient.setQueryData(['calendar', 'occurrences', '2026-12-01', '2027-01-01', 'UTC'], {
+        items: [
+          {
+            id: 'evt_404_neterr',
+            calendar_id: 'cal_work',
+            summary: 'Deleted Cached Event',
+            start: occId,
+            end: '2026-12-21T11:00:00Z',
+            editable_start: true,
+            recurring: true,
+            recurrence_id: occId,
+            etag: '"d1"',
+          },
+          {
+            id: 'evt_keep',
+            calendar_id: 'cal_work',
+            summary: 'Unrelated Event',
+            start: '2026-12-22T10:00:00Z',
+            end: '2026-12-22T11:00:00Z',
+            editable_start: true,
+            recurring: false,
+            etag: '"k1"',
+          },
+        ],
+        incomplete: false,
+      });
+      await calendarStore.upsertCachedEventDocuments([masterDeletedDoc, deletedDoc]);
+
+      const cachedHits: CalendarEventDocument[] = [];
+      const res = await resolveCalendarEventOverlayTarget({
+        target: {
+          kind: 'calendar-event',
+          appId: 'calendar',
+          id: 'evt_404_neterr',
+          occurrence: occId,
+          canonicalPath: `/calendar/events/evt_404_neterr?occ=${encodeURIComponent(occId)}`,
+        },
+        calendarStore,
+        apiClient,
+        queryClient,
+        isOffline: false,
+        onCachedHit: (hit) => {
+          cachedHits.push(hit.document);
+        },
+      });
+
+      // Online cache-first paint fired before the server 404 arrived...
+      expect(cachedHits).toHaveLength(1);
+      expect(cachedHits[0]?.id).toBe('evt_404_neterr');
+      // ...and the final result MUST be offline-unavailable instead of resurfacing the deleted copy!
+      expect(res).toEqual({
+        kind: 'offline-unavailable',
+        message: "Can't open this offline",
+      });
+
+      // Both QueryClient detail and occurrence caches must be purged of evt_404_neterr (keeping evt_keep).
+      expect(queryClient.getQueryData(['calendar', 'event', 'evt_404_neterr', ''])).toBeUndefined();
+      expect(
+        queryClient.getQueryData(['calendar', 'event', 'evt_404_neterr', occId]),
+      ).toBeUndefined();
+      expect(
+        queryClient.getQueryData<{ readonly items: readonly { readonly id: string }[] }>([
+          'calendar',
+          'occurrences',
+          '2026-12-01',
+          '2027-01-01',
+          'UTC',
+        ])?.items,
+      ).toEqual([expect.objectContaining({ id: 'evt_keep' })]);
+
+      await drain();
+      expect(
+        await calendarStore.readEventDetail('evt_404_neterr', {
+          recurrenceId: occId,
+          allowMasterFallback: true,
+          fallbackToSearchIndex: true,
+        }),
+      ).toBeNull();
+    } finally {
+      queryClient.clear();
+      await drain();
       await opened.store.close();
     }
   });

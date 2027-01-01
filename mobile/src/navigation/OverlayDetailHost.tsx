@@ -43,6 +43,7 @@ import { BottomChromeInsetProvider, useResponsiveLayout } from '../layout';
 import { CALENDAR_QUERY_KEYS } from '../screens/calendar/query-keys';
 import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
 import type { CacheStore, DurableNotesStagingStore } from '../storage';
+import type { CalendarReadThroughStore } from '../stores/calendar';
 import type { TasksReadThroughStore } from '../stores/tasks';
 import { shadowTokenToStyle } from '../surfaces/shadows';
 import {
@@ -393,6 +394,7 @@ export interface LazyWave2OverlayRenderersOptions {
   }>;
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly calendarStore?: CalendarReadThroughStore | null;
   readonly tasksStore?: TasksReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly getIsOffline?: () => boolean;
@@ -431,14 +433,14 @@ function LazyCalendarEventOverlayHost({
   readonly options: LazyWave2OverlayRenderersOptions;
 }) {
   const session = useOptionalSignedInSession();
-  const workspace = useOptionalActiveWorkspace();
+  const stores = useOptionalMobileAppStores();
   const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const queryClient = useContext(QueryClientContext);
 
   const apiClient =
     options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
-  const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
+  const calendarStore =
+    options.calendarStore !== undefined ? options.calendarStore : (stores?.calendar ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
@@ -479,9 +481,9 @@ function LazyCalendarEventOverlayHost({
 
     void resolveCalendarEventOverlayTarget({
       target: initialTarget,
+      calendarStore,
       apiClient,
       queryClient,
-      cacheStore,
       isOffline,
       signal: controller.signal,
       onCachedHit: (cached) => {
@@ -548,7 +550,7 @@ function LazyCalendarEventOverlayHost({
           return;
         }
         if (res.kind === 'trashed') {
-          setResolvedState((prev) => ({ ...prev, phase: 'terminal' }));
+          setResolvedState((prev) => ({ ...prev, phase: 'terminal', doc: null }));
           onUpdateStatusRef.current({
             status: 'trashed',
             resolvedTarget: res.resolvedTarget,
@@ -559,7 +561,7 @@ function LazyCalendarEventOverlayHost({
           return;
         }
         if (res.kind === 'deleted') {
-          setResolvedState((prev) => ({ ...prev, phase: 'terminal' }));
+          setResolvedState((prev) => ({ ...prev, phase: 'terminal', doc: null }));
           onUpdateStatusRef.current({
             status: 'deleted',
             message: res.message,
@@ -567,14 +569,14 @@ function LazyCalendarEventOverlayHost({
           return;
         }
         if (res.kind === 'error') {
-          setResolvedState((prev) => ({ ...prev, phase: 'terminal' }));
+          setResolvedState((prev) => ({ ...prev, phase: 'terminal', doc: null }));
           onUpdateStatusRef.current({
             status: 'error',
             message: res.message,
           });
           return;
         }
-        setResolvedState((prev) => ({ ...prev, phase: 'offline-blocked' }));
+        setResolvedState((prev) => ({ ...prev, phase: 'offline-blocked', doc: null }));
         onUpdateStatusRef.current({
           status: 'offline',
           message: res.message,
@@ -585,7 +587,7 @@ function LazyCalendarEventOverlayHost({
           return;
         }
         setResolvedOnce(true);
-        setResolvedState((prev) => ({ ...prev, phase: 'offline-blocked' }));
+        setResolvedState((prev) => ({ ...prev, phase: 'offline-blocked', doc: null }));
         onUpdateStatusRef.current({
           status: 'offline',
           message: OFFLINE_UNAVAILABLE_OVERLAY_MESSAGE,
@@ -596,7 +598,7 @@ function LazyCalendarEventOverlayHost({
       active = false;
       controller.abort();
     };
-  }, [apiClient, cacheStore, initialTarget, isOffline, queryClient, shouldFetch]);
+  }, [apiClient, calendarStore, initialTarget, isOffline, queryClient, shouldFetch]);
 
   const cachedCalendars = useMemo(
     () =>
