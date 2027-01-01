@@ -831,4 +831,141 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
       await durableStore.close();
     }
   });
+
+  it('keeps cached DriveOverlayPreview folder rows visible on 503, surfaces error view on 404, and avoids poisoning QueryClient offline when driveStore transitions null -> ready', async () => {
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const folderItem = makeItem('fld_resilient', 'Specs', { kind: 'folder', path: 'Specs' });
+    const cachedChild = makeItem('fil_cached_spec', 'Spec-14.md', {
+      parent_id: 'fld_resilient',
+      path: 'Specs/Spec-14.md',
+    });
+
+    let serverStatus = 503;
+    let gate = createDeferred<void>();
+    const apiClient = {
+      GET: jest.fn(async (url: string) => {
+        if (url === '/api/v1/drive/items') {
+          await gate.promise;
+          return {
+            response: new Response(null, { status: serverStatus }),
+            error: { detail: serverStatus === 404 ? 'Folder not found' : 'Service unavailable' },
+          };
+        }
+        return {
+          response: new Response(null, { status: 200 }),
+          data: { items: [], has_more: false, next_cursor: null },
+        };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const { stores, teardown } = createRealDriveStores(cacheStore, apiClient);
+
+    try {
+      await stores.drive.upsertCachedItems([folderItem, cachedChild]);
+
+      // 1) Transient 503 falls back to cached folder listing instead of replacing it with an error screen.
+      const qc503 = newQc();
+      const view503 = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <ThemeProvider initialMode="light">
+            <QueryClientProvider client={qc503}>
+              <DriveOverlayPreview
+                item={folderItem}
+                apiClient={apiClient}
+                driveStore={stores.drive}
+                isOffline={false}
+                onClose={jest.fn()}
+                onOpenNestedItem={jest.fn()}
+              />
+            </QueryClientProvider>
+          </ThemeProvider>
+        </SafeAreaProvider>,
+      );
+      try {
+        await waitFor(() => expect(screen.getByText('Spec-14.md')).toBeTruthy());
+        gate.resolve();
+        await waitFor(() => expect(apiClient.GET).toHaveBeenCalledWith('/api/v1/drive/items', expect.anything()));
+        await waitFor(() => {
+          expect(screen.getByText('Spec-14.md')).toBeTruthy();
+          expect(screen.queryByTestId('drive-folder-overlay-error')).toBeNull();
+        });
+      } finally {
+        await view503.unmount();
+        qc503.clear();
+      }
+
+      // 2) Terminal 404 hides stale seeded rows and renders the folder error view.
+      serverStatus = 404;
+      gate = createDeferred<void>();
+      const qc404 = newQc();
+      const view404 = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <ThemeProvider initialMode="light">
+            <QueryClientProvider client={qc404}>
+              <DriveOverlayPreview
+                item={folderItem}
+                apiClient={apiClient}
+                driveStore={stores.drive}
+                isOffline={false}
+                onClose={jest.fn()}
+                onOpenNestedItem={jest.fn()}
+              />
+            </QueryClientProvider>
+          </ThemeProvider>
+        </SafeAreaProvider>,
+      );
+      try {
+        await waitFor(() => expect(screen.getByText('Spec-14.md')).toBeTruthy());
+        gate.resolve();
+        await waitFor(() => {
+          expect(screen.getByTestId('drive-folder-overlay-error')).toBeTruthy();
+          expect(screen.queryByText('Spec-14.md')).toBeNull();
+        });
+      } finally {
+        await view404.unmount();
+        qc404.clear();
+      }
+
+      // 3) Offline with driveStore === null does NOT poison QueryClient, so null -> ready seeds immediately.
+      const qcOffline = newQc();
+      const renderOffline = (driveStore: DriveReadThroughStore | null) => (
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <ThemeProvider initialMode="light">
+            <QueryClientProvider client={qcOffline}>
+              <DriveOverlayPreview
+                item={folderItem}
+                apiClient={null}
+                driveStore={driveStore}
+                isOffline
+                onClose={jest.fn()}
+                onOpenNestedItem={jest.fn()}
+              />
+            </QueryClientProvider>
+          </ThemeProvider>
+        </SafeAreaProvider>
+      );
+      const viewOffline = await render(renderOffline(null));
+      try {
+        await waitFor(() => {
+          expect(screen.getByTestId('drive-folder-overlay-error')).toBeTruthy();
+        });
+        expect(qcOffline.getQueryData(['drive', 'overlay-folder', 'fld_resilient', false])).toBeUndefined();
+
+        await viewOffline.rerender(renderOffline(stores.drive));
+        await waitFor(() => {
+          expect(screen.getByText('Spec-14.md')).toBeTruthy();
+          expect(screen.queryByTestId('drive-folder-overlay-error')).toBeNull();
+        });
+      } finally {
+        await viewOffline.unmount();
+        qcOffline.clear();
+      }
+    } finally {
+      await teardown();
+      await cacheStore.close();
+    }
+  });
 });

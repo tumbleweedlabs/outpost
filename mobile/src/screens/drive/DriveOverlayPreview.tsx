@@ -63,6 +63,10 @@ import { DrivePreviewHost, type DrivePreviewItemActions } from './preview-host';
 const LIVE_SHARE_TARGET = {} as const;
 const OVERLAY_FOLDER_PAGE_LIMIT = 100;
 
+function isTerminalOverlayFolderError(error: unknown): boolean {
+  return error instanceof DriveRequestError && (error.status === 403 || error.status === 404);
+}
+
 export interface DriveOverlayPreviewProps {
   readonly item: DriveItem;
   readonly apiClient?: OutpostApiClient | null;
@@ -307,12 +311,10 @@ export function DriveOverlayPreview({
           }
           return listing;
         } catch (err) {
-          if (isAbortError(err)) {
+          if (isAbortError(err) || isTerminalOverlayFolderError(err)) {
             throw err;
           }
-          const networkFallback =
-            isOffline || !onlineManager.isOnline() || !(err instanceof DriveRequestError);
-          if (networkFallback && driveStore) {
+          if (driveStore) {
             const fallback = await driveStore.readListing({
               view: 'folder',
               folderId: item.id,
@@ -327,6 +329,9 @@ export function DriveOverlayPreview({
             if (fallback.hasCachedData) {
               return fallback.listing;
             }
+          }
+          if (existingData && existingData.pages.length > 0 && pageParam === null) {
+            return existingData.pages[0]!;
           }
           throw err;
         }
@@ -343,9 +348,14 @@ export function DriveOverlayPreview({
           limit: OVERLAY_FOLDER_PAGE_LIMIT,
           includeSearchFallback: true,
         });
-        return cached.listing;
+        if (cached.hasCachedData || !existingData?.pages?.[0]) {
+          return cached.listing;
+        }
       }
-      return { items: [], breadcrumbs: [], has_more: false, next_cursor: null };
+      if (existingData && existingData.pages.length > 0 && pageParam === null) {
+        return existingData.pages[0]!;
+      }
+      throw new Error('Folder contents are not available offline.');
     },
     getNextPageParam: (page) => (page.has_more && page.next_cursor ? page.next_cursor : undefined),
   });
@@ -654,6 +664,10 @@ export function DriveOverlayPreview({
   );
 
   if (isFolder) {
+    const showFolderError =
+      folderChildrenQuery.isError &&
+      (isTerminalOverlayFolderError(folderChildrenQuery.error) || folderItems.length === 0);
+
     return (
       <View
         testID="drive-folder-overlay-preview"
@@ -688,7 +702,7 @@ export function DriveOverlayPreview({
             <ActivityIndicator size="small" color={colors.accent} />
             <Text style={[typography.secondary, { color: colors.textMuted }]}>Loading folder…</Text>
           </View>
-        ) : folderChildrenQuery.isError ? (
+        ) : showFolderError ? (
           <View
             testID="drive-folder-overlay-error"
             style={[styles.centerState, { padding: spacing.xl }]}
