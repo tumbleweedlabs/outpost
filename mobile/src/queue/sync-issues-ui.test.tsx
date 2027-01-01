@@ -1131,7 +1131,8 @@ describe('SyncIssuesSheet', () => {
       });
 
       // 2) Durable recoverySnapshot takes precedence over stale cache fields while preserving
-      // extra cached-only fields (availability, conference_url, url, linked_email_id) when present.
+      // safe extra cached-only fields (availability, conference_url, url) and omitting
+      // stale cached linked_email_id unless the patch itself explicitly sets linked_email_id.
       const staleCacheOverride = await enqueueCalendarEventPatch(
         harness.engine,
         harness.stagingStore,
@@ -1220,8 +1221,18 @@ describe('SyncIssuesSheet', () => {
         availability: 'free',
         conference_url: 'https://meet.example.com/design',
         url: 'https://docs.example.com/design',
-        linked_email_id: 'msg_design_1',
       });
+      expect(precedenceInput?.event.linked_email_id).toBeUndefined();
+
+      // Explicit patch.linked_email_id IS still forwarded when set by the user's offline edit
+      const explicitLinkPatchInput = buildDefaultSaveAsNewCalendarEventInput({
+        ...staleCacheOverride,
+        payload: {
+          ...(staleCacheOverride.payload as Record<string, unknown>),
+          patch: { location: 'Studio C', linked_email_id: 'msg_explicit_patch' },
+        },
+      });
+      expect(explicitLinkPatchInput?.event.linked_email_id).toBe('msg_explicit_patch');
 
       // Pure builder checks for timed drag resize (only end in patch) and title-only edit
       const resizeInput = buildDefaultSaveAsNewCalendarEventInput(resized404);
@@ -1331,8 +1342,8 @@ describe('SyncIssuesSheet', () => {
         availability: 'free',
         conference_url: 'https://meet.example.com/design',
         url: 'https://docs.example.com/design',
-        linked_email_id: 'msg_design_1',
       });
+      expect((secondPost?.body as Record<string, unknown>)?.linked_email_id).toBeUndefined();
 
       // Verify timed drag resize & title-only edit Save as new POST valid wall times (accepted by strict mock)
       const beforeResizePost = harness.requests.length;
@@ -1814,33 +1825,9 @@ describe('SyncIssuesSheet', () => {
           conference_url: 'https://meet.example.com/arch',
           url: 'https://wiki.example.com/arch',
           linked_email: {
-            message_id: 'msg_arch_1',
+            message_id: 'msg-gone',
             status: 'live',
-            subject: 'Architecture sync invite',
-          },
-        },
-        {
-          id: 'evt_store_deleted_link',
-          calendar_id: 'cal_work',
-          summary: 'Follow-up call',
-          start: '2026-12-22T20:00:00Z',
-          end: '2026-12-22T20:30:00Z',
-          wall_start: '2026-12-22T12:00:00',
-          wall_end: '2026-12-22T12:30:00',
-          timezone: 'America/Los_Angeles',
-          availability: 'busy',
-          editable_start: true,
-          recurring: false,
-          etag: '"etag-del-link"',
-          icalendar: '',
-          alarm_offsets: null,
-          other_alarms: 0,
-          attendees: null,
-          can_counter: false,
-          linked_email: {
-            message_id: 'msg_deleted_email',
-            status: 'deleted',
-            subject: 'Deleted thread',
+            subject: 'Architecture sync invite (may be deleted on server)',
           },
         },
         {
@@ -1867,19 +1854,21 @@ describe('SyncIssuesSheet', () => {
           linked_email: {
             message_id: 'msg_snap_merge',
             status: 'in_trash',
-            subject: 'Trashed but resolvable email',
+            subject: 'Trashed email',
           },
         },
         {
-          id: 'evt_store_query_wins',
+          id: 'evt_store_query_partial',
           calendar_id: 'cal_from_store',
           summary: 'From store',
-          start: '2026-12-28T10:00:00Z',
-          end: '2026-12-28T11:00:00Z',
-          wall_start: '2026-12-28T10:00:00',
-          wall_end: '2026-12-28T11:00:00',
-          timezone: 'UTC',
-          availability: 'busy',
+          start: '2026-12-28T16:00:00Z',
+          end: '2026-12-28T17:00:00Z',
+          wall_start: '2026-12-28T08:00:00',
+          wall_end: '2026-12-28T09:00:00',
+          timezone: 'America/Los_Angeles',
+          description: 'Full store description',
+          location: 'Building B, Room 9',
+          availability: 'free',
           editable_start: true,
           recurring: false,
           etag: '"etag-q-store"',
@@ -1888,6 +1877,29 @@ describe('SyncIssuesSheet', () => {
           other_alarms: 0,
           attendees: null,
           can_counter: false,
+          conference_url: 'https://meet.example.com/partial',
+          url: 'https://docs.example.com/partial',
+        },
+        {
+          id: 'evt_store_query_rescheduled',
+          calendar_id: 'cal_from_store_old',
+          summary: 'From store (stale time)',
+          start: '2026-12-28T10:00:00Z',
+          end: '2026-12-28T11:00:00Z',
+          wall_start: '2026-12-28T10:00:00',
+          wall_end: '2026-12-28T11:00:00',
+          timezone: 'UTC',
+          description: 'Carried from store',
+          availability: 'free',
+          editable_start: true,
+          recurring: false,
+          etag: '"etag-q-resched"',
+          icalendar: '',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+          conference_url: 'https://meet.example.com/resched',
         },
       ]);
 
@@ -1917,13 +1929,6 @@ describe('SyncIssuesSheet', () => {
         hasExternalAttendees: false,
         notifyAttendees: false,
       });
-      const deletedLink404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
-        serverEventId: 'evt_store_deleted_link',
-        ifMatch: '"etag-del-link"',
-        isRecurring: false,
-        displayLabel: 'Update "Follow-up call"',
-        patch: { summary: 'Follow-up call (rescheduled)' },
-      });
       const searchOnly404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
         serverEventId: 'evt_store_search_only',
         ifMatch: '"etag-search"',
@@ -1946,13 +1951,28 @@ describe('SyncIssuesSheet', () => {
           description: 'Durable snapshot description',
         },
       });
-      const queryWins404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
-        serverEventId: 'evt_store_query_wins',
-        ifMatch: '"etag-q-store"',
-        isRecurring: false,
-        displayLabel: 'Update "Query priority"',
-        patch: { location: 'Desk 4' },
-      });
+      const queryPartial404 = await enqueueCalendarEventPatch(
+        harness.engine,
+        harness.stagingStore,
+        {
+          serverEventId: 'evt_store_query_partial',
+          ifMatch: '"etag-q-store"',
+          isRecurring: false,
+          displayLabel: 'Update "Partial QueryClient merge"',
+          patch: { summary: 'Partial QueryClient merge (patched)' },
+        },
+      );
+      const queryResched404 = await enqueueCalendarEventPatch(
+        harness.engine,
+        harness.stagingStore,
+        {
+          serverEventId: 'evt_store_query_rescheduled',
+          ifMatch: '"etag-q-resched"',
+          isRecurring: false,
+          displayLabel: 'Update "Rescheduled QueryClient priority"',
+          patch: { location: 'Desk 4' },
+        },
+      );
       await harness.engine.flush();
 
       const queryClient = new QueryClient({
@@ -1961,9 +1981,19 @@ describe('SyncIssuesSheet', () => {
       queryClient.setQueryData(['calendar', 'occurrences', '2026-12-27', '2026-12-29', 'UTC'], {
         items: [
           {
-            event_id: 'evt_store_query_wins',
+            // Partial occurrence list entry: has calendar_id/summary/start/end, omits
+            // description/location/availability/conference_url/url/timezone/wall_start/wall_end.
+            event_id: 'evt_store_query_partial',
             calendar_id: 'cal_from_query_client',
             summary: 'From QueryClient',
+            start: '2026-12-28T16:00:00Z',
+            end: '2026-12-28T17:00:00Z',
+          },
+          {
+            // Newer rescheduled time in QueryClient (differs from stale store wall_start)
+            event_id: 'evt_store_query_rescheduled',
+            calendar_id: 'cal_from_query_resched',
+            summary: 'Rescheduled in QueryClient',
             start: '2026-12-28T16:00:00Z',
             end: '2026-12-28T17:00:00Z',
             timezone: 'UTC',
@@ -1998,14 +2028,14 @@ describe('SyncIssuesSheet', () => {
       // All five items become recoverable via Save as new
       await waitFor(() => {
         expect(screen.getByTestId(`sync-issue-save-as-new-${fullDetail404.id}`)).toBeTruthy();
-        expect(screen.getByTestId(`sync-issue-save-as-new-${deletedLink404.id}`)).toBeTruthy();
         expect(screen.getByTestId(`sync-issue-save-as-new-${searchOnly404.id}`)).toBeTruthy();
         expect(screen.getByTestId(`sync-issue-save-as-new-${snapMerge404.id}`)).toBeTruthy();
-        expect(screen.getByTestId(`sync-issue-save-as-new-${queryWins404.id}`)).toBeTruthy();
+        expect(screen.getByTestId(`sync-issue-save-as-new-${queryPartial404.id}`)).toBeTruthy();
+        expect(screen.getByTestId(`sync-issue-save-as-new-${queryResched404.id}`)).toBeTruthy();
       });
 
       // Verify stores.calendar.readEventDetail was called with the required options
-      // and skipped for the item already resolved in QueryClient.
+      // including for partial QueryClient occurrence entries so missing detail fields merge in.
       expect(readEventDetailSpy).toHaveBeenCalledWith('evt_store_full', {
         allowMasterFallback: true,
         fallbackToSearchIndex: true,
@@ -2014,12 +2044,13 @@ describe('SyncIssuesSheet', () => {
         allowMasterFallback: true,
         fallbackToSearchIndex: true,
       });
-      expect(readEventDetailSpy).not.toHaveBeenCalledWith(
-        'evt_store_query_wins',
-        expect.anything(),
-      );
+      expect(readEventDetailSpy).toHaveBeenCalledWith('evt_store_query_partial', {
+        allowMasterFallback: true,
+        fallbackToSearchIndex: true,
+      });
 
-      // 1) Full detail Save as new merges availability, conference_url, url, linked_email_id, attendees, description
+      // 1) Full detail Save as new merges availability, conference_url, url, attendees, description
+      //    and does NOT send cached linked_email_id when patch did not set it (prevents stale link 404).
       const beforeFull = harness.requests.length;
       await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${fullDetail404.id}`));
       await waitFor(() => {
@@ -2042,30 +2073,10 @@ describe('SyncIssuesSheet', () => {
         attendees: ['maya@example.com'],
         conference_url: 'https://meet.example.com/arch',
         url: 'https://wiki.example.com/arch',
-        linked_email_id: 'msg_arch_1',
       });
+      expect((fullPost?.body as Record<string, unknown>)?.linked_email_id).toBeUndefined();
 
-      // 2) Full detail with deleted linked_email omits linked_email_id so POST /calendar/events won't 404
-      const beforeDelLink = harness.requests.length;
-      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${deletedLink404.id}`));
-      await waitFor(() => {
-        expect(
-          harness.engine.getSnapshot().items.find((i) => i.id === deletedLink404.id),
-        ).toBeUndefined();
-      });
-      const delLinkPost = harness.requests
-        .slice(beforeDelLink)
-        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
-      expect(delLinkPost?.body).toMatchObject({
-        calendar_id: 'cal_work',
-        summary: 'Follow-up call (rescheduled)',
-        start: '2026-12-22T12:00:00',
-        end: '2026-12-22T12:30:00',
-        timezone: 'America/Los_Angeles',
-      });
-      expect((delLinkPost?.body as Record<string, unknown>)?.linked_email_id).toBeUndefined();
-
-      // 3) Search-index-only fallback recovers pre-upgrade edit
+      // 2) Search-index-only fallback recovers pre-upgrade edit
       const beforeSearch = harness.requests.length;
       await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${searchOnly404.id}`));
       await waitFor(() => {
@@ -2085,7 +2096,8 @@ describe('SyncIssuesSheet', () => {
         description: 'Bring insurance card',
       });
 
-      // 4) Durable recoverySnapshot wins on core fields while merging cached-only fields from stores.calendar
+      // 3) Durable recoverySnapshot wins on core fields while merging cached-only fields
+      //    from stores.calendar and omitting cached linked_email_id.
       const beforeSnap = harness.requests.length;
       await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${snapMerge404.id}`));
       await waitFor(() => {
@@ -2107,26 +2119,57 @@ describe('SyncIssuesSheet', () => {
         availability: 'free',
         conference_url: 'https://meet.example.com/snap-merge',
         url: 'https://docs.example.com/snap-merge',
-        linked_email_id: 'msg_snap_merge',
       });
+      expect((snapPost?.body as Record<string, unknown>)?.linked_email_id).toBeUndefined();
 
-      // 5) QueryClient wins ahead of stores.calendar
-      const beforeQuery = harness.requests.length;
-      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${queryWins404.id}`));
+      // 4) Partial QueryClient occurrence entry wins on its fields (calendar_id) while
+      //    stores.calendar fills in missing detail fields (description, location, availability,
+      //    conference_url, url, timezone, wall_start, wall_end).
+      const beforePartial = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${queryPartial404.id}`));
       await waitFor(() => {
         expect(
-          harness.engine.getSnapshot().items.find((i) => i.id === queryWins404.id),
+          harness.engine.getSnapshot().items.find((i) => i.id === queryPartial404.id),
         ).toBeUndefined();
       });
-      const queryPost = harness.requests
-        .slice(beforeQuery)
+      const partialPost = harness.requests
+        .slice(beforePartial)
         .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
-      expect(queryPost?.body).toMatchObject({
+      expect(partialPost?.body).toMatchObject({
         calendar_id: 'cal_from_query_client',
-        summary: 'From QueryClient',
+        summary: 'Partial QueryClient merge (patched)',
+        start: '2026-12-28T08:00:00',
+        end: '2026-12-28T09:00:00',
+        timezone: 'America/Los_Angeles',
+        description: 'Full store description',
+        location: 'Building B, Room 9',
+        availability: 'free',
+        conference_url: 'https://meet.example.com/partial',
+        url: 'https://docs.example.com/partial',
+      });
+
+      // 5) Rescheduled QueryClient occurrence keeps its newer timing without being overwritten
+      //    by stale store wall_start, while still inheriting missing detail fields from stores.calendar.
+      const beforeResched = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${queryResched404.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === queryResched404.id),
+        ).toBeUndefined();
+      });
+      const reschedPost = harness.requests
+        .slice(beforeResched)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(reschedPost?.body).toMatchObject({
+        calendar_id: 'cal_from_query_resched',
+        summary: 'Rescheduled in QueryClient',
         start: '2026-12-28T16:00:00',
         end: '2026-12-28T17:00:00',
+        timezone: 'UTC',
+        description: 'Carried from store',
         location: 'Desk 4',
+        availability: 'free',
+        conference_url: 'https://meet.example.com/resched',
       });
 
       await view.unmount();
