@@ -342,6 +342,178 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         code: "import { QueryClient } from '@tanstack/react-query';\nexport const q = QueryClient;\n",
         expectedRule: 'no-restricted-imports',
       },
+      // Notes store boundary coverage & scratchpad-session ban (#1759)
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import React from 'react';\nexport const x = React;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import { View } from 'react-native';\nexport const x = View;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import type { QueryClient } from '@tanstack/react-query';\nexport type Q = QueryClient;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import { NOTES_QUERY_KEYS } from '../../screens/notes/notes-queries';\nexport const k = NOTES_QUERY_KEYS;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import { foo } from '@/screens/notes';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import { foo } from '@/components/Button';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import { foo } from '../../sync/notes-background-prefetch';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import { foo } from '../../storage/node-sqlite-adapter';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import { createScratchpadSession } from '../../notes/scratchpad-session';\nexport const s = createScratchpadSession;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "import { useScratchpadSession } from '@/notes/scratchpad-session';\nexport const s = useScratchpadSession;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "export { createScratchpadSession } from '../../notes/scratchpad-session';\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "export const load = () => import('../../notes/scratchpad-session');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "export const load = () => require('@/notes/scratchpad-session');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: "export type Session = import('../../notes/scratchpad-session').ScratchpadSession;\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/notes/notes-store.tsx',
+        code: 'export const El = () => <div />;\n',
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/notes/notes-store.test.ts',
+        code: "import { createScratchpadSession } from '../../notes/scratchpad-session';\nexport const s = createScratchpadSession;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/notes/notes-store.test.ts',
+        code: "import { QueryClient } from '@tanstack/react-query';\nexport const q = QueryClient;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      // Pure Notes domain modules (`mobile/src/notes/**`, excluding scratchpad-session & tests, #1759)
+      {
+        file: 'src/notes/types.ts',
+        code: "import React from 'react';\nexport const x = React;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/scopes.ts',
+        code: "import { View } from 'react-native';\nexport const x = View;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/query-keys.ts',
+        code: "import type { QueryClient } from '@tanstack/react-query';\nexport type Q = QueryClient;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/projections.ts',
+        code: "import { foo } from '../screens/notes/notes-queries';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/tags.ts',
+        code: "import { foo } from '@/screens/notes';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/preview.ts',
+        code: "import { foo } from '@/components/Button';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "import { foo } from '../sync/notes-background-prefetch';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "import { foo } from '../storage/node-sqlite-adapter';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/index.ts',
+        code: "export { createScratchpadSession } from './scratchpad-session';\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/projections.ts',
+        code: "import { createScratchpadSession } from './scratchpad-session';\nexport const s = createScratchpadSession;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/query-keys.ts',
+        code: "import { SCRATCHPAD_OFFLINE_CACHE_KEY } from '@/notes/scratchpad-session';\nexport const k = SCRATCHPAD_OFFLINE_CACHE_KEY;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "export const load = () => import('./scratchpad-session');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "export const load = () => require('@/notes/scratchpad-session');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "export type Session = import('./scratchpad-session').ScratchpadSession;\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/notes/types.ts',
+        code: "export const load = () => import('react-native');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/notes/types.tsx',
+        code: 'export const El = () => <div />;\n',
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/notes/scratchpad-session.ts',
+        code: "import { foo } from '../storage/node-sqlite-adapter';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
     ];
 
     const allowedCases: readonly LintCase[] = [
@@ -401,6 +573,65 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
       {
         file: 'src/stores/calendar/calendar-store.test.ts',
         code: "import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';\nexport const d = createNodeSqliteDriver;\n",
+      },
+      {
+        file: 'src/stores/notes/notes-store.ts',
+        code: [
+          "import { isDiskFullError } from '../../storage/disk-full';",
+          "import { NOTES_QUERY_KEYS, SCRATCHPAD_OFFLINE_CACHE_KEY, extractNoteTagsFromMarkdown, type NoteOfflineRecord } from '../../notes';",
+          "import { NOTES_FOLDERS_SNAPSHOT_KEY } from '@/notes/query-keys';",
+          'export type Rec = NoteOfflineRecord;',
+          'export const refs = [isDiskFullError, NOTES_QUERY_KEYS, SCRATCHPAD_OFFLINE_CACHE_KEY, extractNoteTagsFromMarkdown, NOTES_FOLDERS_SNAPSHOT_KEY];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/stores/notes/notes-store.test.ts',
+        code: "import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';\nexport const d = createNodeSqliteDriver;\n",
+      },
+      {
+        file: 'src/notes/index.ts',
+        code: [
+          "export { deriveNotePreview } from './preview';",
+          "export { NOTES_QUERY_KEYS } from './query-keys';",
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/notes/tags.ts',
+        code: [
+          "import { tokenizeInlineTags } from '@outpost/notes-editor-core/tags';",
+          'export const refs = [tokenizeInlineTags];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/notes/scratchpad-session.ts',
+        code: [
+          "import { useEffect } from 'react';",
+          "import type { MobileSyncEngine } from '@/sync';",
+          "import { SCRATCHPAD_OFFLINE_CACHE_KEY } from './query-keys';",
+          'export type Sync = MobileSyncEngine;',
+          'export const refs = [useEffect, SCRATCHPAD_OFFLINE_CACHE_KEY];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/notes/editor-core-dom.test.ts',
+        code: [
+          "import { waitFor } from '@testing-library/react-native';",
+          'export const refs = [waitFor];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/notes/reexports.test.ts',
+        code: [
+          "import { NOTES_QUERY_KEYS } from '../screens/notes/notes-queries';",
+          "import { SCRATCHPAD_OFFLINE_CACHE_KEY } from './scratchpad-session';",
+          'export const refs = [NOTES_QUERY_KEYS, SCRATCHPAD_OFFLINE_CACHE_KEY];',
+          '',
+        ].join('\n'),
       },
     ];
 

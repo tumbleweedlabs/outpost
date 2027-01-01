@@ -22,6 +22,7 @@ import {
   splitWallDateTime,
   weekdayOfCivilDate,
 } from '../calendar-primitives/wall-clock';
+import type { NoteHeadingRecord, NoteOfflineRecord } from '../notes';
 import { DEFAULT_FTS_WRITE_CHUNK_SIZE, serializeCacheFtsWrite, type CacheStore } from './cache-db';
 import type { SqliteBindValue, SqliteTransaction } from './types';
 
@@ -449,10 +450,7 @@ export interface SearchTasksOptions {
   readonly tag?: string;
 }
 
-export interface NoteHeadingRecord {
-  readonly level: number;
-  readonly text: string;
-}
+export type { NoteHeadingRecord, NoteOfflineRecord };
 
 export interface NoteSearchItemInput {
   readonly noteId: string;
@@ -472,25 +470,6 @@ export interface NoteSearchItemInput {
   readonly modifiedAt?: string | null;
   /** Last time the user opened this note on this device (`0` = never opened). */
   readonly lastOpenedMs?: number;
-}
-
-export interface NoteOfflineRecord {
-  readonly noteId: string;
-  readonly title: string;
-  readonly name: string;
-  readonly path: string;
-  readonly relPath: string;
-  readonly parentId: string | null;
-  readonly noteFolderId: string | null;
-  readonly inNoteFolder: boolean;
-  readonly pinned: boolean;
-  readonly tags: readonly string[];
-  readonly headings: readonly NoteHeadingRecord[];
-  readonly content: string;
-  readonly contentBytes: number;
-  readonly etag: string;
-  readonly modifiedAt: string;
-  readonly lastOpenedMs: number;
 }
 
 export interface NoteSearchHit {

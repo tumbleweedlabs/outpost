@@ -39,7 +39,9 @@ import {
 } from '@/storage';
 import type { MobileSyncEngine } from '@/sync';
 
-import { extractNoteTagsFromMarkdown } from './note-tags';
+import { extractNoteTagsFromMarkdown, noteRecoveryDraftKey } from '../../notes';
+
+export { noteRecoveryDraftKey };
 
 /**
  * The Notes editor's save engine.
@@ -230,11 +232,6 @@ export async function renderNoteTemplate(
     throw httpError(result.response.status, result.error, 'Could not insert the template.');
   }
   return result.data.content;
-}
-
-/** Recovery drafts kept in `cache.db` so an unsaved live draft survives an app restart. */
-export function noteRecoveryDraftKey(noteId: string): string {
-  return `notes.draft.${noteId}`;
 }
 
 export function createCacheNoteRecoveryStorage(

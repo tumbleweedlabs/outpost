@@ -7,7 +7,11 @@ import {
   hasCapability,
   type CapabilitySource,
 } from '../auth/capabilities';
-import { extractNoteTagsFromMarkdown } from '../screens/notes/note-tags';
+import {
+  DEFAULT_OFFLINE_NOTES_MAX_BYTES,
+  SCRATCHPAD_OFFLINE_CACHE_KEY,
+  extractNoteTagsFromMarkdown,
+} from '../notes';
 import type { CacheStore } from '../storage/cache-db';
 import type { DurableStore, PendingChangeRecord } from '../storage/durable-db';
 import type {
@@ -15,7 +19,6 @@ import type {
   NoteConflictSnapshot,
   PendingNoteLink,
 } from '../storage/durable-notes-staging';
-import { DEFAULT_OFFLINE_NOTES_MAX_BYTES } from '../storage/notes-offline-hydrator';
 import { getOfflineNoteText, upsertNotesOfflineText } from '../storage/search-index';
 import type { PendingChangesEngine } from './engine';
 import { classifyHttpReplayResponse } from './registry';
@@ -274,7 +277,7 @@ function notifyScratchpadMergedSave(event: ScratchpadMergedSaveEvent): void {
 }
 
 /** Canonical `cache_values` key for the last server-confirmed Scratchpad copy. */
-export const SCRATCHPAD_OFFLINE_CACHE_KEY = 'notes.scratchpad.document';
+export { SCRATCHPAD_OFFLINE_CACHE_KEY };
 
 async function writeNoteThroughToCache(
   cacheStore: CacheStore | null | undefined,
