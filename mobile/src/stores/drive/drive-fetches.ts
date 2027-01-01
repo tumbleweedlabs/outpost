@@ -101,6 +101,12 @@ export interface FetchDriveListingOptions extends DriveStoreFetchOptions {
   readonly foldersOnly?: boolean;
   readonly cursor?: string | null;
   readonly limit?: number;
+  /**
+   * Optional set of IDs deleted during an enclosing prefetch run; excluded from
+   * SQLite writes and view snapshots inside the transaction in addition to
+   * `core.fences` and `writeOrder`.
+   */
+  readonly excludeIds?: ReadonlySet<string>;
 }
 
 export interface FetchDriveFolderChildrenOptions extends DriveStoreFetchOptions {
@@ -630,14 +636,21 @@ export async function fetchDriveListingInStore(
         if (
           view === 'folder' &&
           effectiveFolderId !== null &&
-          fences.isIdFenced('drive', effectiveFolderId, fenceToken)
+          (fences.isIdFenced('drive', effectiveFolderId, fenceToken) ||
+            Boolean(options.excludeIds?.has(effectiveFolderId)))
         ) {
           folderFenced = true;
           fencedDroppedCount = rawItems.length;
           return;
         }
 
-        const filtered = filterDriveItemsForWrite(rawItems, fenceToken, fences, deps.writeOrder);
+        const filtered = filterDriveItemsForWrite(
+          rawItems,
+          fenceToken,
+          fences,
+          deps.writeOrder,
+          options.excludeIds,
+        );
         fencedDroppedCount = filtered.fencedDropped.length;
         staleDroppedCount = filtered.staleDropped.length;
 
