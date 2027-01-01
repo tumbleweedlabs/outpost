@@ -727,7 +727,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
 
     const scratchpadMod = await transport.loadScratchpadSession?.();
     expect(typeof scratchpadMod?.createApiScratchpadTransport).toBe('function');
-    expect(typeof scratchpadMod?.createCacheScratchpadOfflineCache).toBe('function');
     expect(typeof scratchpadMod?.getSharedScratchpadSession).toBe('function');
 
     const queryClient = new QueryClient({
@@ -762,7 +761,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         getCapabilities: () => [],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -786,7 +784,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: [],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -1333,7 +1330,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         getCapabilities: () => [],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -1370,7 +1366,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: [],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -1430,7 +1425,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: [],
         instanceUrl: 'https://outpost.example',
         getAccessToken: () => 'tok_1',
@@ -1567,7 +1561,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         getCapabilities: () => ['drive_recursive_list'],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -1619,7 +1612,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: ['drive_recursive_list'],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -1701,7 +1693,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: ['drive_recursive_list'],
         instanceUrl: 'https://outpost.example',
         getAccessToken: () => 'tok_1',
@@ -1822,7 +1813,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         getCapabilities: () => [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -1862,7 +1852,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -1942,7 +1931,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
         instanceUrl: 'https://outpost.example',
         getAccessToken: () => 'tok_1',
@@ -2106,7 +2094,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -2163,7 +2150,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
         getAccessToken: () => 'tok_1',
         fetchImpl: transport.fetchImpl,
@@ -2227,7 +2213,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
-        notesHydrator: null,
         capabilities: [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
         instanceUrl: 'https://outpost.example',
         getAccessToken: () => 'tok_1',
@@ -2246,7 +2231,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
     }
   });
 
-  it('routes all Notes live-adapter sites (warm-up, periodic background prefetch, and inactive-tab delta refresh) through ctx.stores.notes and stores.notes.createScratchpadOfflineCache without notesHydrator (#1769)', async () => {
+  it('routes all Notes live-adapter sites (warm-up, periodic background prefetch, and inactive-tab delta refresh) through ctx.stores.notes and stores.notes.createScratchpadOfflineCache (#1769)', async () => {
     const transport = createLiveInstanceTransportPort();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -2275,14 +2260,10 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
     });
     const dummyCache = {
       getValue: jest.fn(async () => {
-        throw new Error(
-          'live adapters must not wire raw cacheStore into createCacheScratchpadOfflineCache',
-        );
+        throw new Error('live adapters must route Scratchpad offline cache through stores.notes');
       }),
       setValue: jest.fn(async () => {
-        throw new Error(
-          'live adapters must not wire raw cacheStore into createCacheScratchpadOfflineCache',
-        );
+        throw new Error('live adapters must route Scratchpad offline cache through stores.notes');
       }),
     } as unknown as CacheStore;
     const dummyQueue = {

@@ -1257,7 +1257,7 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           await allSixFinished.promise;
           await flushMicrotasks(20);
 
-          expect(capturedWarmup.ctx?.notesHydrator).toBeUndefined();
+          expect('notesHydrator' in (capturedWarmup.ctx ?? {})).toBe(false);
           expect(capturedWarmup.ctx?.stores).toBe(readySnap.activeWorkspace!.stores);
           expect(typeof capturedWarmup.ctx?.stores.search.searchUnified).toBe('function');
           expect(typeof capturedWarmup.ctx?.stores.tasks.readView).toBe('function');
@@ -1676,7 +1676,7 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           await flushMicrotasks(25);
 
           expect(capturedWarmupCtxs).toHaveLength(1);
-          expect(capturedWarmupCtxs[0]!.notesHydrator).toBeUndefined();
+          expect('notesHydrator' in capturedWarmupCtxs[0]!).toBe(false);
 
           // 1. Inactive Notes delta under Low Power Mode defers instead of calling stores.notes.queueSyncChanges.
           harness.setPowerState({ batteryLevel: 0.9, charging: true, lowPowerMode: true });
@@ -1765,7 +1765,7 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
             'notes',
           ]);
           for (const refreshCtx of capturedInactiveRefreshCtxs) {
-            expect(refreshCtx.notesHydrator).toBeUndefined();
+            expect('notesHydrator' in refreshCtx).toBe(false);
           }
         } finally {
           detachShell();

@@ -79,7 +79,6 @@ describe('neutral mobile/src/notes domain modules (#1759)', () => {
       'useScratchpadSession',
       'getSharedScratchpadSession',
       'createApiScratchpadTransport',
-      'createCacheScratchpadOfflineCache',
       'deriveScratchpadNoteTitle',
     ]) {
       expect(exportedKeys.has(forbidden)).toBe(false);

@@ -18,11 +18,9 @@ import {
   type ScratchpadSavePayload,
 } from '@/queue/notes-replay-rules';
 import type { PendingChangesSnapshot } from '@/queue/types';
-import type { CacheStore } from '@/storage/cache-db';
 import type { PendingChangeRecord } from '@/storage/durable-db';
 import type { DurableNotesStagingStore } from '@/storage/durable-notes-staging';
 import type { FenceToken } from '@/stores/core';
-import { parseCacheValueEnvelope } from '@/stores/core/cache-values';
 import type { NotesReadThroughStore } from '@/stores/notes';
 import type { MobileSyncEngine } from '@/sync';
 
@@ -129,38 +127,6 @@ function captureCacheWriteOptions(
 
 /** `cache_values` key for the last Scratchpad copy read from the server. */
 export { SCRATCHPAD_OFFLINE_CACHE_KEY };
-
-function isScratchpadDocument(value: unknown): value is ScratchpadDocument {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as Partial<ScratchpadDocument>).content === 'string'
-  );
-}
-
-/**
- * Keeps the last server copy of the Scratchpad in `cache.db`, so it opens offline
- * after the app restarts. Background refresh updates it too.
- *
- * Accepts both legacy bare `{ content, etag, updated_at }` rows and store-core
- * `{ data, cachedAt }` envelopes so offline cold starts stay safe across
- * store migrations.
- */
-export function createCacheScratchpadOfflineCache(
-  cacheStore: Pick<CacheStore, 'getValue' | 'setValue'>,
-): ScratchpadOfflineCache {
-  return {
-    read: async () => {
-      const raw = await cacheStore.getValue<unknown>(SCRATCHPAD_OFFLINE_CACHE_KEY);
-      const parsed = parseCacheValueEnvelope<ScratchpadDocument>(raw, {
-        validate: isScratchpadDocument,
-      });
-      return parsed ? parsed.value : null;
-    },
-    write: (doc) => cacheStore.setValue(SCRATCHPAD_OFFLINE_CACHE_KEY, doc),
-  };
-}
 
 export interface ScratchpadTimers {
   readonly setTimeout: (callback: () => void, delayMs: number) => unknown;

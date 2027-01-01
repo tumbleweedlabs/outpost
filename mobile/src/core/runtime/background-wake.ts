@@ -55,10 +55,6 @@ import {
   type DurableMailStagingStore,
 } from '../../storage/durable-staging';
 import { createDurableWave2StagingStore } from '../../storage/durable-wave2-staging';
-import {
-  createOfflineNotesHydrator,
-  type OfflineNotesHydrator,
-} from '../../storage/notes-offline-hydrator';
 import { buildStorageLayout } from '../../storage/paths';
 import { hydrateQueryClientFromCache, persistQueryToCache } from '../../storage/query-persistence';
 import type { MobileStorage } from '../../storage/storage';
@@ -487,12 +483,17 @@ async function flushSafePendingChangesHeadless(options: {
       durableStore: options.durableStore,
       getCapabilities,
     }),
+    // Headless background wakeups intentionally pass `notesStore: null` because
+    // this path never opens `cache.db`. Any Notes mutations replayed here
+    // converge local SQLite state via the subsequent periodic read prefetch or
+    // the next foreground delta sync.
     registerNoteReplayRules(registry, {
       stagingStore: createDurableNotesStagingStore({
         durableStore: options.durableStore,
         now: nowIso,
       }),
       durableStore: options.durableStore,
+      notesStore: null,
     }),
     // Headless background wakeups intentionally omit `cacheStore` and `driveStore`
     // because this path never opens `cache.db`. Any Drive mutations replayed here
@@ -1146,12 +1147,6 @@ export async function runColdHeadlessBackgroundWake(
               }
 
               const diskFullGuard = createDiskFullGuard({ onDiskFull });
-              const notesHydrator = createOfflineNotesHydrator({
-                cacheStore,
-                apiClient,
-                getCapabilities: () => capabilities,
-                now: () => clock.nowIso(),
-              });
               const persistKey = async (queryKey: QueryKey) => {
                 await persistQueryToCache(localQueryClient, cacheStore, queryKey, {
                   nowMs: clock.now(),
@@ -1167,7 +1162,6 @@ export async function runColdHeadlessBackgroundWake(
                     queryClient: localQueryClient,
                     queueEngine: null,
                     notesStagingStore: null,
-                    notesHydrator,
                     capabilities,
                     getAccessToken: () => stepCtx.authSession.getAccessToken(),
                     fetchImpl: authAwareFetch,
@@ -1196,6 +1190,9 @@ export async function runColdHeadlessBackgroundWake(
                 prefetchMail: bindings.prefetchMail,
                 fetcherFor: bindings.fetcherFor,
                 onRefreshed: persistKey,
+                waitForNotesText: async () => {
+                  await stores.notes.waitForIdle();
+                },
               });
 
               if (prefetchResult.stoppedOnDiskFull || terminalRejectionHandled) {
@@ -1240,7 +1237,6 @@ export interface CreateLiveSessionArbiterHandleOptions {
   readonly queueEngine: PendingChangesEngine;
   readonly syncEngine: MobileSyncEngine;
   readonly syncInvalidationRegistry: SyncPillarInvalidationRegistry;
-  readonly notesHydrator: OfflineNotesHydrator;
   readonly backgroundGate: BackgroundReplayGate;
   readonly queryClient: QueryClient;
   readonly authStore: OutpostAuthStore;
@@ -1408,7 +1404,6 @@ export function createLiveSessionArbiterHandle(
     queueEngine,
     syncEngine,
     syncInvalidationRegistry,
-    notesHydrator,
     backgroundGate,
     queryClient,
     authStore,
@@ -1660,7 +1655,6 @@ export function createLiveSessionArbiterHandle(
                     queryClient,
                     queueEngine,
                     notesStagingStore,
-                    notesHydrator,
                     capabilities,
                     getAccessToken: () => engineAuthSession.getAccessToken(),
                     fetchImpl: wakeApiFetch,
@@ -1680,7 +1674,7 @@ export function createLiveSessionArbiterHandle(
                         engine: queueEngine,
                         stagingStore: notesStagingStore,
                         transport: scratchpadMod.createApiScratchpadTransport(wakeApiClient),
-                        cache: scratchpadMod.createCacheScratchpadOfflineCache(storage.cache),
+                        cache: stores.notes.createScratchpadOfflineCache(),
                       })
                       .refresh({ throwOnError: true });
                   }
@@ -1701,7 +1695,7 @@ export function createLiveSessionArbiterHandle(
                 fetcherFor: bindings.fetcherFor,
                 refreshScratchpad,
                 waitForNotesText: async () => {
-                  await notesHydrator.waitForIdle();
+                  await stores.notes.waitForIdle();
                 },
               });
 

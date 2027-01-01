@@ -42,7 +42,6 @@ import type { DiskFullGuard } from '../../storage/bulk-cache';
 import type { CacheStore } from '../../storage/cache-db';
 import type { DurableStore } from '../../storage/durable-db';
 import type { DurableNotesStagingStore } from '../../storage/durable-notes-staging';
-import type { OfflineNotesHydrator } from '../../storage/notes-offline-hydrator';
 import type { StorageRootPaths } from '../../storage/paths';
 import type {
   BinaryFileStore,
@@ -355,8 +354,13 @@ export interface RuntimeScratchpadTransport {
 }
 
 export interface RuntimeScratchpadOfflineCache {
+  readonly captureWriteToken?: () => number;
+  readonly captureGeneration?: () => number;
   readonly read: () => Promise<RuntimeScratchpadDocument | null>;
-  readonly write: (doc: RuntimeScratchpadDocument) => Promise<void>;
+  readonly write: (
+    doc: RuntimeScratchpadDocument,
+    options?: { readonly writeToken?: number; readonly expectedGeneration?: number },
+  ) => Promise<void>;
 }
 
 export interface RuntimeScratchpadSessionHandle {
@@ -369,9 +373,6 @@ export interface RuntimeScratchpadSessionHandle {
  */
 export interface RuntimeScratchpadSessionModule {
   createApiScratchpadTransport(apiClient: OutpostApiClient): RuntimeScratchpadTransport;
-  createCacheScratchpadOfflineCache(
-    cacheStore: Pick<CacheStore, 'getValue' | 'setValue'>,
-  ): RuntimeScratchpadOfflineCache;
   getSharedScratchpadSession(options: {
     readonly engine: PendingChangesEngine;
     readonly stagingStore: DurableNotesStagingStore;
@@ -389,7 +390,6 @@ export interface CreateRuntimeWarmupRunnersContext {
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine;
   readonly notesStagingStore: DurableNotesStagingStore;
-  readonly notesHydrator?: OfflineNotesHydrator | null;
   readonly getCapabilities: () => CapabilitySource;
   readonly getAccessToken: () => Promise<string | null | undefined> | string | null | undefined;
   readonly fetchImpl: typeof fetch;
@@ -405,7 +405,6 @@ export interface CreateRuntimeBackgroundPrefetchContext {
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine | null;
   readonly notesStagingStore: DurableNotesStagingStore | null;
-  readonly notesHydrator?: OfflineNotesHydrator | null;
   readonly capabilities: CapabilitySource;
   readonly getAccessToken: () => Promise<string | null | undefined> | string | null | undefined;
   readonly fetchImpl: typeof fetch;
@@ -473,7 +472,6 @@ export interface RuntimeInactiveTabRefreshContext {
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine | null;
   readonly notesStagingStore: DurableNotesStagingStore | null;
-  readonly notesHydrator?: OfflineNotesHydrator | null;
   readonly capabilities: CapabilitySource;
   readonly instanceUrl: string;
   readonly getAccessToken: () => Promise<string | null | undefined> | string | null | undefined;
