@@ -35,6 +35,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalWorkspaceSelector,
   type WorkspaceRuntimeSnapshot,
 } from '@/core';
@@ -52,6 +53,7 @@ import { buildDriveFolderHref, type DriveFolderHref } from '@/navigation';
 import type { PendingChangesEngine } from '@/queue/engine';
 import { ShareLinkSheet, useShareLinksAvailable } from '@/shares';
 import type { CacheStore, DurableNotesStagingStore } from '@/storage';
+import type { NotesReadThroughStore } from '@/stores';
 import { ActionSheet, HairlineDivider, type ActionSheetAction } from '@/surfaces';
 import { TagPicker, type SharedTag } from '@/tags';
 import { useTheme } from '@/theme';
@@ -125,7 +127,10 @@ export type NoteEditorPaneTarget =
 export interface NoteEditorPaneProps {
   readonly target: NoteEditorPaneTarget;
   readonly apiClient: OutpostApiClient | null;
+  /** Preserved for Tasks `NoteInfoPanel`, `AddToTasksSheet`, and `MarkdownEditorSheet`. */
   readonly cacheStore: CacheStore | null;
+  /** Optional Notes read-through store override (defaults to `useOptionalMobileAppStores()?.notes ?? workspace?.stores?.notes ?? null`). */
+  readonly notesStore?: NotesReadThroughStore | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly notesStagingStore?: DurableNotesStagingStore | null;
   readonly isOffline: boolean;
@@ -238,6 +243,7 @@ export function NoteEditorPane({
   target,
   apiClient,
   cacheStore,
+  notesStore: notesStoreProp,
   queueEngine: queueEngineProp,
   notesStagingStore: stagingProp,
   isOffline,
@@ -261,10 +267,15 @@ export function NoteEditorPane({
   const authState = useOptionalWorkspaceSelector(selectAuthState);
   const authStore = useOptionalWorkspaceSelector(selectAuthStore);
   const workspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const queryClient = useContext(QueryClientContext) ?? null;
   const layout = useResponsiveLayout();
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, surfaceMetrics, typography } = theme;
+  const notesStore =
+    notesStoreProp !== undefined
+      ? notesStoreProp
+      : (appStores?.notes ?? workspace?.stores?.notes ?? null);
   const queueEngine =
     queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const stagingStore =
@@ -289,7 +300,7 @@ export function NoteEditorPane({
           ? { kind: 'note', noteId: initial.noteId, title: initial.note?.title }
           : { kind: 'new', parentId: initial.parent?.id ?? null },
       apiClient,
-      cacheStore,
+      notesStore,
       engine: queueEngine,
       stagingStore,
       isOffline: latestRef.current.isOffline,
@@ -602,7 +613,7 @@ export function NoteEditorPane({
     try {
       await flushEditor();
       const created = await duplicateNote(
-        { apiClient, isOffline, queueEngine, stagingStore, cacheStore, queryClient },
+        { apiClient, isOffline, queueEngine, stagingStore, notesStore, queryClient },
         listItem,
       );
       latestRef.current.onListsChanged?.();
