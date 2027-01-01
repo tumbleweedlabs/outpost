@@ -9,19 +9,15 @@ import type {
   ContactSummary,
   GroupSummary,
 } from '../../contacts';
-import {
-  createDiskFullGuard,
-  createSyncReconcileCoordinator,
-  type StoreSyncChange,
-} from '../core/index';
+import type { MobileAppStores } from '../../core/runtime/app-stores';
+import { createDiskFullGuard, type StoreSyncChange } from '../core/index';
 import {
   createDeferred,
   createStoreCoreTestContext,
   type StoreCoreTestContext,
 } from '../core/test-harness';
-import { createOfflineSearchStore } from '../search';
+import { createMobileAppStores } from '../index';
 import {
-  createContactsReadThroughStore,
   MAX_DELTA_CONTACT_DETAIL_FETCHES,
   type ContactsPrefetchStepEvent,
   type ContactsReadThroughStore,
@@ -101,8 +97,9 @@ function makeContactDetail(
 
 interface PrefetchHarness {
   readonly env: StoreCoreTestContext;
+  readonly stores: MobileAppStores;
   readonly store: ContactsReadThroughStore;
-  readonly search: ReturnType<typeof createOfflineSearchStore>;
+  readonly search: MobileAppStores['search'];
   readonly fgRequests: string[];
   readonly bgRequests: string[];
   readonly backgroundErrors: unknown[];
@@ -143,11 +140,6 @@ async function createPrefetchHarness(options?: {
   const env = await createStoreCoreTestContext({
     capabilities: options?.capabilities,
     fetchImpl: makeFetch('fg'),
-    coreBundleOptions: {
-      onBackgroundError: (error) => {
-        backgroundErrors.push(error);
-      },
-    },
   });
   const apiClient = createOutpostClient({
     baseUrl: env.scope.instanceUrl,
@@ -160,21 +152,25 @@ async function createPrefetchHarness(options?: {
     fetch: makeFetch('bg'),
   });
 
-  const store = createContactsReadThroughStore({
-    core: env.core,
-    apiClient,
-    backgroundApiClient,
-    getCapabilities: options?.getCapabilities ?? env.ctx.getCapabilities,
-    onBackgroundError: (error) => {
-      backgroundErrors.push(error);
+  const stores = createMobileAppStores(
+    {
+      ...env.ctx,
+      apiClient,
+      backgroundApiClient,
+      getCapabilities: options?.getCapabilities ?? env.ctx.getCapabilities,
     },
-  });
-  const search = createOfflineSearchStore({ cache: env.cache });
+    {
+      onBackgroundError: (error) => {
+        backgroundErrors.push(error);
+      },
+    },
+  );
 
   return {
     env,
-    store,
-    search,
+    stores,
+    store: stores.contacts,
+    search: stores.search,
     fgRequests,
     bgRequests,
     backgroundErrors,
@@ -580,7 +576,14 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
     await pageEntered.promise;
     // Fence cnt_fenced_live mid-fetch without deleting its SQLite row (simulating e.g.
     // a fence-table overflow floor or an immediately restored row).
-    h.env.core.fences.fenceId('contacts', 'cnt_fenced_live');
+    h.stores.markSyncTombstones([
+      {
+        pillar: 'contacts',
+        resource_type: 'contact',
+        resource_id: 'cnt_fenced_live',
+        op: 'delete',
+      },
+    ]);
     pageGate.resolve();
 
     const res = await runPromise;
@@ -622,7 +625,9 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
       now: '2026-12-20T12:00:00.000Z',
     });
     await booksEntered.promise;
-    h.env.core.fences.fenceId('contacts', 'ab_1');
+    h.stores.markSyncTombstones([
+      { pillar: 'contacts', resource_type: 'address_book', resource_id: 'ab_1', op: 'delete' },
+    ]);
     booksGate.resolve();
 
     const bookFenceRes = await bookFenceRun;
@@ -900,12 +905,6 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
     );
 
     // Apply sync delta upsert updating row.etag on cnt_2 and cnt_3 while keeping stale detail_json readable offline.
-    const coordinator = createSyncReconcileCoordinator({
-      cache: h.env.core.cache,
-      queue: h.env.core.queue,
-      fences: h.env.core.fences,
-      storeDelegates: { contacts: h.store.reconcileSyncChanges },
-    });
     const syncChanges: StoreSyncChange[] = [
       {
         seq: 1,
@@ -926,7 +925,7 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
         etag: '"etag-3-v2"',
       },
     ];
-    await coordinator.reconcileSyncChanges(syncChanges);
+    await h.stores.reconcileSyncChanges(syncChanges);
 
     // Confirm precondition: cnt_2 has stale detail (detail.etag !== row.etag).
     const before2 = await h.store.readContact('cnt_2');
@@ -1072,13 +1071,7 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
       '"etag-3-old"',
       { now: '2026-12-20T10:00:00.000Z' },
     );
-    const coordinator = createSyncReconcileCoordinator({
-      cache: h.env.core.cache,
-      queue: h.env.core.queue,
-      fences: h.env.core.fences,
-      storeDelegates: { contacts: h.store.reconcileSyncChanges },
-    });
-    await coordinator.reconcileSyncChanges([
+    await h.stores.reconcileSyncChanges([
       {
         seq: 1,
         pillar: 'contacts',
@@ -1686,7 +1679,14 @@ describe('ContactsReadThroughStore — prefetchBackground (#1728)', () => {
       },
     });
     await p2Entered.promise;
-    h.env.core.fences.fenceId('contacts', 'cnt_2_fenced');
+    h.stores.markSyncTombstones([
+      {
+        pillar: 'contacts',
+        resource_type: 'contact',
+        resource_id: 'cnt_2_fenced',
+        op: 'delete',
+      },
+    ]);
     p2Gate.resolve();
     const contiguousRes = await contiguousPromise;
     expect(contiguousRes.status).toBe('completed');

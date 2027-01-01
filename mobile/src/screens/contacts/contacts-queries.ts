@@ -55,6 +55,7 @@ import {
   type ContactCachedItemInput,
   type DiskFullGuard,
 } from '@/storage';
+import { parseCacheValueEnvelope } from '@/stores';
 
 import {
   deleteAddressBookTrashItem,
@@ -497,17 +498,28 @@ export async function readCachedAddressBooksFromDb(cacheStore: CacheStore): Prom
     return [];
   }
   const stored = await cacheStore
-    .getValue<{ readonly books?: readonly AddressBook[] } | readonly AddressBook[]>(
-      CONTACTS_CACHED_ADDRESS_BOOKS_KEY,
-    )
+    .getValue<unknown>(CONTACTS_CACHED_ADDRESS_BOOKS_KEY)
     .catch(() => null);
-  if (Array.isArray(stored)) {
-    return [...stored];
-  }
-  if (stored && typeof stored === 'object' && 'books' in stored && Array.isArray(stored.books)) {
-    return [...stored.books];
-  }
-  return [];
+  const decoded = parseCacheValueEnvelope<AddressBook[]>(stored, {
+    validate: (value): value is AddressBook[] => Array.isArray(value),
+    fromLegacy: (raw) => {
+      if (
+        raw &&
+        typeof raw === 'object' &&
+        !Array.isArray(raw) &&
+        'books' in raw &&
+        Array.isArray((raw as { readonly books?: unknown }).books)
+      ) {
+        const record = raw as { readonly books: AddressBook[]; readonly cachedAt?: unknown };
+        return {
+          value: record.books,
+          cachedAt: typeof record.cachedAt === 'string' ? record.cachedAt : null,
+        };
+      }
+      return undefined;
+    },
+  });
+  return decoded ? [...decoded.value] : [];
 }
 
 export async function writeCachedContactGroupsToDb(
@@ -537,21 +549,38 @@ async function readCachedContactGroupsIfPresentFromDb(
     return null;
   }
   const stored = await cacheStore
-    .getValue<
-      | { readonly groupsByBook?: Readonly<Record<string, readonly GroupSummary[]>> }
-      | Readonly<Record<string, readonly GroupSummary[]>>
-    >(CONTACTS_CACHED_GROUPS_KEY)
+    .getValue<unknown>(CONTACTS_CACHED_GROUPS_KEY)
     .catch(() => null);
-  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+  const decoded = parseCacheValueEnvelope<Readonly<Record<string, readonly GroupSummary[]>>>(
+    stored,
+    {
+      validate: (value): value is Readonly<Record<string, readonly GroupSummary[]>> =>
+        Boolean(value && typeof value === 'object' && !Array.isArray(value)),
+      fromLegacy: (raw) => {
+        if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'groupsByBook' in raw) {
+          const record = raw as {
+            readonly groupsByBook?: unknown;
+            readonly cachedAt?: unknown;
+          };
+          if (
+            record.groupsByBook &&
+            typeof record.groupsByBook === 'object' &&
+            !Array.isArray(record.groupsByBook)
+          ) {
+            return {
+              value: record.groupsByBook as Readonly<Record<string, readonly GroupSummary[]>>,
+              cachedAt: typeof record.cachedAt === 'string' ? record.cachedAt : null,
+            };
+          }
+        }
+        return undefined;
+      },
+    },
+  );
+  if (!decoded) {
     return null;
   }
-  const rawMap: Readonly<Record<string, readonly GroupSummary[]>> | null =
-    'groupsByBook' in stored && stored.groupsByBook
-      ? (stored.groupsByBook as Readonly<Record<string, readonly GroupSummary[]>>)
-      : (stored as Readonly<Record<string, readonly GroupSummary[]>>);
-  if (!rawMap) {
-    return null;
-  }
+  const rawMap = decoded.value;
   const out: Record<string, GroupSummary[]> = {};
   if (books && books.length > 0) {
     for (const book of books) {
@@ -626,10 +655,20 @@ export async function readCachedContactsIndexFromDb(
   const groupId = options.scope.kind === 'group' ? options.scope.groupId : null;
   if (typeof cacheStore.getValue === 'function') {
     const stored = await cacheStore
-      .getValue<ContactsIndex>(contactsCachedIndexKey(scopeKey, options.sort, groupId))
+      .getValue<unknown>(contactsCachedIndexKey(scopeKey, options.sort, groupId))
       .catch(() => null);
-    if (stored && typeof stored.total_count === 'number' && Array.isArray(stored.sections)) {
-      return stored;
+    const decoded = parseCacheValueEnvelope<ContactsIndex>(stored, {
+      validate: (value): value is ContactsIndex =>
+        Boolean(
+          value &&
+            typeof value === 'object' &&
+            !Array.isArray(value) &&
+            typeof (value as { readonly total_count?: unknown }).total_count === 'number' &&
+            Array.isArray((value as { readonly sections?: unknown }).sections),
+        ),
+    });
+    if (decoded) {
+      return decoded.value;
     }
   }
 

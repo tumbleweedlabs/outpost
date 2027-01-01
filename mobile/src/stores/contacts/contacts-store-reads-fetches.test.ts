@@ -10,18 +10,18 @@ import {
   type GroupSummary,
 } from '../../contacts';
 import { CACHE_SCHEMA_VERSION } from '../../storage/cache-db';
+import type { MobileAppStores } from '../../core/runtime/app-stores';
 import {
   createDeferred,
   createStoreCoreTestContext,
   flushMicrotasks,
   type StoreCoreTestContext,
 } from '../core/test-harness';
-import { createOfflineSearchStore } from '../search';
+import { createMobileAppStores } from '../index';
 import {
   CONTACTS_CACHED_ADDRESS_BOOKS_KEY,
   CONTACTS_CACHED_GROUPS_KEY,
   contactsCachedIndexKey,
-  createContactsReadThroughStore,
   type ContactsReadThroughStore,
 } from './index';
 
@@ -104,8 +104,9 @@ function makeDiskFullError(): Error {
 
 interface ContactsStoreHarness {
   readonly env: StoreCoreTestContext;
+  readonly stores: MobileAppStores;
   readonly store: ContactsReadThroughStore;
-  readonly search: ReturnType<typeof createOfflineSearchStore>;
+  readonly search: MobileAppStores['search'];
   readonly fgRequests: string[];
   readonly bgRequests: string[];
   readonly backgroundErrors: unknown[];
@@ -149,11 +150,6 @@ async function createContactsStoreHarness(options?: {
       ...(options?.userId ? { userId: options.userId } : {}),
     },
     fetchImpl: makeFetch('fg'),
-    coreBundleOptions: {
-      onBackgroundError: (error) => {
-        backgroundErrors.push(error);
-      },
-    },
   });
   const apiClient = createOutpostClient({
     baseUrl: env.scope.instanceUrl,
@@ -166,20 +162,24 @@ async function createContactsStoreHarness(options?: {
     fetch: makeFetch('bg'),
   });
 
-  const store = createContactsReadThroughStore({
-    core: env.core,
-    apiClient,
-    backgroundApiClient,
-    onBackgroundError: (error) => {
-      backgroundErrors.push(error);
+  const stores = createMobileAppStores(
+    {
+      ...env.ctx,
+      apiClient,
+      backgroundApiClient,
     },
-  });
-  const search = createOfflineSearchStore({ cache: env.cache });
+    {
+      onBackgroundError: (error) => {
+        backgroundErrors.push(error);
+      },
+    },
+  );
 
   return {
     env,
-    store,
-    search,
+    stores,
+    store: stores.contacts,
+    search: stores.search,
     fgRequests,
     bgRequests,
     backgroundErrors,
@@ -219,7 +219,7 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
     });
 
     it('fetches paginated Address Books, caches canonical envelope, filters fenced book IDs on write while returning raw server books', async () => {
-      const { env, store, fgRequests, bgRequests, setHandler } = await setup();
+      const { stores, store, fgRequests, bgRequests, setHandler } = await setup();
       const book1 = makeBook({ id: 'ab_1', name: 'Personal' });
       const book2 = makeBook({ id: 'ab_2', name: 'Work' });
       const gate = createDeferred<void>();
@@ -244,7 +244,9 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
 
       const pending = store.fetchAddressBooks({ client: 'background' });
       // Fence book2 while fetchAddressBooks is still in flight.
-      env.core.fences.fenceId('contacts', 'ab_2');
+      stores.markSyncTombstones([
+        { pillar: 'contacts', resource_type: 'address_book', resource_id: 'ab_2', op: 'delete' },
+      ]);
       gate.resolve();
 
       const res = await pending;
@@ -343,7 +345,7 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       });
 
       const pending = store.fetchGroups([book1, book2]);
-      env.core.fences.fenceId('contacts', 'grp_fenced');
+      await store.removeGroup('grp_fenced');
       gate.resolve();
 
       const partial = await pending;
@@ -415,9 +417,15 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       });
 
       // Record older fences on both grp_1_new and grp_2_keep BEFORE fetchGroups captures its token.
-      const tokenBeforeFences = env.core.fences.captureFetchToken();
-      env.core.fences.fenceId('contacts', 'grp_1_new');
-      env.core.fences.fenceId('contacts', 'grp_2_keep');
+      const tokenBeforeFences = store.captureFenceToken();
+      await store.removeGroup('grp_1_new');
+      await store.removeGroup('grp_2_keep');
+
+      // Seed cached groups for both books after removeGroup prunes cache_values.
+      await env.cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
+        data: { ab_1: [], ab_2: [g2Keep, g2Removed] },
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
 
       const gate = createDeferred<void>();
       setHandler(async (url) => {
@@ -451,13 +459,19 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
         ab_2: [g2Keep],
       });
       // Older fence on succeeded book's grp_1_new WAS superseded.
-      expect(env.core.fences.isIdFenced('contacts', 'grp_1_new', tokenBeforeFences)).toBe(false);
+      const probeGrp1 = await store.projectGroupMembership('grp_1_new', ['__probe__'], 'remove', {
+        fetchToken: tokenBeforeFences,
+      });
+      expect(probeGrp1.droppedByFence).toBe(false);
       // Older fence on failed book's grp_2_keep MUST NOT be superseded!
-      expect(env.core.fences.isIdFenced('contacts', 'grp_2_keep', tokenBeforeFences)).toBe(true);
+      const probeGrp2 = await store.projectGroupMembership('grp_2_keep', ['__probe__'], 'remove', {
+        fetchToken: tokenBeforeFences,
+      });
+      expect(probeGrp2.droppedByFence).toBe(true);
     });
 
     it('fetchIndex caches A-Z index and skips cache write if target book or group is fenced', async () => {
-      const { env, store, setHandler } = await setup();
+      const { stores, store, setHandler } = await setup();
       const idx: ContactsIndex = {
         total_count: 3,
         sections: [{ letter: 'A', count: 3, offset: 0, start_cursor: 'cur_a' }],
@@ -477,7 +491,7 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
         scope: { kind: 'group', bookId: 'ab_1', groupId: 'grp_1' },
         sort: 'first',
       });
-      env.core.fences.fenceId('contacts', 'grp_1');
+      await store.removeGroup('grp_1');
       gate.resolve();
       const fencedRes = await pendingFenced;
       expect(fencedRes.data).toEqual(idx);
@@ -492,7 +506,14 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       ).toEqual({ total_count: 0, sections: [] });
 
       // Fence target book -> write skipped as well.
-      env.core.fences.fenceId('contacts', 'ab_fenced');
+      stores.markSyncTombstones([
+        {
+          pillar: 'contacts',
+          resource_type: 'address_book',
+          resource_id: 'ab_fenced',
+          op: 'delete',
+        },
+      ]);
       setHandler(() => jsonResponse(idx));
       const bookFencedRes = await store.fetchIndex({
         scope: { kind: 'book', bookId: 'ab_fenced' },
@@ -510,7 +531,9 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
         scope: { kind: 'book', bookId: 'ab_2' },
         sort: 'last',
       });
-      env.core.fences.fenceId('contacts', 'ab_2');
+      stores.markSyncTombstones([
+        { pillar: 'contacts', resource_type: 'address_book', resource_id: 'ab_2', op: 'delete' },
+      ]);
       bookGate.resolve();
       const bookRes = await pendingBookFenced;
       expect(bookRes.cacheCommitted).toBe(false);
@@ -728,7 +751,7 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
 
   describe('fetchPage atomic bulk + FTS5 hydration, detail/search preservation & fences', () => {
     it('strips cache: cursors before hitting Instance, returns raw items while filtering fenced contactId/addressBookId/groupId on write', async () => {
-      const { env, store, fgRequests, setHandler } = await setup();
+      const { stores, store, fgRequests, setHandler } = await setup();
       const c1 = makeContactSummary({ id: 'cnt_1', address_book_id: 'ab_1' });
       const cFenced = makeContactSummary({ id: 'cnt_fenced', address_book_id: 'ab_1' });
       const cFencedBook = makeContactSummary({ id: 'cnt_in_dead_book', address_book_id: 'ab_dead' });
@@ -748,8 +771,15 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
         cursor: 'cache:50',
         limit: 25,
       });
-      env.core.fences.fenceId('contacts', 'cnt_fenced');
-      env.core.fences.fenceId('contacts', 'ab_dead');
+      stores.markSyncTombstones([
+        { pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_fenced', op: 'delete' },
+        {
+          pillar: 'contacts',
+          resource_type: 'address_book',
+          resource_id: 'ab_dead',
+          op: 'delete',
+        },
+      ]);
       gate.resolve();
 
       const res = await pending;
@@ -781,7 +811,7 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
         scope: { kind: 'group', bookId: 'ab_1', groupId: 'grp_dead' },
         sort: 'first',
       });
-      env.core.fences.fenceId('contacts', 'grp_dead');
+      await store.removeGroup('grp_dead');
       grpGate.resolve();
       const grpRes = await pendingGrp;
       expect(grpRes.data.items.map((c) => c.id)).toEqual(['cnt_grp_only']);
@@ -937,7 +967,7 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
 
   describe('fetchContactDetail & HTTP 404 atomic cascade, escaped LIKE & fences', () => {
     it('upserts full detail, resets group_ids_json on book change, and skips write if fenced', async () => {
-      const { env, store, search, setHandler } = await setup();
+      const { stores, store, search, setHandler } = await setup();
 
       // Seed cnt_1 in ab_1 with group grp_1.
       setHandler(() =>
@@ -993,7 +1023,9 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
         );
       });
       const pending = store.fetchContactDetail({ contactId: 'cnt_fenced' });
-      env.core.fences.fenceId('contacts', 'cnt_fenced');
+      stores.markSyncTombstones([
+        { pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_fenced', op: 'delete' },
+      ]);
       gate.resolve();
       const fencedRes = await pending;
       expect(fencedRes.cacheCommitted).toBe(false);
@@ -1191,10 +1223,11 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       const c2 = makeContactSummary({ id: 'cnt_bg_after', address_book_id: 'ab_1' });
       setHandler(() => jsonResponse({ items: [c1], has_more: false, next_cursor: null }));
 
-      // Hold the write lane open with an active write so teardown must wait for it before storage.close().
+      // Hold SQLite open with an active transaction so the queued backgroundCacheWrite
+      // cannot finish before teardown begins and teardown must drain strictly before storage.close().
       const activeWriteEntered = createDeferred<void>();
       const releaseActiveWrite = createDeferred<void>();
-      const activeWrite = env.core.queue.enqueue('contacts:list', async () => {
+      const activeWrite = env.cache.withTransaction(async () => {
         env.events.push('write:start');
         activeWriteEntered.resolve();
         await releaseActiveWrite.promise;
@@ -1258,7 +1291,7 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect((await store.readContact('cnt_1'))?.contactId).toBe('cnt_1');
 
       // 2. Per-run DiskFullGuard: trips on first SQLITE_FULL and skips subsequent writes on that guard.
-      const perRunGuard = env.core.createDiskFullGuard();
+      const perRunGuard = env.ctx.createDiskFullGuard();
       setHandler(() => jsonResponse({ items: [c2], has_more: false, next_cursor: null }));
       env.sqlite.failNextTransaction(makeDiskFullError());
       const tripped = await store.fetchPage({
@@ -1282,7 +1315,7 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect(await store.readContact('cnt_3')).toBeNull();
 
       // Fresh guard commits cleanly once space returns.
-      const freshGuard = env.core.createDiskFullGuard();
+      const freshGuard = env.ctx.createDiskFullGuard();
       const freshRes = await store.fetchPage({
         scope: { kind: 'all' },
         sort: 'first',

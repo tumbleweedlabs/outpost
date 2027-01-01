@@ -727,14 +727,34 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         { stores },
       );
 
-      // Only the unchanged-parent mail message and surviving contact remain indexed.
+      // Only the unchanged-parent mail message remains indexed; moved contact updated in place
+      // from ab_1 -> ab_2 (resetting groupIds) while deleted contact & deleted book were evicted.
       expect((await searchMailOffline(store, 'alpha')).map((h) => h.messageId)).toEqual([
         'msg_keep_flag_toggle',
       ]);
       const remainingContacts = await searchContactsOffline(store, 'alpha');
-      expect(remainingContacts.map((c) => c.contactId)).toEqual(['cnt_group_member']);
-      expect(remainingContacts[0]?.groupIds).toEqual(['grp_keep']);
+      expect(remainingContacts.map((c) => c.contactId).sort()).toEqual([
+        'cnt_group_member',
+        'cnt_move_me',
+      ]);
+      const stayingContact = remainingContacts.find((c) => c.contactId === 'cnt_group_member');
+      const movedContact = remainingContacts.find((c) => c.contactId === 'cnt_move_me');
+      expect(stayingContact?.addressBookId).toBe('ab_1');
+      expect(stayingContact?.groupIds).toEqual(['grp_keep']);
+      expect(movedContact?.addressBookId).toBe('ab_2');
+      expect(movedContact?.groupIds).toEqual([]);
+      expect(
+        (await searchContactsOffline(store, 'alpha', { addressBookId: 'ab_1' })).map(
+          (c) => c.contactId,
+        ),
+      ).toEqual(['cnt_group_member']);
+      expect(
+        (await searchContactsOffline(store, 'alpha', { addressBookId: 'ab_2' })).map(
+          (c) => c.contactId,
+        ),
+      ).toEqual(['cnt_move_me']);
       expect(await searchContactsOffline(store, 'alpha', { groupId: 'grp_doomed' })).toEqual([]);
+      expect(await searchContactsOffline(store, 'alpha', { groupId: 'grp_1' })).toEqual([]);
 
       // Deleted items were also pruned from recently opened items.
       expect((await listRecentOpenedItems(store)).map((i) => i.itemId)).toEqual([
