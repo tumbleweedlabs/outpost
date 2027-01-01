@@ -885,6 +885,7 @@ export interface NoteOverlayComponentProps {
 export interface DriveOverlayComponentProps {
   readonly item: OverlayDriveItem;
   readonly apiClient?: OutpostApiClient | null;
+  readonly driveStore?: DriveReadThroughStore | null;
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly showHidden?: boolean;
@@ -1173,6 +1174,7 @@ function LazyNoteOverlayHost({
         <LazyDrivePane
           item={resolvedState.item}
           apiClient={apiClient}
+          driveStore={driveStore}
           cacheStore={cacheStore}
           isOffline={isOffline}
           showHidden={resolvedState.showHidden}
@@ -1419,6 +1421,7 @@ function LazyDriveOverlayHost({
         <LazyDrivePane
           item={resolvedState.item}
           apiClient={apiClient}
+          driveStore={driveStore}
           cacheStore={cacheStore}
           isOffline={isOffline}
           showHidden={resolvedState.showHidden}

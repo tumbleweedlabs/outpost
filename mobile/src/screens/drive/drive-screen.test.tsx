@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { createOutpostClient, type components } from '@outpost/api-client';
+import { createOutpostClient, type OutpostApiClient, type components } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import * as GestureHandler from 'react-native-gesture-handler';
@@ -17,6 +17,7 @@ import {
   type ActiveWorkspace,
   type MobileWorkspaceRuntime,
 } from '@/core';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
 
 import {
   DRIVE_PENDING_ACTIONS,
@@ -26,6 +27,7 @@ import {
   type PendingChangesEngine,
 } from '@/queue';
 import {
+  createDiskFullGuard,
   createDurableAvailableOfflineStore,
   openCacheDatabase,
   openDurableDatabase,
@@ -34,6 +36,7 @@ import {
   type DurableStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider, type SurfaceStyle } from '@/theme';
 
@@ -387,6 +390,55 @@ describe('DriveScreen (live Drive browser)', () => {
   let cacheStore: CacheStore;
   let durableStore: DurableStore;
   let queryClient: QueryClient;
+  const storeTeardowns: (() => Promise<void>)[] = [];
+
+  const defaultTestAuthState = {
+    status: 'signed_in' as const,
+    instanceUrl: 'https://outpost.example.test',
+    familyId: 'fam_ds',
+    userId: 'usr_1',
+    protocolStatus: 'compatible' as const,
+    capabilities: [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+  };
+
+  function createDriveScreenStores(apiClient: OutpostApiClient | null) {
+    const fallbackClient =
+      apiClient ??
+      ({
+        GET: async () => {
+          throw new Error('Offline DriveScreen test must not call network');
+        },
+      } as unknown as OutpostApiClient);
+    const teardowns = new Set<SessionTeardownCallback>();
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_ds', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient: fallbackClient,
+      backgroundApiClient: fallbackClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'test-token',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+    });
+    storeTeardowns.push(async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      teardowns.clear();
+    });
+    return stores;
+  }
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -406,6 +458,9 @@ describe('DriveScreen (live Drive browser)', () => {
     onlineManager.setOnline(true);
     resetDriveExtensions();
     resetDrivePreviewRenderers();
+    while (storeTeardowns.length > 0) {
+      await storeTeardowns.pop()!();
+    }
     await cacheStore.close();
     await durableStore.close();
     await rm(tempDir, { recursive: true, force: true });
@@ -478,17 +533,20 @@ describe('DriveScreen (live Drive browser)', () => {
         <ToastHost />
       </DrivePreviewEnvProvider>
     );
+    const effectiveRuntime =
+      workspaceRuntime ??
+      createStaticWorkspaceRuntime({
+        queryClient,
+        authState: defaultTestAuthState,
+        activeWorkspace: {
+          stores: createDriveScreenStores(props.apiClient ?? null),
+        },
+      });
     const view = await render(
       <SafeAreaProvider initialMetrics={metrics}>
         <QueryClientProvider client={queryClient}>
           <ThemeProvider initialMode="light">
-            {workspaceRuntime ? (
-              <WorkspaceRuntimeProvider runtime={workspaceRuntime}>
-                {inner}
-              </WorkspaceRuntimeProvider>
-            ) : (
-              inner
-            )}
+            <WorkspaceRuntimeProvider runtime={effectiveRuntime}>{inner}</WorkspaceRuntimeProvider>
           </ThemeProvider>
         </QueryClientProvider>
       </SafeAreaProvider>,
@@ -1194,21 +1252,30 @@ describe('DriveScreen (live Drive browser)', () => {
         pageParams: [null],
       });
 
+      const replayRuntime = createStaticWorkspaceRuntime({
+        queryClient,
+        authState: defaultTestAuthState,
+        activeWorkspace: {
+          stores: createDriveScreenStores(server.apiClient),
+        },
+      });
       const renderTree = (offline: boolean) => (
         <SafeAreaProvider initialMetrics={metrics}>
           <QueryClientProvider client={queryClient}>
             <ThemeProvider initialMode="light">
-              <DrivePreviewEnvProvider value={previewEnv}>
-                <DriveScreen
-                  apiClient={server.apiClient}
-                  cacheStore={cacheStore}
-                  availableOffline={controller}
-                  queueEngine={queueEngine}
-                  isOffline={offline}
-                  jobPollIntervalMs={10}
-                />
-                <ToastHost />
-              </DrivePreviewEnvProvider>
+              <WorkspaceRuntimeProvider runtime={replayRuntime}>
+                <DrivePreviewEnvProvider value={previewEnv}>
+                  <DriveScreen
+                    apiClient={server.apiClient}
+                    cacheStore={cacheStore}
+                    availableOffline={controller}
+                    queueEngine={queueEngine}
+                    isOffline={offline}
+                    jobPollIntervalMs={10}
+                  />
+                  <ToastHost />
+                </DrivePreviewEnvProvider>
+              </WorkspaceRuntimeProvider>
             </ThemeProvider>
           </QueryClientProvider>
         </SafeAreaProvider>
@@ -1361,6 +1428,7 @@ describe('DriveScreen (live Drive browser)', () => {
     };
     const workspaceRuntime = createStaticWorkspaceRuntime({
       activeWorkspace: {
+        stores: createDriveScreenStores(server.apiClient),
         syncEngine: syncEngine as unknown as ActiveWorkspace['syncEngine'],
         queueEngine: queueEngine as unknown as ActiveWorkspace['queueEngine'],
       },

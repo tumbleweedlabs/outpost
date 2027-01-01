@@ -2,14 +2,26 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { createOutpostClient, type components } from '@outpost/api-client';
+import { createOutpostClient, type OutpostApiClient, type components } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import type React from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '@/core';
-import { openCacheDatabase, upsertDriveItemsFromListing, type CacheStore } from '@/storage';
+import {
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type CreateStaticWorkspaceRuntimeOptions,
+} from '@/core';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
+import {
+  createDiskFullGuard,
+  openCacheDatabase,
+  upsertDriveItemsFromListing,
+  type CacheStore,
+} from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { ThemeProvider } from '@/theme';
 
 import { DriveFilePickerSheet } from './DriveFilePickerSheet';
@@ -128,6 +140,73 @@ const SAFE_AREA_METRICS = {
 describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
   let dir: string;
   let cacheStore: CacheStore;
+  const storeTeardowns: (() => Promise<void>)[] = [];
+
+  function createPickerRuntime(
+    apiClient: OutpostApiClient | null,
+    extra: CreateStaticWorkspaceRuntimeOptions = {},
+  ) {
+    const fallbackClient =
+      apiClient ??
+      ({
+        GET: async () => {
+          throw new Error('Offline picker test must not call network');
+        },
+      } as unknown as OutpostApiClient);
+    const teardowns = new Set<SessionTeardownCallback>();
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_p', userId: 'usr_p' },
+      storage: { cache: cacheStore },
+      apiClient: fallbackClient,
+      backgroundApiClient: fallbackClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'tok_p',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+    });
+    storeTeardowns.push(async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      teardowns.clear();
+    });
+    return createStaticWorkspaceRuntime({
+      ...extra,
+      activeWorkspace: {
+        stores,
+        ...extra.activeWorkspace,
+      },
+    });
+  }
+
+  function renderWithStores(
+    queryClient: QueryClient,
+    apiClient: OutpostApiClient | null,
+    element: React.ReactElement,
+    runtimeOptions?: CreateStaticWorkspaceRuntimeOptions,
+  ) {
+    const runtime = createPickerRuntime(apiClient, runtimeOptions);
+    return render(
+      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+        <ThemeProvider initialMode="light">
+          <WorkspaceRuntimeProvider runtime={runtime}>
+            <QueryClientProvider client={queryClient}>{element}</QueryClientProvider>
+          </WorkspaceRuntimeProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+  }
 
   beforeEach(async () => {
     clearDrivePickerMemory();
@@ -143,6 +222,9 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
   afterEach(async () => {
     onlineManager.setOnline(true);
     clearDrivePickerMemory();
+    while (storeTeardowns.length > 0) {
+      await storeTeardowns.pop()!();
+    }
     await cacheStore.close();
     await rm(dir, { recursive: true, force: true });
   });
@@ -154,25 +236,21 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     });
     const onConfirm = jest.fn();
 
-    const first = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFolderPickerSheet
-              visible
-              title="Save to Drive"
-              confirmLabel="Save"
-              apiClient={apiClient}
-              cacheStore={cacheStore}
-              showHidden={false}
-              rememberLastDestination
-              memoryKey="mail-save-to-drive"
-              onConfirm={onConfirm}
-              onDismiss={() => undefined}
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const first = await renderWithStores(
+      queryClient,
+      apiClient,
+      <DriveFolderPickerSheet
+        visible
+        title="Save to Drive"
+        confirmLabel="Save"
+        apiClient={apiClient}
+        cacheStore={cacheStore}
+        showHidden={false}
+        rememberLastDestination
+        memoryKey="mail-save-to-drive"
+        onConfirm={onConfirm}
+        onDismiss={() => undefined}
+      />,
     );
 
     await fireEvent.press(await screen.findByTestId('drive-folder-picker-folder-fld_projects'));
@@ -185,25 +263,21 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     // Even after clearing in-memory state (simulating app restart), cacheStore restores Invoices!
     clearDrivePickerMemory();
     const onConfirm2 = jest.fn();
-    const second = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFolderPickerSheet
-              visible
-              title="Save to Drive"
-              confirmLabel="Save"
-              apiClient={apiClient}
-              cacheStore={cacheStore}
-              showHidden={false}
-              rememberLastDestination
-              memoryKey="mail-save-to-drive"
-              onConfirm={onConfirm2}
-              onDismiss={() => undefined}
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const second = await renderWithStores(
+      queryClient,
+      apiClient,
+      <DriveFolderPickerSheet
+        visible
+        title="Save to Drive"
+        confirmLabel="Save"
+        apiClient={apiClient}
+        cacheStore={cacheStore}
+        showHidden={false}
+        rememberLastDestination
+        memoryKey="mail-save-to-drive"
+        onConfirm={onConfirm2}
+        onDismiss={() => undefined}
+      />,
     );
 
     await waitFor(() =>
@@ -222,21 +296,17 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     });
     const onConfirm = jest.fn();
 
-    const view = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFilePickerSheet
-              visible
-              apiClient={apiClient}
-              cacheStore={cacheStore}
-              maxFileBytes={25 * 1024 * 1024}
-              onConfirm={onConfirm}
-              onDismiss={() => undefined}
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const view = await renderWithStores(
+      queryClient,
+      apiClient,
+      <DriveFilePickerSheet
+        visible
+        apiClient={apiClient}
+        cacheStore={cacheStore}
+        maxFileBytes={25 * 1024 * 1024}
+        onConfirm={onConfirm}
+        onDismiss={() => undefined}
+      />,
     );
 
     expect(await screen.findByText('Receipt.pdf')).toBeTruthy();
@@ -270,21 +340,17 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     });
     const onConfirm = jest.fn();
 
-    const view = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFilePickerSheet
-              visible
-              apiClient={null}
-              cacheStore={cacheStore}
-              isOffline
-              onConfirm={onConfirm}
-              onDismiss={() => undefined}
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const view = await renderWithStores(
+      queryClient,
+      null,
+      <DriveFilePickerSheet
+        visible
+        apiClient={null}
+        cacheStore={cacheStore}
+        isOffline
+        onConfirm={onConfirm}
+        onDismiss={() => undefined}
+      />,
     );
 
     expect(await screen.findByText('BoardingPass.pdf')).toBeTruthy();
@@ -302,25 +368,21 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     });
     const onConfirm = jest.fn();
 
-    const view = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFolderPickerSheet
-              visible
-              title="Save receipt.pdf to Drive"
-              confirmLabel="Save"
-              apiClient={apiClient}
-              cacheStore={cacheStore}
-              rememberLastDestination
-              memoryKey="mail-save-to-drive"
-              onConfirm={onConfirm}
-              onDismiss={() => undefined}
-              testID="mail-save-to-drive-picker"
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const view = await renderWithStores(
+      queryClient,
+      apiClient,
+      <DriveFolderPickerSheet
+        visible
+        title="Save receipt.pdf to Drive"
+        confirmLabel="Save"
+        apiClient={apiClient}
+        cacheStore={cacheStore}
+        rememberLastDestination
+        memoryKey="mail-save-to-drive"
+        onConfirm={onConfirm}
+        onDismiss={() => undefined}
+        testID="mail-save-to-drive-picker"
+      />,
     );
 
     // Navigate into Projects, then open inline New folder.
@@ -379,21 +441,17 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     });
 
     // Offline / null client disables New folder cleanly.
-    const offlineView = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFolderPickerSheet
-              visible
-              title="Move item"
-              confirmLabel="Move"
-              apiClient={null}
-              onConfirm={() => undefined}
-              onDismiss={() => undefined}
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const offlineView = await renderWithStores(
+      queryClient,
+      null,
+      <DriveFolderPickerSheet
+        visible
+        title="Move item"
+        confirmLabel="Move"
+        apiClient={null}
+        onConfirm={() => undefined}
+        onDismiss={() => undefined}
+      />,
     );
     expect(
       screen.getByTestId('drive-folder-picker-new-folder-button').props.accessibilityState
@@ -405,21 +463,17 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     const { apiClient } = createFakeDriveClient({
       failCreateFolderMessage: 'A folder with this name already exists.',
     });
-    const errorView = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFolderPickerSheet
-              visible
-              title="Move item"
-              confirmLabel="Move"
-              apiClient={apiClient}
-              onConfirm={() => undefined}
-              onDismiss={() => undefined}
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const errorView = await renderWithStores(
+      queryClient,
+      apiClient,
+      <DriveFolderPickerSheet
+        visible
+        title="Move item"
+        confirmLabel="Move"
+        apiClient={apiClient}
+        onConfirm={() => undefined}
+        onDismiss={() => undefined}
+      />,
     );
 
     await fireEvent.press(screen.getByTestId('drive-folder-picker-new-folder-button'));
@@ -445,26 +499,18 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
 
     // 1. Live apiClient + reachability 'offline' disables New folder cleanly.
     const { apiClient: liveClient } = createFakeDriveClient();
-    const offlineRuntime = createStaticWorkspaceRuntime({
-      reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
-    });
-    const offlineReachView = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <WorkspaceRuntimeProvider runtime={offlineRuntime}>
-              <DriveFolderPickerSheet
-                visible
-                title="Save to Drive"
-                confirmLabel="Save"
-                apiClient={liveClient}
-                onConfirm={() => undefined}
-                onDismiss={() => undefined}
-              />
-            </WorkspaceRuntimeProvider>
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const offlineReachView = await renderWithStores(
+      queryClient,
+      liveClient,
+      <DriveFolderPickerSheet
+        visible
+        title="Save to Drive"
+        confirmLabel="Save"
+        apiClient={liveClient}
+        onConfirm={() => undefined}
+        onDismiss={() => undefined}
+      />,
+      { reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' } },
     );
     expect(
       screen.getByTestId('drive-folder-picker-new-folder-button').props.accessibilityState
@@ -481,21 +527,17 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
       holdCreateFolder: () => createGate,
     });
 
-    const view = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFolderPickerSheet
-              visible
-              title="Move item"
-              confirmLabel="Move"
-              apiClient={heldClient}
-              onConfirm={() => undefined}
-              onDismiss={() => undefined}
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const view = await renderWithStores(
+      queryClient,
+      heldClient,
+      <DriveFolderPickerSheet
+        visible
+        title="Move item"
+        confirmLabel="Move"
+        apiClient={heldClient}
+        onConfirm={() => undefined}
+        onDismiss={() => undefined}
+      />,
     );
 
     await fireEvent.press(await screen.findByTestId('drive-folder-picker-folder-fld_projects'));
@@ -537,20 +579,16 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
       defaultOptions: { queries: { retry: false } },
     });
 
-    const view = await render(
-      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-        <ThemeProvider initialMode="light">
-          <QueryClientProvider client={queryClient}>
-            <DriveFilePickerSheet
-              visible
-              apiClient={apiClient}
-              cacheStore={cacheStore}
-              onConfirm={() => undefined}
-              onDismiss={() => undefined}
-            />
-          </QueryClientProvider>
-        </ThemeProvider>
-      </SafeAreaProvider>,
+    const view = await renderWithStores(
+      queryClient,
+      apiClient,
+      <DriveFilePickerSheet
+        visible
+        apiClient={apiClient}
+        cacheStore={cacheStore}
+        onConfirm={() => undefined}
+        onDismiss={() => undefined}
+      />,
     );
 
     expect(await screen.findByText('Receipt.pdf')).toBeTruthy();
