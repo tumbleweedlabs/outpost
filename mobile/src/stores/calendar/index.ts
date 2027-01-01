@@ -17,6 +17,23 @@ export {
 export { type CalendarNameLookup } from './calendar-sql-writes';
 
 export {
+  createCalendarSyncReconcileDelegate,
+  reconcileCalendarSyncChangeInTx,
+  type CalendarOnlineSearchHitInput,
+  type CalendarProjectionsReconcileDeps,
+  type EvictCalendarCalendarsOptions,
+  type EvictCalendarCalendarsResult,
+  type EvictCalendarEventsOptions,
+  type EvictCalendarEventsResult,
+  type IngestCalendarSearchHitsOptions,
+  type IngestCalendarSearchHitsResult,
+  type UpsertCachedEventDocumentsOptions,
+  type UpsertCachedEventDocumentsResult,
+  type UpsertCachedOccurrencesOptions,
+  type UpsertCachedOccurrencesResult,
+} from './calendar-projections-reconcile';
+
+export {
   BATCHED_BIRTHDAY_PAGE_LIMIT,
   BATCHED_OCCURRENCE_PAGE_LIMIT,
   CALENDAR_CACHED_BIRTHDAYS_KEY,
