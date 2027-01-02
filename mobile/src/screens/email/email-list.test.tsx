@@ -9,6 +9,7 @@ import { Animated, Dimensions, PanResponder, StyleSheet } from 'react-native';
 import * as GestureHandler from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
 import {
   clearAuthorizedImageCache,
   createStaticWorkspaceRuntime,
@@ -17,6 +18,9 @@ import {
   type ActiveWorkspace,
   type AuthSessionState,
 } from '@/core';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
+import { prepareMailHtmlDocument, type MailMessageHtmlResource } from '@/mail';
+import type { CachedSafeMailHtmlDocument } from '@/mail/domain';
 import {
   AppShell,
   resetComposerBus,
@@ -37,10 +41,10 @@ import {
   hydrateQueryClientFromCache,
   openCacheDatabase,
   openDurableDatabase,
-  searchMailOffline,
-  upsertCachedMailConversations,
+  type CacheStore,
 } from '@/storage';
 import { createNodeBinaryFileStore, createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createDiskFullGuard, createMobileAppStores } from '@/stores';
 import {
   createInstanceReachabilityTracker,
   type SyncEngineEvent,
@@ -64,7 +68,6 @@ import {
   chunkSenderPhotoRequests,
   followUpDrawerBadge,
   groupEmailListItems,
-  hydrateMailListIntoSearchIndex,
   indexSenderPhotos,
   invalidateMailSenderPhotos,
   isPinnedFirstSelection,
@@ -196,6 +199,47 @@ function makeMessage(overrides: Partial<MailMessageSummary> = {}): MailMessageSu
     has_attachments: false,
     has_html: true,
     ...overrides,
+  };
+}
+
+function createRealMailStores(
+  cacheStore: CacheStore,
+  apiClient: OutpostApiClient = {
+    GET: async () => {
+      throw new Error('Unexpected network GET in offline mail store test');
+    },
+  } as unknown as OutpostApiClient,
+) {
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
+    scope: { instanceUrl: 'https://mail.outpost.test', familyId: 'fam_mail', userId: 'usr_mail' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+    httpTransport: {
+      instanceUrl: 'https://mail.outpost.test',
+      getAccessToken: () => null,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+  });
+  return {
+    stores,
+    teardown: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      teardowns.clear();
+    },
   };
 }
 
@@ -843,11 +887,10 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
       driver: createNodeSqliteDriver(),
       dbPath: ':memory:',
     });
+    const { stores, teardown } = createRealMailStores(cache);
     try {
-      await hydrateMailListIntoSearchIndex(cache, {
-        mode: 'grouped',
-        folderId: 'mfl_inbox_1',
-        conversations: [
+      await stores.mail.upsertSearchFromConversations(
+        [
           makeConversation({
             id: 'thr_fts_1',
             latest_message_id: 'msg_fts_1',
@@ -855,26 +898,25 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
             snippet: 'Virtualization checklist attached',
           }),
         ],
-      });
-      await hydrateMailListIntoSearchIndex(cache, {
-        mode: 'flat',
-        folderId: 'mfl_inbox_1',
-        messages: [
-          makeMessage({
-            id: 'msg_fts_2',
-            thread_id: 'thr_fts_2',
-            subject: 'Invoice #9042 Paid',
-            snippet: 'Thank you for your payment',
-          }),
-        ],
-      });
+        { folderId: 'mfl_inbox_1' },
+      );
+      await stores.mail.upsertSearchFromMessages([
+        makeMessage({
+          id: 'msg_fts_2',
+          thread_id: 'thr_fts_2',
+          folder_id: 'mfl_inbox_1',
+          subject: 'Invoice #9042 Paid',
+          snippet: 'Thank you for your payment',
+        }),
+      ]);
 
-      const hits1 = await searchMailOffline(cache, 'Architecture');
+      const hits1 = await stores.search.searchMail('Architecture');
       expect(hits1.map((h) => h.messageId)).toEqual(['msg_fts_1']);
 
-      const hits2 = await searchMailOffline(cache, '9042');
+      const hits2 = await stores.search.searchMail('9042');
       expect(hits2.map((h) => h.messageId)).toEqual(['msg_fts_2']);
     } finally {
+      await teardown();
       await cache.close();
     }
   });
@@ -1919,11 +1961,12 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
     await queueEngine.start();
 
     const apiClient = createMockMailApiClient({ grouping: true });
+    const { stores, teardown } = createRealMailStores(cache, apiClient);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
 
-    const view = await render(
+    const renderScreen = (offline: boolean) => (
       <QueryClientProvider client={queryClient}>
         <SafeAreaProvider
           initialMetrics={{
@@ -1937,14 +1980,17 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
                 apiClient={apiClient}
                 queueEngine={queueEngine}
                 cacheStore={cache}
+                mailStore={stores.mail}
                 queryClient={queryClient}
-                isOffline
+                isOffline={offline}
               />
             </AppShell>
           </ThemeProvider>
         </SafeAreaProvider>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
+
+    const view = await render(renderScreen(false));
 
     try {
       await waitFor(() => {
@@ -1959,11 +2005,14 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
       expect(screen.getByTestId('email-section-header-pinned')).toBeTruthy();
       expect(screen.getByTestId('email-thread-draft-card-thr_live_1')).toBeTruthy();
 
-      // FTS5 index populated during live hydration
+      // FTS5 index populated during live hydration via stores.mail
       await waitFor(async () => {
-        const hits = await searchMailOffline(cache, 'Grouped');
+        const hits = await stores.search.searchMail('Grouped');
         expect(hits.map((h) => h.messageId)).toEqual(['msg_live_1']);
       });
+
+      // Transition offline so swipe enqueues explicit message_ids + absolute mark_read in Pending Changes
+      await view.rerender(renderScreen(true));
 
       // Swipe right (full swipe past proportional commit threshold starting outside 20pt left bezel) -> enqueues explicit message_ids + absolute mark_read
       await simulateRowPan('email-swipe-pan-thr_live_1', {
@@ -1983,6 +2032,7 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
       queryClient.clear();
       await queueEngine.stop();
       reachability.dispose();
+      await teardown();
       await durable.close();
       await cache.close();
     }
@@ -3123,6 +3173,340 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
     }
   });
 
+  it('routes both cached and live HTML + plain-text detail paths in single-message Print through stores.mail', async () => {
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+    const driver = createNodeSqliteDriver();
+    const { store: cache } = await openCacheDatabase({ driver, dbPath: ':memory:' });
+    const onPrint = jest.fn(async () => undefined);
+    const htmlFetchCalls: string[] = [];
+    const detailFetchCalls: string[] = [];
+
+    const accounts = [
+      {
+        id: 'mac_1',
+        name: 'Work',
+        email: 'andrew@outpost.example',
+        state: 'ready',
+        color: '#2563EB',
+        include_in_all_inboxes: true,
+      },
+    ] as unknown as mailQueries.MailAccountResource[];
+    const folders = [
+      {
+        id: 'mfl_inbox',
+        account_id: 'mac_1',
+        display_name: 'INBOX',
+        imap_name: 'INBOX',
+        role: 'inbox',
+        selectable: true,
+        total_count: 4,
+        unread_count: 2,
+      },
+    ] as unknown as mailQueries.MailFolderResource[];
+
+    const cachedConv = makeConversation({
+      id: 'thr_print_cached',
+      latest_message_id: 'msg_print_cached',
+      account_id: 'mac_1',
+      subject: 'Cached Print Subject',
+      sort_at: '2026-12-19T16:00:00Z',
+    });
+    const liveConv = makeConversation({
+      id: 'thr_print_live',
+      latest_message_id: 'msg_print_live',
+      account_id: 'mac_1',
+      subject: 'Live Print Subject',
+      sort_at: '2026-12-19T15:00:00Z',
+    });
+    const cachedTextConv = makeConversation({
+      id: 'thr_print_text_cached',
+      latest_message_id: 'msg_print_text_cached',
+      account_id: 'mac_1',
+      subject: 'Cached Plain Text Print',
+      snippet: 'Short cached snippet',
+      sort_at: '2026-12-19T14:00:00Z',
+    });
+    const liveTextConv = makeConversation({
+      id: 'thr_print_text_live',
+      latest_message_id: 'msg_print_text_live',
+      account_id: 'mac_1',
+      subject: 'Live Plain Text Print',
+      snippet: 'Short live snippet',
+      sort_at: '2026-12-19T13:00:00Z',
+    });
+
+    const ok = <T,>(data: T) =>
+      Promise.resolve({
+        data,
+        error: undefined,
+        response: new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      });
+
+    const apiClient = {
+      GET: jest.fn((route: string, init?: { params?: { path?: { id?: string } } }) => {
+        if (route === '/api/v1/me/preferences') {
+          return ok({ mail_conversation_grouping: true });
+        }
+        if (route === '/api/v1/mail/accounts') {
+          return ok({ items: accounts });
+        }
+        if (route === '/api/v1/mail/folders') {
+          return ok({ items: folders });
+        }
+        if (route === '/api/v1/mail/conversations') {
+          return ok({
+            items: [cachedConv, liveConv, cachedTextConv, liveTextConv],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        if (route === '/api/v1/mail/messages/{id}/html') {
+          const id = init?.params?.path?.id ?? '';
+          htmlFetchCalls.push(id);
+          if (id === 'msg_print_text_live') {
+            return Promise.resolve({
+              data: undefined,
+              error: { title: 'Not Found' },
+              response: new Response(null, { status: 404 }),
+            });
+          }
+          return ok({
+            id,
+            html: '<p><em>Live Store HTML</em> body</p>',
+            content_security_policy: "default-src 'none'",
+            remote_content_blocked: true,
+            blocked_remote_count: 0,
+            inline_images: [],
+            remote_images_loaded: false,
+            remote_image_count: 0,
+            sender_address: 'maya@example.com',
+            sender_always_loads: false,
+          });
+        }
+        if (route === '/api/v1/mail/messages/{id}') {
+          const id = init?.params?.path?.id ?? '';
+          detailFetchCalls.push(id);
+          return ok({
+            id,
+            thread_id: 'thr_print_text_live',
+            account_id: 'mac_1',
+            folder_id: 'mfl_inbox',
+            subject: 'Live Plain Text Print',
+            snippet: 'Short live snippet',
+            text_body: 'Full live plain-text body from server.',
+            received_at: '2026-12-19T13:00:00Z',
+            is_read: true,
+            is_flagged: false,
+            has_html: false,
+            has_attachments: false,
+            attachments: [],
+          });
+        }
+        return ok({
+          items: [],
+          resolved_emails: [],
+          due_count: 0,
+          waiting_count: 0,
+          conversation_count: 0,
+          message_count: 0,
+          total_count: 0,
+        });
+      }),
+      POST: jest.fn(() => ok({ items: [] })),
+    } as unknown as OutpostApiClient;
+
+    const { stores, teardown } = createRealMailStores(cache, apiClient);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+
+    try {
+      await stores.mail.writeAccounts(accounts);
+      await stores.mail.writeFolders(folders);
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_print_cached',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_inbox',
+          folderIds: ['mfl_inbox'],
+          subject: 'Cached Print Subject',
+          latestAt: '2026-12-19T16:00:00Z',
+          summary: cachedConv,
+        },
+        {
+          threadId: 'thr_print_live',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_inbox',
+          folderIds: ['mfl_inbox'],
+          subject: 'Live Print Subject',
+          latestAt: '2026-12-19T15:00:00Z',
+          summary: liveConv,
+        },
+        {
+          threadId: 'thr_print_text_cached',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_inbox',
+          folderIds: ['mfl_inbox'],
+          subject: 'Cached Plain Text Print',
+          latestAt: '2026-12-19T14:00:00Z',
+          summary: cachedTextConv,
+        },
+        {
+          threadId: 'thr_print_text_live',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_inbox',
+          folderIds: ['mfl_inbox'],
+          subject: 'Live Plain Text Print',
+          latestAt: '2026-12-19T13:00:00Z',
+          summary: liveTextConv,
+        },
+      ]);
+      await stores.mail.upsertMessages([
+        {
+          messageId: 'msg_print_text_cached',
+          threadId: 'thr_print_text_cached',
+          accountId: 'mac_1',
+          folderId: 'mfl_inbox',
+          dateIso: '2026-12-19T14:00:00Z',
+          detail: {
+            id: 'msg_print_text_cached',
+            thread_id: 'thr_print_text_cached',
+            account_id: 'mac_1',
+            folder_id: 'mfl_inbox',
+            subject: 'Cached Plain Text Print',
+            snippet: 'Short cached snippet',
+            text_body: 'Full cached plain-text body from SQLite.',
+            received_at: '2026-12-19T14:00:00Z',
+            is_read: true,
+            is_flagged: false,
+            has_html: false,
+            has_attachments: false,
+            attachments: [],
+          } as unknown as components['schemas']['MailMessageDetail'],
+        },
+      ]);
+      const cachedPrepared = prepareMailHtmlDocument(
+        {
+          id: 'msg_print_cached',
+          html: '<p><strong>Cached Store HTML</strong> ready offline</p>',
+          content_security_policy: "default-src 'none'",
+          remote_content_blocked: true,
+          blocked_remote_count: 0,
+          inline_images: [],
+          remote_images_loaded: false,
+          remote_image_count: 0,
+          sender_address: 'maya@example.com',
+          sender_always_loads: false,
+        } as MailMessageHtmlResource,
+        { instanceUrl: 'https://mail.outpost.test' },
+      ) as unknown as CachedSafeMailHtmlDocument;
+      await stores.mail.saveSafeHtml('msg_print_cached', cachedPrepared);
+
+      const renderScreen = (offline: boolean) => (
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider
+            initialMetrics={{
+              frame: { x: 0, y: 0, width: 390, height: 844 },
+              insets: { top: 44, right: 0, bottom: 34, left: 0 },
+            }}
+          >
+            <ThemeProvider initialMode="light">
+              <AppShell activeRoute="email" onNavigate={jest.fn()}>
+                <EmailScreen
+                  apiClient={apiClient}
+                  cacheStore={cache}
+                  mailStore={stores.mail}
+                  queryClient={qc}
+                  isOffline={offline}
+                  onPrint={onPrint}
+                />
+              </AppShell>
+              <ToastHost reduceMotion />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      );
+
+      // 1. Offline cached safe-HTML read routes through stores.mail.readSafeHtml with zero HTML HTTP calls
+      const view = await render(renderScreen(true));
+      try {
+        await waitFor(() => {
+          expect(screen.getByTestId('email-avatar-thr_print_cached')).toBeTruthy();
+        });
+        await fireEvent.press(screen.getByTestId('email-avatar-thr_print_cached'));
+        await fireEvent.press(screen.getByTestId('email-bulk-bar-overflow-trigger'));
+        await fireEvent.press(screen.getByTestId('email-bulk-overflow-print'));
+
+        await waitFor(() => {
+          expect(onPrint).toHaveBeenCalledWith(
+            expect.stringContaining('<strong>Cached Store HTML</strong> ready offline'),
+          );
+        });
+        expect(htmlFetchCalls).toEqual([]);
+        expect(detailFetchCalls).toEqual([]);
+
+        // 2. Offline plain-text message with no HTML reads full text_body via stores.mail.readMessageDetail
+        await fireEvent.press(screen.getByTestId('email-avatar-thr_print_text_cached'));
+        await fireEvent.press(screen.getByTestId('email-bulk-bar-overflow-trigger'));
+        await fireEvent.press(screen.getByTestId('email-bulk-overflow-print'));
+
+        await waitFor(() => {
+          expect(onPrint).toHaveBeenCalledWith(
+            expect.stringContaining('Full cached plain-text body from SQLite.'),
+          );
+        });
+        expect(htmlFetchCalls).toEqual([]);
+        expect(detailFetchCalls).toEqual([]);
+
+        // 3. Online cache miss routes through stores.mail.fetchMessageHtml and persists safe HTML
+        await view.rerender(renderScreen(false));
+        await waitFor(() => {
+          expect(screen.getByTestId('email-avatar-thr_print_live')).toBeTruthy();
+        });
+        await fireEvent.press(screen.getByTestId('email-avatar-thr_print_live'));
+        await fireEvent.press(screen.getByTestId('email-bulk-bar-overflow-trigger'));
+        await fireEvent.press(screen.getByTestId('email-bulk-overflow-print'));
+
+        await waitFor(() => {
+          expect(onPrint).toHaveBeenCalledWith(
+            expect.stringContaining('<em>Live Store HTML</em> body'),
+          );
+        });
+        expect(htmlFetchCalls).toEqual(['msg_print_live']);
+        await waitFor(async () => {
+          const persisted = await stores.mail.readSafeHtml('msg_print_live');
+          expect(persisted?.html).toContain('<em>Live Store HTML</em> body');
+        });
+
+        // 4. Online plain-text message where /html returns 404 falls back to stores.mail.fetchMessageDetail
+        await fireEvent.press(screen.getByTestId('email-avatar-thr_print_text_live'));
+        await fireEvent.press(screen.getByTestId('email-bulk-bar-overflow-trigger'));
+        await fireEvent.press(screen.getByTestId('email-bulk-overflow-print'));
+
+        await waitFor(() => {
+          expect(onPrint).toHaveBeenCalledWith(
+            expect.stringContaining('Full live plain-text body from server.'),
+          );
+        });
+        expect(htmlFetchCalls).toEqual(['msg_print_live', 'msg_print_text_live']);
+        expect(detailFetchCalls).toEqual(['msg_print_text_live']);
+        await waitFor(async () => {
+          const persistedDetail = await stores.mail.readMessageDetail('msg_print_text_live');
+          expect(persistedDetail?.text_body).toBe('Full live plain-text body from server.');
+        });
+      } finally {
+        await view.unmount();
+      }
+    } finally {
+      qc.clear();
+      await teardown();
+      await cache.close();
+    }
+  });
+
   it('supports offline Trash cancel-by-ID Undo before dispatch AND live reconnected server restore when already flushed', async () => {
     jest
       .spyOn(Dimensions, 'get')
@@ -3291,31 +3675,90 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
     });
     await queueEngine.start();
 
+    const { stores, teardown } = createRealMailStores(cache, apiClient);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    const renderScreen = (offline: boolean) => (
-      <QueryClientProvider client={qc}>
-        <SafeAreaProvider
-          initialMetrics={{
-            frame: { x: 0, y: 0, width: 390, height: 844 },
-            insets: { top: 0, right: 0, bottom: 0, left: 0 },
-          }}
-        >
-          <ThemeProvider initialMode="light">
-            <EmailScreen
-              apiClient={apiClient}
-              queueEngine={queueEngine}
-              queryClient={qc}
-              isOffline={offline}
-            />
-            <ToastHost reduceMotion />
-          </ThemeProvider>
-        </SafeAreaProvider>
-      </QueryClientProvider>
-    );
-
-    const view = await render(renderScreen(true));
+    let view: Awaited<ReturnType<typeof render>> | null = null;
 
     try {
+      await stores.mail.writeAccounts([
+        {
+          id: 'mac_1',
+          name: 'Work',
+          email: 'andrew@outpost.example',
+          state: 'ready',
+          include_in_all_inboxes: true,
+        } as unknown as mailQueries.MailAccountResource,
+      ]);
+      await stores.mail.writeFolders([
+        {
+          id: 'mfl_inbox',
+          account_id: 'mac_1',
+          display_name: 'INBOX',
+          imap_name: 'INBOX',
+          role: 'inbox',
+          selectable: true,
+          total_count: 2,
+          unread_count: 2,
+        } as unknown as mailQueries.MailFolderResource,
+      ]);
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_off_1',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_inbox',
+          folderIds: ['mfl_inbox'],
+          subject: 'Offline Cancel Me',
+          latestAt: '2026-12-19T16:00:00Z',
+          summary: makeConversation({
+            id: 'thr_off_1',
+            latest_message_id: 'msg_off_1',
+            account_id: 'mac_1',
+            subject: 'Offline Cancel Me',
+            sort_at: '2026-12-19T16:00:00Z',
+          }),
+        },
+        {
+          threadId: 'thr_off_2',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_inbox',
+          folderIds: ['mfl_inbox'],
+          subject: 'Reconnect Restore Me',
+          latestAt: '2026-12-19T15:00:00Z',
+          summary: makeConversation({
+            id: 'thr_off_2',
+            latest_message_id: 'msg_off_2',
+            account_id: 'mac_1',
+            subject: 'Reconnect Restore Me',
+            sort_at: '2026-12-19T15:00:00Z',
+          }),
+        },
+      ]);
+
+      const renderScreen = (offline: boolean) => (
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider
+            initialMetrics={{
+              frame: { x: 0, y: 0, width: 390, height: 844 },
+              insets: { top: 0, right: 0, bottom: 0, left: 0 },
+            }}
+          >
+            <ThemeProvider initialMode="light">
+              <EmailScreen
+                apiClient={apiClient}
+                queueEngine={queueEngine}
+                cacheStore={cache}
+                mailStore={stores.mail}
+                queryClient={qc}
+                isOffline={offline}
+              />
+              <ToastHost reduceMotion />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      );
+
+      view = await render(renderScreen(true));
+
       await waitFor(() => {
         expect(screen.getByTestId('email-row-thr_off_1')).toBeTruthy();
         expect(screen.getByTestId('email-row-thr_off_2')).toBeTruthy();
@@ -3378,8 +3821,12 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
         expect(screen.getByTestId('email-row-thr_off_2')).toBeTruthy();
       });
     } finally {
-      await view.unmount();
-      queueEngine.stop();
+      if (view) {
+        await view.unmount();
+      }
+      await queueEngine.stop();
+      reachability.dispose();
+      await teardown();
       await durable.close();
       await cache.close();
       qc.clear();
@@ -4527,131 +4974,137 @@ describe('Mail offline bulk cache readers (#1322)', () => {
         },
       ];
 
-      await upsertCachedMailConversations(cacheStore, [
-        {
-          threadId: 'thr_unvisited_inbox',
-          accountId: 'mac_1',
-          primaryFolderId: 'mfl_inbox',
-          folderIds: ['mfl_inbox'],
-          subject: 'Offline Inbox Brief',
-          latestAt: '2026-12-20T11:00:00.000Z',
-          isRead: false,
-          isFlagged: true,
-          summary: {
-            id: 'thr_unvisited_inbox',
-            account_id: 'mac_1',
-            latest_message_id: 'msg_unvisited_1',
-            subject: 'Offline Inbox Brief',
-            snippet: 'Already prefetched in background',
-            latest_at: '2026-12-20T11:00:00.000Z',
-            sort_at: '2026-12-20T11:00:00.000Z',
-            is_read: false,
-            is_flagged: true,
-            is_pinned: false,
-            has_attachments: false,
-            message_count: 1,
-            unread_count: 1,
-            from: { name: 'Dana', address: 'dana@example.com' },
-            participants: [{ name: 'Dana', address: 'dana@example.com' }],
-          },
-        },
-        {
-          threadId: 'thr_unvisited_archive',
-          accountId: 'mac_1',
-          primaryFolderId: 'mfl_archive',
-          folderIds: ['mfl_archive'],
-          subject: 'Archived Quarterly Report',
-          latestAt: '2026-11-15T09:00:00.000Z',
-          isRead: true,
-          isFlagged: false,
-          summary: {
-            id: 'thr_unvisited_archive',
-            account_id: 'mac_1',
-            latest_message_id: 'msg_unvisited_2',
-            subject: 'Archived Quarterly Report',
-            snippet: 'Backfilled over Wi-Fi',
-            latest_at: '2026-11-15T09:00:00.000Z',
-            sort_at: '2026-11-15T09:00:00.000Z',
-            is_read: true,
-            is_flagged: false,
-            is_pinned: false,
-            has_attachments: false,
-            message_count: 1,
-            unread_count: 0,
-            from: { name: 'Sam', address: 'sam@example.com' },
-            participants: [{ name: 'Sam', address: 'sam@example.com' }],
-          },
-        },
-      ]);
-
       const networkSpy = jest.fn(async () => {
         throw new Error('Must not call network while offline');
       });
       const offlineApi = { GET: networkSpy } as unknown as OutpostApiClient;
-
-      // Direct query helper reads unvisited Archive folder offline without hitting the network.
-      const archivePage = await mailQueries.fetchMailListPage(offlineApi, {
-        selection: { kind: 'folder', id: 'mfl_archive' },
-        grouping: true,
-        isOffline: true,
-        cacheStore,
-        accounts,
-        folders,
-      });
-      expect(archivePage.items.map((item) => item.subject)).toEqual(['Archived Quarterly Report']);
-      expect(networkSpy).not.toHaveBeenCalled();
-
-      // Direct query helper reads unified Starred view offline.
-      const starredPage = await mailQueries.fetchMailListPage(offlineApi, {
-        selection: { kind: 'unified', id: 'flagged' },
-        grouping: true,
-        isOffline: true,
-        cacheStore,
-        accounts,
-        folders,
-      });
-      expect(starredPage.items.map((item) => item.subject)).toEqual(['Offline Inbox Brief']);
-
-      // Seed compact launch metadata (accounts + folders) and mount EmailScreen offline
-      // with ZERO prior mail list query in QueryClient (unvisited tab) while TanStack is offline.
-      queryClient.setQueryData(mailQueries.MAIL_QUERY_KEYS.accounts, accounts);
-      queryClient.setQueryData(mailQueries.MAIL_QUERY_KEYS.folders, folders);
-      queryClient.setQueryData(mailQueries.MAIL_QUERY_KEYS.views, []);
-
-      await act(async () => {
-        onlineManager.setOnline(false);
-      });
-
-      const view = await render(
-        <QueryClientProvider client={queryClient}>
-          <SafeAreaProvider
-            initialMetrics={{
-              frame: { x: 0, y: 0, width: 390, height: 844 },
-              insets: { top: 44, right: 0, bottom: 34, left: 0 },
-            }}
-          >
-            <ThemeProvider initialMode="light">
-              <EmailScreen
-                apiClient={offlineApi}
-                cacheStore={cacheStore}
-                queryClient={queryClient}
-                isOffline
-              />
-            </ThemeProvider>
-          </SafeAreaProvider>
-        </QueryClientProvider>,
-      );
+      const { stores, teardown } = createRealMailStores(cacheStore, offlineApi);
 
       try {
-        await waitFor(() => {
-          expect(screen.getByText('Offline Inbox Brief')).toBeTruthy();
+        await stores.mail.upsertConversations([
+          {
+            threadId: 'thr_unvisited_inbox',
+            accountId: 'mac_1',
+            primaryFolderId: 'mfl_inbox',
+            folderIds: ['mfl_inbox'],
+            subject: 'Offline Inbox Brief',
+            latestAt: '2026-12-20T11:00:00.000Z',
+            isRead: false,
+            isFlagged: true,
+            summary: {
+              id: 'thr_unvisited_inbox',
+              account_id: 'mac_1',
+              latest_message_id: 'msg_unvisited_1',
+              subject: 'Offline Inbox Brief',
+              snippet: 'Already prefetched in background',
+              latest_at: '2026-12-20T11:00:00.000Z',
+              sort_at: '2026-12-20T11:00:00.000Z',
+              is_read: false,
+              is_flagged: true,
+              is_pinned: false,
+              has_attachments: false,
+              message_count: 1,
+              unread_count: 1,
+              from: { name: 'Dana', address: 'dana@example.com' },
+              participants: [{ name: 'Dana', address: 'dana@example.com' }],
+            },
+          },
+          {
+            threadId: 'thr_unvisited_archive',
+            accountId: 'mac_1',
+            primaryFolderId: 'mfl_archive',
+            folderIds: ['mfl_archive'],
+            subject: 'Archived Quarterly Report',
+            latestAt: '2026-11-15T09:00:00.000Z',
+            isRead: true,
+            isFlagged: false,
+            summary: {
+              id: 'thr_unvisited_archive',
+              account_id: 'mac_1',
+              latest_message_id: 'msg_unvisited_2',
+              subject: 'Archived Quarterly Report',
+              snippet: 'Backfilled over Wi-Fi',
+              latest_at: '2026-11-15T09:00:00.000Z',
+              sort_at: '2026-11-15T09:00:00.000Z',
+              is_read: true,
+              is_flagged: false,
+              is_pinned: false,
+              has_attachments: false,
+              message_count: 1,
+              unread_count: 0,
+              from: { name: 'Sam', address: 'sam@example.com' },
+              participants: [{ name: 'Sam', address: 'sam@example.com' }],
+            },
+          },
+        ]);
+
+        // Direct store call reads unvisited Archive folder offline without hitting the network.
+        const archivePage = await stores.mail.fetchListPage({
+          selection: { kind: 'folder', id: 'mfl_archive' },
+          grouping: true,
+          isOffline: true,
+          accounts,
+          folders,
         });
+        expect(archivePage.page.items.map((item) => item.subject)).toEqual([
+          'Archived Quarterly Report',
+        ]);
         expect(networkSpy).not.toHaveBeenCalled();
-      } finally {
-        await view.unmount();
-        await act(async () => {
-          onlineManager.setOnline(true);
+
+        // Direct store call reads unified Starred view offline.
+        const starredPage = await stores.mail.fetchListPage({
+          selection: { kind: 'unified', id: 'flagged' },
+          grouping: true,
+          isOffline: true,
+          accounts,
+          folders,
         });
+        expect(starredPage.page.items.map((item) => item.subject)).toEqual(['Offline Inbox Brief']);
+
+        // Seed compact launch metadata (accounts + folders) and mount EmailScreen offline
+        // with ZERO prior mail list query in QueryClient (unvisited tab) while TanStack is offline.
+        queryClient.setQueryData(mailQueries.MAIL_QUERY_KEYS.accounts, accounts);
+        queryClient.setQueryData(mailQueries.MAIL_QUERY_KEYS.folders, folders);
+        queryClient.setQueryData(mailQueries.MAIL_QUERY_KEYS.views, []);
+
+        await act(async () => {
+          onlineManager.setOnline(false);
+        });
+
+        const view = await render(
+          <QueryClientProvider client={queryClient}>
+            <SafeAreaProvider
+              initialMetrics={{
+                frame: { x: 0, y: 0, width: 390, height: 844 },
+                insets: { top: 44, right: 0, bottom: 34, left: 0 },
+              }}
+            >
+              <ThemeProvider initialMode="light">
+                <EmailScreen
+                  apiClient={offlineApi}
+                  cacheStore={cacheStore}
+                  mailStore={stores.mail}
+                  queryClient={queryClient}
+                  isOffline
+                />
+              </ThemeProvider>
+            </SafeAreaProvider>
+          </QueryClientProvider>,
+        );
+
+        try {
+          await waitFor(() => {
+            expect(screen.getByText('Offline Inbox Brief')).toBeTruthy();
+          });
+          expect(networkSpy).not.toHaveBeenCalled();
+        } finally {
+          await view.unmount();
+          await act(async () => {
+            onlineManager.setOnline(true);
+          });
+        }
+      } finally {
+        await teardown();
       }
     } finally {
       queryClient.clear();
@@ -4669,63 +5122,6 @@ describe('Mail offline bulk cache readers (#1322)', () => {
     });
 
     try {
-      await upsertCachedMailConversations(cacheStore, [
-        {
-          threadId: 'thr_1',
-          accountId: 'mac_1',
-          primaryFolderId: 'mfl_inbox',
-          folderIds: ['mfl_inbox'],
-          subject: 'First',
-          latestAt: '2026-12-20T12:00:00.000Z',
-          summary: {
-            id: 'thr_1',
-            account_id: 'mac_1',
-            latest_message_id: 'msg_1',
-            subject: 'First',
-            snippet: '1',
-            latest_at: '2026-12-20T12:00:00.000Z',
-            sort_at: '2026-12-20T12:00:00.000Z',
-            is_read: false,
-            is_flagged: false,
-            is_pinned: false,
-            has_attachments: false,
-            message_count: 1,
-            unread_count: 1,
-          },
-          detail: {
-            id: 'thr_1',
-            account_id: 'mac_1',
-            subject: 'First',
-            drafts: [],
-            messages: [],
-          },
-        },
-        {
-          threadId: 'thr_2',
-          accountId: 'mac_1',
-          primaryFolderId: 'mfl_inbox',
-          folderIds: ['mfl_inbox'],
-          subject: 'Second',
-          latestAt: '2026-12-20T11:00:00.000Z',
-          summary: {
-            id: 'thr_2',
-            account_id: 'mac_1',
-            latest_message_id: 'msg_2',
-            subject: 'Second',
-            snippet: '2',
-            latest_at: '2026-12-20T11:00:00.000Z',
-            sort_at: '2026-12-20T11:00:00.000Z',
-            is_read: false,
-            is_flagged: false,
-            is_pinned: false,
-            has_attachments: false,
-            message_count: 1,
-            unread_count: 1,
-          },
-        },
-      ]);
-
-      // 1. Online fetch strips phone-only `cache:50` cursor so server never receives it.
       const observedQueries: Record<string, unknown>[] = [];
       const mockOnlineApi = {
         GET: jest.fn(
@@ -4738,51 +5134,118 @@ describe('Mail offline bulk cache readers (#1322)', () => {
           },
         ),
       } as unknown as OutpostApiClient;
-
-      await mailQueries.fetchMailListPage(mockOnlineApi, {
-        selection: { kind: 'folder', id: 'mfl_inbox' },
-        grouping: true,
-        cursor: 'cache:50',
-      });
-      expect(observedQueries[0]).not.toHaveProperty('cursor');
-
-      // 2. Offline fetch receiving a server cursor advances by `loadedItemCount` instead of repeating page 1.
-      const page2 = await mailQueries.readCachedMailListPage(cacheStore, {
-        selection: { kind: 'folder', id: 'mfl_inbox' },
-        grouping: true,
-        cursor: 'srv_opaque_cursor_abc',
-        loadedItemCount: 1,
-        limit: 1,
-      });
-      expect(page2.items.map((item) => item.id)).toEqual(['thr_2']);
-
-      // 3. Unified views return empty before folders load (preventing Trash/Spam/Sent leaks).
-      const beforeFolders = await mailQueries.readCachedMailListPage(cacheStore, {
-        selection: { kind: 'unified', id: 'all_inboxes' },
-        grouping: true,
-        folders: [],
-      });
-      expect(beforeFolders.items).toEqual([]);
-
-      // 4. 5xx server error falls back to cached conversation; 404 deletes stale cached row.
+      const { stores: onlineStores, teardown: teardownOnline } = createRealMailStores(
+        cacheStore,
+        mockOnlineApi,
+      );
       const api503 = {
         GET: jest.fn(async () => ({ response: new Response(null, { status: 503 }) })),
       } as unknown as OutpostApiClient;
-      const fallbackConv = await mailQueries.fetchMailConversation(api503, {
-        threadId: 'thr_1',
-        cacheStore,
-      });
-      expect(fallbackConv?.id).toBe('thr_1');
-
+      const { stores: stores503, teardown: teardown503 } = createRealMailStores(cacheStore, api503);
       const api404 = {
         GET: jest.fn(async () => ({ response: new Response(null, { status: 404 }) })),
       } as unknown as OutpostApiClient;
-      const missingConv = await mailQueries.fetchMailConversation(api404, {
-        threadId: 'thr_1',
-        cacheStore,
-      });
-      expect(missingConv).toBeNull();
-      expect(await mailQueries.readCachedMailConversation(cacheStore, 'thr_1')).toBeNull();
+      const { stores: stores404, teardown: teardown404 } = createRealMailStores(cacheStore, api404);
+
+      try {
+        await onlineStores.mail.upsertConversations([
+          {
+            threadId: 'thr_1',
+            accountId: 'mac_1',
+            primaryFolderId: 'mfl_inbox',
+            folderIds: ['mfl_inbox'],
+            subject: 'First',
+            latestAt: '2026-12-20T12:00:00.000Z',
+            summary: {
+              id: 'thr_1',
+              account_id: 'mac_1',
+              latest_message_id: 'msg_1',
+              subject: 'First',
+              snippet: '1',
+              latest_at: '2026-12-20T12:00:00.000Z',
+              sort_at: '2026-12-20T12:00:00.000Z',
+              is_read: false,
+              is_flagged: false,
+              is_pinned: false,
+              has_attachments: false,
+              message_count: 1,
+              unread_count: 1,
+            },
+            detail: {
+              id: 'thr_1',
+              account_id: 'mac_1',
+              subject: 'First',
+              drafts: [],
+              messages: [],
+            },
+          },
+          {
+            threadId: 'thr_2',
+            accountId: 'mac_1',
+            primaryFolderId: 'mfl_inbox',
+            folderIds: ['mfl_inbox'],
+            subject: 'Second',
+            latestAt: '2026-12-20T11:00:00.000Z',
+            summary: {
+              id: 'thr_2',
+              account_id: 'mac_1',
+              latest_message_id: 'msg_2',
+              subject: 'Second',
+              snippet: '2',
+              latest_at: '2026-12-20T11:00:00.000Z',
+              sort_at: '2026-12-20T11:00:00.000Z',
+              is_read: false,
+              is_flagged: false,
+              is_pinned: false,
+              has_attachments: false,
+              message_count: 1,
+              unread_count: 1,
+            },
+          },
+        ]);
+
+        // 1. Online fetch strips phone-only `cache:50` cursor so server never receives it.
+        await onlineStores.mail.fetchListPage({
+          selection: { kind: 'folder', id: 'mfl_inbox' },
+          grouping: true,
+          cursor: 'cache:50',
+        });
+        expect(observedQueries[0]).not.toHaveProperty('cursor');
+
+        // 2. Offline fetch receiving a server cursor advances by `loadedItemCount` instead of repeating page 1.
+        const page2 = await onlineStores.mail.readListPage({
+          selection: { kind: 'folder', id: 'mfl_inbox' },
+          grouping: true,
+          cursor: 'srv_opaque_cursor_abc',
+          loadedItemCount: 1,
+          limit: 1,
+        });
+        expect(page2.items.map((item) => item.id)).toEqual(['thr_2']);
+
+        // 3. Unified views return empty before folders load (preventing Trash/Spam/Sent leaks).
+        const beforeFolders = await onlineStores.mail.readListPage({
+          selection: { kind: 'unified', id: 'all_inboxes' },
+          grouping: true,
+          folders: [],
+        });
+        expect(beforeFolders.items).toEqual([]);
+
+        // 4. 5xx server error falls back to cached conversation; 404 deletes stale cached row.
+        const fallbackConv = await stores503.mail.fetchConversation({
+          threadId: 'thr_1',
+        });
+        expect(fallbackConv.conversation?.id).toBe('thr_1');
+
+        const missingConv = await stores404.mail.fetchConversation({
+          threadId: 'thr_1',
+        });
+        expect(missingConv.conversation).toBeNull();
+        expect(await stores404.mail.readConversation('thr_1')).toBeNull();
+      } finally {
+        await teardown404();
+        await teardown503();
+        await teardownOnline();
+      }
     } finally {
       await cacheStore.close();
       await rm(tempDir, { recursive: true, force: true });
@@ -5646,88 +6109,6 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
       },
     ] as components['schemas']['MailViewResource'][];
 
-    await mailQueries.writeCachedMailAccounts(store, accounts);
-    await mailQueries.writeCachedMailFolders(store, folders);
-    await mailQueries.writeCachedMailViews(store, views);
-    await mailQueries.writeCachedMailFollowUps(store, {
-      due: [
-        {
-          id: 'mfu_cached_1',
-          account_id: 'mac_1',
-          thread_id: 'thr_fu_1',
-          sent_message_id: 'msg_fu_1',
-          subject: 'Cached Follow-up Subject',
-          to: [{ name: 'Jordan', address: 'jordan@example.com' }],
-          snippet: 'Checking in',
-          remind_at: '2026-12-19T09:00:00Z',
-          status: 'due',
-        } as components['schemas']['MailFollowUpResource'],
-      ],
-      waiting: [],
-      due_count: 1,
-      waiting_count: 0,
-    });
-    await mailQueries.writeCachedMailDraftsView(store, {
-      items: [
-        {
-          id: 'drf_cached_1',
-          kind: 'draft',
-          account_id: 'mac_1',
-          subject: 'Cached Draft Subject',
-          snippet: 'Draft body preview',
-          to: [{ name: 'Sam', address: 'sam@example.com' }],
-          date: '2026-12-19T12:00:00Z',
-        },
-      ],
-      has_more: false,
-      next_cursor: null,
-      total_count: 1,
-    });
-    await mailQueries.writeCachedMailScheduled(store, {
-      items: [
-        {
-          id: 'out_sched_1',
-          account_id: 'mac_1',
-          subject: 'Cached Scheduled Subject',
-          to: [{ name: 'Pat', address: 'pat@example.com' }],
-          deliver_at: '2026-12-20T15:00:00Z',
-          status: 'scheduled',
-          attempts: 0,
-          created_at: '2026-12-19T12:00:00Z',
-          updated_at: '2026-12-19T12:00:00Z',
-        } as unknown as components['schemas']['MailOutboxResource'],
-      ],
-      has_more: false,
-      next_cursor: null,
-      total_count: 1,
-    });
-    await upsertCachedMailConversations(store, [
-      {
-        threadId: 'thr_vip_cached',
-        accountId: 'mac_1',
-        primaryFolderId: 'mfl_inbox_1',
-        latestAt: '2026-12-19T13:00:00Z',
-        viewIds: ['vip'],
-        summary: makeConversation({
-          id: 'thr_vip_cached',
-          latest_message_id: 'msg_vip_cached',
-          subject: 'Cached VIP Subject',
-          views: ['vip'],
-        }),
-      },
-      {
-        threadId: 'thr_inbox_cached',
-        accountId: 'mac_1',
-        primaryFolderId: 'mfl_inbox_1',
-        latestAt: '2026-12-19T14:00:00Z',
-        summary: makeConversation({
-          id: 'thr_inbox_cached',
-          latest_message_id: 'msg_inbox_cached',
-          subject: 'Cached Inbox Subject',
-        }),
-      },
-    ]);
-
     type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
     const makeDeferred = <T,>(): Deferred<T> => {
       let resolve!: (value: T) => void;
@@ -5803,34 +6184,119 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
       })),
     } as unknown as OutpostApiClient;
 
+    const { stores, teardown } = createRealMailStores(store, apiClient);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
-
-    const view = await render(
-      <QueryClientProvider client={queryClient}>
-        <SafeAreaProvider
-          initialMetrics={{
-            frame: { x: 0, y: 0, width: 390, height: 844 },
-            insets: { top: 0, right: 0, bottom: 0, left: 0 },
-          }}
-        >
-          <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <AppShell activeRoute="email" onNavigate={jest.fn()}>
-              <EmailScreen
-                apiClient={apiClient}
-                cacheStore={store}
-                queryClient={queryClient}
-                isOffline={false}
-              />
-            </AppShell>
-            <ToastHost />
-          </ThemeProvider>
-        </SafeAreaProvider>
-      </QueryClientProvider>,
-    );
+    let view: Awaited<ReturnType<typeof render>> | null = null;
 
     try {
+      await stores.mail.writeAccounts(accounts);
+      await stores.mail.writeFolders(folders);
+      await stores.mail.writeViews(views);
+      await stores.mail.writeFollowUps({
+        due: [
+          {
+            id: 'mfu_cached_1',
+            account_id: 'mac_1',
+            thread_id: 'thr_fu_1',
+            sent_message_id: 'msg_fu_1',
+            subject: 'Cached Follow-up Subject',
+            to: [{ name: 'Jordan', address: 'jordan@example.com' }],
+            snippet: 'Checking in',
+            remind_at: '2026-12-19T09:00:00Z',
+            status: 'due',
+          } as components['schemas']['MailFollowUpResource'],
+        ],
+        waiting: [],
+        due_count: 1,
+        waiting_count: 0,
+      });
+      await stores.mail.writeDraftsView({
+        items: [
+          {
+            id: 'drf_cached_1',
+            kind: 'draft',
+            account_id: 'mac_1',
+            subject: 'Cached Draft Subject',
+            snippet: 'Draft body preview',
+            to: [{ name: 'Sam', address: 'sam@example.com' }],
+            date: '2026-12-19T12:00:00Z',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+        total_count: 1,
+      });
+      await stores.mail.writeScheduled({
+        items: [
+          {
+            id: 'out_sched_1',
+            account_id: 'mac_1',
+            subject: 'Cached Scheduled Subject',
+            to: [{ name: 'Pat', address: 'pat@example.com' }],
+            deliver_at: '2026-12-20T15:00:00Z',
+            status: 'scheduled',
+            attempts: 0,
+            created_at: '2026-12-19T12:00:00Z',
+            updated_at: '2026-12-19T12:00:00Z',
+          } as unknown as components['schemas']['MailOutboxResource'],
+        ],
+        has_more: false,
+        next_cursor: null,
+        total_count: 1,
+      });
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_vip_cached',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_inbox_1',
+          latestAt: '2026-12-19T13:00:00Z',
+          viewIds: ['vip'],
+          summary: makeConversation({
+            id: 'thr_vip_cached',
+            latest_message_id: 'msg_vip_cached',
+            subject: 'Cached VIP Subject',
+            views: ['vip'],
+          }),
+        },
+        {
+          threadId: 'thr_inbox_cached',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_inbox_1',
+          latestAt: '2026-12-19T14:00:00Z',
+          summary: makeConversation({
+            id: 'thr_inbox_cached',
+            latest_message_id: 'msg_inbox_cached',
+            subject: 'Cached Inbox Subject',
+          }),
+        },
+      ]);
+
+      view = await render(
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaProvider
+            initialMetrics={{
+              frame: { x: 0, y: 0, width: 390, height: 844 },
+              insets: { top: 0, right: 0, bottom: 0, left: 0 },
+            }}
+          >
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <AppShell activeRoute="email" onNavigate={jest.fn()}>
+                <EmailScreen
+                  apiClient={apiClient}
+                  cacheStore={store}
+                  mailStore={stores.mail}
+                  queryClient={queryClient}
+                  isOffline={false}
+                />
+              </AppShell>
+              <ToastHost />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+
       // 0. Standard Inbox list paints immediately from cache.db while Inbox HTTP stays pending!
       expect(await screen.findByText('Cached Inbox Subject')).toBeTruthy();
 
@@ -5945,7 +6411,10 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
       expect(await screen.findByText('Live Scheduled Subject')).toBeTruthy();
     } finally {
       queryClient.clear();
-      await view.unmount();
+      if (view) {
+        await view.unmount();
+      }
+      await teardown();
       await store.close();
     }
   });
@@ -6074,6 +6543,7 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
       }),
     } as unknown as OutpostApiClient;
 
+    const { stores, teardown } = createRealMailStores(store, apiClient);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
@@ -6093,6 +6563,7 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
               <EmailScreen
                 apiClient={apiClient}
                 cacheStore={store}
+                mailStore={stores.mail}
                 queryClient={queryClient}
                 isOffline
               />
@@ -6123,6 +6594,7 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
                 <EmailScreen
                   apiClient={apiClient}
                   cacheStore={store}
+                  mailStore={stores.mail}
                   queryClient={queryClient}
                   isOffline={false}
                 />
@@ -6172,6 +6644,7 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
       onlineManager.setOnline(true);
       queryClient.clear();
       await view.unmount();
+      await teardown();
       await store.close();
     }
   });
