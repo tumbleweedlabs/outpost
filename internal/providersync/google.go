@@ -54,6 +54,10 @@ func GoogleGrantCalendars(scopes string) bool {
 const (
 	maxGoogleBody  = 16 << 20
 	googlePageSize = "2500"
+	// maxGoogleEventPages bounds events.list pagination against malformed
+	// infinite nextPageToken responses without imposing an arbitrary event cap.
+	// At googlePageSize=2500, this allows over a million events per Calendar.
+	maxGoogleEventPages = 500
 )
 
 // GoogleCalendar is one entry of the account's calendar list.
@@ -195,13 +199,6 @@ func (e GoogleEvent) Instance() bool { return e.RecurringEventID != "" && e.Orig
 
 // ErrGoogleNotFound reports a calendar or event Google no longer has.
 var ErrGoogleNotFound = errors.New("Google Calendar no longer lists this Calendar.")
-
-// GoogleChanges is one events.list result. A full listing has every live
-// event; an incremental one has only changes, including cancellations.
-type GoogleChanges struct {
-	Events []GoogleEvent
-	Token  string
-}
 
 // GoogleClient reads Calendars through the Calendar API with a bearer token.
 // Requests never leave the API origin, and redirects are refused so the token
@@ -374,53 +371,80 @@ func (c *GoogleClient) Calendars(ctx context.Context) ([]GoogleCalendar, error) 
 	return nil, errors.New("Google Calendar returned too many pages of calendars.")
 }
 
-// ErrTooManyChanges reports more changes since a sync token than Outpost
-// reads at once, such as after a bulk import. Listing the calendar again
+// ErrTooManyChanges reports more contact changes since a sync token than
+// Outpost reads at once, such as after a bulk import. Listing contacts again
 // reads only what is live.
-var ErrTooManyChanges = errors.New("Google Calendar reported too many changes to read at once.")
+var ErrTooManyChanges = errors.New("Google Contacts reported too many changes to read at once.")
 
-// Events lists a calendar. An empty token lists every live event; otherwise
-// only changes since the token, ErrInvalidSyncToken once Google expired it,
-// and ErrTooManyChanges when there are too many to read.
-func (c *GoogleClient) Events(ctx context.Context, href, syncToken string) (GoogleChanges, error) {
-	var result GoogleChanges
-	page := ""
-	for range maxSyncRounds {
-		query := url.Values{"maxResults": {googlePageSize}, "singleEvents": {"false"}}
-		if syncToken != "" {
-			query.Set("syncToken", syncToken)
-		} else {
-			query.Set("showDeleted", "false")
-		}
-		if page != "" {
-			query.Set("pageToken", page)
-		}
-		var body struct {
-			Items         []GoogleEvent `json:"items"`
-			NextPageToken string        `json:"nextPageToken"`
-			NextSyncToken string        `json:"nextSyncToken"`
-		}
-		if err := c.get(ctx, googleCalendarService, href+"/events", query, &body); err != nil {
-			return result, err
-		}
-		for _, item := range body.Items {
-			if item.ID != "" {
-				result.Events = append(result.Events, item)
-			}
-		}
-		if len(result.Events) > MaxCollectionMembers {
-			if syncToken != "" {
-				return result, ErrTooManyChanges
-			}
-			return result, errors.New("This Google Calendar has more events than Outpost follows (" + strconv.Itoa(MaxCollectionMembers) + ").")
-		}
-		if page = body.NextPageToken; page == "" {
-			if body.NextSyncToken == "" {
-				return result, errors.New("Google Calendar did not return a sync token.")
-			}
-			result.Token = body.NextSyncToken
-			return result, nil
+// GoogleEventPage is one page of a Google Calendar events.list response.
+type GoogleEventPage struct {
+	Events        []GoogleEvent
+	NextPageToken string
+	NextSyncToken string
+}
+
+// EventsPage fetches one page of a calendar's events.list response.
+func (c *GoogleClient) EventsPage(ctx context.Context, href, syncToken, pageToken string) (GoogleEventPage, error) {
+	query := url.Values{"maxResults": {googlePageSize}, "singleEvents": {"false"}}
+	if syncToken != "" {
+		query.Set("syncToken", syncToken)
+	} else {
+		query.Set("showDeleted", "false")
+	}
+	if pageToken != "" {
+		query.Set("pageToken", pageToken)
+	}
+	var body struct {
+		Items         []GoogleEvent `json:"items"`
+		NextPageToken string        `json:"nextPageToken"`
+		NextSyncToken string        `json:"nextSyncToken"`
+	}
+	if err := c.get(ctx, googleCalendarService, href+"/events", query, &body); err != nil {
+		return GoogleEventPage{}, err
+	}
+	events := make([]GoogleEvent, 0, len(body.Items))
+	for _, item := range body.Items {
+		if item.ID != "" {
+			events = append(events, item)
 		}
 	}
-	return result, errors.New("Google Calendar returned too many pages of events.")
+	return GoogleEventPage{
+		Events:        events,
+		NextPageToken: body.NextPageToken,
+		NextSyncToken: body.NextSyncToken,
+	}, nil
+}
+
+// StreamEvents reads a calendar's events.list response one page at a time,
+// invoking onPage for each page in order. An empty syncToken lists every live
+// event; otherwise it lists only changes since syncToken, returning
+// ErrInvalidSyncToken once Google expired it. Returns the final nextSyncToken.
+func (c *GoogleClient) StreamEvents(ctx context.Context, href, syncToken string, onPage func([]GoogleEvent) error) (string, error) {
+	pageToken := ""
+	seenTokens := make(map[string]bool)
+	for range maxGoogleEventPages {
+		page, err := c.EventsPage(ctx, href, syncToken, pageToken)
+		if err != nil {
+			return "", err
+		}
+		if page.NextPageToken == "" && page.NextSyncToken == "" {
+			return "", errors.New("Google Calendar did not return a sync token.")
+		}
+		if page.NextPageToken != "" {
+			if seenTokens[page.NextPageToken] {
+				return "", errors.New("Google Calendar returned a repeating page token.")
+			}
+			seenTokens[page.NextPageToken] = true
+		}
+		if onPage != nil {
+			if err := onPage(page.Events); err != nil {
+				return "", err
+			}
+		}
+		if page.NextPageToken == "" {
+			return page.NextSyncToken, nil
+		}
+		pageToken = page.NextPageToken
+	}
+	return "", errors.New("Google Calendar returned too many pages of events.")
 }

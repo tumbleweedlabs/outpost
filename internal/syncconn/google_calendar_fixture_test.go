@@ -45,9 +45,16 @@ type googleProvider struct {
 	oauth     http.HandlerFunc
 	failures  []googleFailure
 	created   int // numbers inserted events and calendars
-	// hold, when set, blocks the next events request until it is closed and
-	// signals arrived once the request is waiting.
-	hold, arrived chan struct{}
+	// hold, when set, blocks the next matching events request until it is closed
+	// and signals arrived once the request is waiting.
+	hold, arrived     chan struct{}
+	holdMatchPage     bool
+	holdPageToken     string
+	eventsPageSize    int
+	expireOnPageToken string
+	failPageToken     string
+	failPageStatus    int
+	eventOrder        map[string][]string
 	// now dates channel expirations; tests point it at the Instance clock.
 	now      func() time.Time
 	channels []*googleFakeChannel
@@ -267,12 +274,52 @@ func (p *googleProvider) setOAuth(handler http.HandlerFunc) {
 	p.oauth = handler
 }
 
+func (p *googleProvider) setEventsPageSize(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.eventsPageSize = n
+}
+
+func (p *googleProvider) setEventOrder(calendarID string, ids []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.eventOrder == nil {
+		p.eventOrder = make(map[string][]string)
+	}
+	p.eventOrder[calendarID] = slices.Clone(ids)
+}
+
+func (p *googleProvider) expireIncrementalOnPage(pageToken string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.expireOnPageToken = pageToken
+}
+
+func (p *googleProvider) failEventsPageOnce(pageToken string, status int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failPageToken = pageToken
+	p.failPageStatus = status
+}
+
 // holdEvents makes the next events request wait. It returns a channel closed
 // once a request is waiting and a release function.
 func (p *googleProvider) holdEvents() (<-chan struct{}, func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.hold, p.arrived = make(chan struct{}), make(chan struct{})
+	p.holdMatchPage, p.holdPageToken = false, ""
+	hold := p.hold
+	var once sync.Once
+	return p.arrived, func() { once.Do(func() { close(hold) }) }
+}
+
+// holdEventsPage makes the next events.list request carrying pageToken wait.
+func (p *googleProvider) holdEventsPage(pageToken string) (<-chan struct{}, func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hold, p.arrived = make(chan struct{}), make(chan struct{})
+	p.holdMatchPage, p.holdPageToken = true, pageToken
 	hold := p.hold
 	var once sync.Once
 	return p.arrived, func() { once.Do(func() { close(hold) }) }
@@ -365,8 +412,9 @@ func (p *googleProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if len(parts) == 2 && req.Method == http.MethodGet {
-		if hold := p.hold; hold != nil {
+		if hold := p.hold; hold != nil && (!p.holdMatchPage || req.URL.Query().Get("pageToken") == p.holdPageToken) {
 			p.hold = nil
+			p.holdMatchPage = false
 			close(p.arrived)
 			p.mu.Unlock()
 			select {
@@ -501,7 +549,7 @@ func (p *googleProvider) peopleAPI(w http.ResponseWriter, req *http.Request, res
 				listed = append(listed, person.body)
 			}
 		}
-		items, next := page(listed, query.Get("pageToken"))
+		items, next := pageWithSize(listed, query.Get("pageToken"), p.eventsPageSize)
 		body := map[string]any{"connections": items, "totalItems": len(listed)}
 		if next != "" {
 			body["nextPageToken"] = next
@@ -525,16 +573,24 @@ func googleError(w http.ResponseWriter, status int, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "message": message}})
 }
 
-// page returns one page of items and the token of the next, if any.
-func page[T any](items []T, token string) ([]T, string) {
+// pageWithSize returns one page of items of size pageSize and the next token.
+func pageWithSize[T any](items []T, token string, pageSize int) ([]T, string) {
+	if pageSize <= 0 {
+		pageSize = googlePageSize
+	}
 	start, _ := strconv.Atoi(token)
 	start = min(start, len(items))
-	end := min(start+googlePageSize, len(items))
+	end := min(start+pageSize, len(items))
 	next := ""
 	if end < len(items) {
 		next = strconv.Itoa(end)
 	}
 	return items[start:end], next
+}
+
+// page returns one page of items and the token of the next, if any.
+func page[T any](items []T, token string) ([]T, string) {
+	return pageWithSize(items, token, googlePageSize)
 }
 
 func (p *googleProvider) calendarList(w http.ResponseWriter, req *http.Request) {
@@ -558,7 +614,19 @@ func (p *googleProvider) events(w http.ResponseWriter, req *http.Request, c *goo
 		return
 	}
 	since := -1
+	if p.failPageToken != "" && query.Get("pageToken") == p.failPageToken {
+		status := p.failPageStatus
+		p.failPageToken = ""
+		p.failPageStatus = 0
+		googleError(w, status, "Temporary backend error.")
+		return
+	}
 	if token := query.Get("syncToken"); token != "" {
+		if p.expireOnPageToken != "" && query.Get("pageToken") == p.expireOnPageToken {
+			p.expireOnPageToken = ""
+			googleError(w, http.StatusGone, "Sync token expired mid-pagination.")
+			return
+		}
 		version, err := strconv.Atoi(strings.TrimPrefix(token, "v"))
 		if err != nil || version < p.expired {
 			googleError(w, http.StatusGone, "Sync token is no longer valid, a full sync is required.")
@@ -566,11 +634,30 @@ func (p *googleProvider) events(w http.ResponseWriter, req *http.Request, c *goo
 		}
 		since = version
 	}
+	calID, _ := c.entry["id"].(string)
 	ids := make([]string, 0, len(c.events))
-	for id := range c.events {
-		ids = append(ids, id)
+	if order := p.eventOrder[calID]; len(order) > 0 {
+		seen := make(map[string]bool, len(order))
+		for _, id := range order {
+			if _, ok := c.events[id]; ok {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+		var rest []string
+		for id := range c.events {
+			if !seen[id] {
+				rest = append(rest, id)
+			}
+		}
+		slices.Sort(rest)
+		ids = append(ids, rest...)
+	} else {
+		for id := range c.events {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
 	}
-	slices.Sort(ids)
 	var listed []map[string]any
 	if uid := query.Get("iCalUID"); uid != "" {
 		// The iCalUID filter lists a series with its exceptions, deleted
@@ -585,7 +672,7 @@ func (p *googleProvider) events(w http.ResponseWriter, req *http.Request, c *goo
 				listed = append(listed, event.resource(id))
 			}
 		}
-		items, next := page(listed, query.Get("pageToken"))
+		items, next := pageWithSize(listed, query.Get("pageToken"), p.eventsPageSize)
 		body := map[string]any{"kind": "calendar#events", "items": items}
 		if next != "" {
 			body["nextPageToken"] = next
@@ -607,7 +694,7 @@ func (p *googleProvider) events(w http.ResponseWriter, req *http.Request, c *goo
 			listed = append(listed, event.body)
 		}
 	}
-	items, next := page(listed, query.Get("pageToken"))
+	items, next := pageWithSize(listed, query.Get("pageToken"), p.eventsPageSize)
 	body := map[string]any{"kind": "calendar#events", "items": items}
 	if next != "" {
 		body["nextPageToken"] = next

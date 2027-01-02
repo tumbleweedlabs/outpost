@@ -104,12 +104,12 @@ func (s *Service) runDAVJob(ctx context.Context, rc jobs.RunContext) error {
 		fetchErr = s.pushDAV(ctx, job, session)
 	}
 	if fetchErr == nil {
-		snapshot, known, err := davSnapshot(ctx, s.store.Queries(), job.WorkspaceID, connectionID)
+		snapshot, known, err := davSnapshot(ctx, s.store.Queries(), job.WorkspaceID, connectionID, current.Kind != KindGoogle)
 		if err != nil {
 			return err
 		}
 		if current.Kind == KindGoogle {
-			fetched, fetchErr = s.fetchGoogleAndSyncChannels(ctx, session, settings, current, snapshot, known)
+			fetched, fetchErr = s.fetchGoogleAndSyncChannels(ctx, job, session, settings, current, snapshot, known)
 		} else {
 			fetchErr = session.Do(ctx, func(client *providersync.DAVClient) error {
 				var err error
@@ -118,7 +118,8 @@ func (s *Service) runDAVJob(ctx context.Context, rc jobs.RunContext) error {
 			})
 		}
 	}
-	if errors.Is(fetchErr, jobs.ErrLeaseLost) {
+	var internalErr googleInternalError
+	if errors.Is(fetchErr, jobs.ErrLeaseLost) || errors.As(fetchErr, &internalErr) {
 		return fetchErr
 	}
 	expectedCipher := current.CredentialCipher
@@ -232,8 +233,10 @@ func (s *Service) runDAVJob(ctx context.Context, rc jobs.RunContext) error {
 }
 
 // davSnapshot lists a connection's collections and the provider versions
-// Outpost holds for each followed one.
-func davSnapshot(ctx context.Context, q *sqlcgen.Queries, workspace, connectionID string) ([]sqlcgen.DavCollection, map[string]map[string]string, error) {
+// Outpost holds for each followed one. When loadCalendarObjects is false
+// (Google Calendar streaming/scoped sync), calendar dav_objects are not
+// scanned up front.
+func davSnapshot(ctx context.Context, q *sqlcgen.Queries, workspace, connectionID string, loadCalendarObjects bool) ([]sqlcgen.DavCollection, map[string]map[string]string, error) {
 	snapshot, err := q.ListDAVCollections(ctx, sqlcgen.ListDAVCollectionsParams{WorkspaceID: workspace, ConnectionID: connectionID})
 	if err != nil {
 		return nil, nil, err
@@ -241,7 +244,7 @@ func davSnapshot(ctx context.Context, q *sqlcgen.Queries, workspace, connectionI
 	known := make(map[string]map[string]string)
 	for _, collection := range snapshot {
 		switch {
-		case collection.CalendarID.Valid:
+		case collection.CalendarID.Valid && loadCalendarObjects:
 			objects, err := q.ListDAVObjects(ctx, collection.ID)
 			if err != nil {
 				return nil, nil, err
@@ -510,7 +513,22 @@ func (s *Service) applyDAVFetchTx(ctx context.Context, q *sqlcgen.Queries, row s
 			}
 			continue
 		}
-		state, err := s.applyFetchedCollectionTx(ctx, q, collection, row.AccountLabel, item)
+		var state string
+		var err error
+		if item.AlreadyApplied {
+			state = item.AppliedState
+			if item.Err != nil {
+				state = "error"
+				err = q.SetDAVCollectionState(ctx, sqlcgen.SetDAVCollectionStateParams{
+					WorkspaceID: collection.WorkspaceID,
+					ID:          collection.ID,
+					State:       state,
+					Detail:      item.Err.Error(),
+				})
+			}
+		} else {
+			state, err = s.applyFetchedCollectionTx(ctx, q, collection, row.AccountLabel, item)
+		}
 		if err != nil {
 			return 0, 0, davSyncCounts{}, err
 		}
@@ -520,6 +538,10 @@ func (s *Service) applyDAVFetchTx(ctx context.Context, q *sqlcgen.Queries, row s
 		switch {
 		case item.Err != nil:
 			counts.errors++
+		case item.AlreadyApplied:
+			if !item.Unchanged && state != StateEmptyGuard {
+				counts.calendarItems += item.AppliedItems
+			}
 		case !item.Unchanged && state != StateEmptyGuard:
 			counts.calendarItems += int64(len(item.Objects) + len(item.Removed))
 		}
@@ -612,8 +634,8 @@ func (s *Service) applyFetchedCollectionTx(ctx context.Context, q *sqlcgen.Queri
 	}
 
 	skipped := 0
-	attached := make(map[string]bool)
-	attachedTrash := make(map[string]bool)
+	attached := make(map[string]string)
+	attachedTrash := make(map[string]string)
 	for _, object := range item.Objects {
 		// A provider change to a member with an unsent local change is a
 		// collision: the provider copy stays live and the local edit is kept
@@ -625,10 +647,10 @@ func (s *Service) applyFetchedCollectionTx(ctx context.Context, q *sqlcgen.Queri
 			}
 			if kept, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{CollectionID: collection.ID, Href: object.Href}); err == nil {
 				if kept.EventID.Valid {
-					attached[kept.EventID.String] = true
+					attached[kept.EventID.String] = object.Href
 				}
 				if kept.TrashEventID.Valid {
-					attachedTrash[kept.TrashEventID.String] = true
+					attachedTrash[kept.TrashEventID.String] = object.Href
 				}
 			}
 			continue
@@ -662,11 +684,15 @@ func (s *Service) applyFetchedCollectionTx(ctx context.Context, q *sqlcgen.Queri
 			continue
 		}
 		var eventID, trashEventID string
-		if object.EventID.Valid && !attached[object.EventID.String] {
-			eventID = object.EventID.String
+		if object.EventID.Valid {
+			if owner, claimed := attached[object.EventID.String]; !claimed || owner == href {
+				eventID = object.EventID.String
+			}
 		}
-		if object.TrashEventID.Valid && !attachedTrash[object.TrashEventID.String] {
-			trashEventID = object.TrashEventID.String
+		if object.TrashEventID.Valid {
+			if owner, claimed := attachedTrash[object.TrashEventID.String]; !claimed || owner == href {
+				trashEventID = object.TrashEventID.String
+			}
 		}
 		if err := s.calendar.DeleteRemoteEventTx(ctx, q, calendar.DeleteRemoteEventInput{
 			WorkspaceID:  collection.WorkspaceID,
@@ -703,9 +729,12 @@ func refreshFetchedConflicts(ctx context.Context, q *sqlcgen.Queries, collection
 }
 
 // applyRemoteObjectTx mirrors one fetched member. It returns false when the
-// member could not be used.
+// member could not be used. attached and attachedTrash map each claimed local
+// event or Trash row ID to the member href that claimed it, so re-applying the
+// same href in a later batch updates in place while two distinct hrefs cannot
+// claim the same row.
 func (s *Service) applyRemoteObjectTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, calendarID, accountAddress string,
-	stored map[string]sqlcgen.DavObject, object providersync.Object, attached, attachedTrash map[string]bool) (bool, error) {
+	stored map[string]sqlcgen.DavObject, object providersync.Object, attached, attachedTrash map[string]string) (bool, error) {
 	previous, known := stored[object.Href]
 	var prevEventID, prevTrashEventID string
 	if known && previous.Kind == "event" {
@@ -725,10 +754,12 @@ func (s *Service) applyRemoteObjectTx(ctx context.Context, q *sqlcgen.Queries, c
 		PreviousEventID:      prevEventID,
 		PreviousTrashEventID: prevTrashEventID,
 		IsEventClaimed: func(eventID string) bool {
-			return attached[eventID]
+			owner, ok := attached[eventID]
+			return ok && owner != object.Href
 		},
 		IsTrashClaimed: func(trashID string) bool {
-			return attachedTrash[trashID]
+			owner, ok := attachedTrash[trashID]
+			return ok && owner != object.Href
 		},
 	})
 	if err != nil {
@@ -742,14 +773,14 @@ func (s *Service) applyRemoteObjectTx(ctx context.Context, q *sqlcgen.Queries, c
 	case calendar.RemoteEventMirrorInvalid, calendar.RemoteEventMirrorDuplicate:
 		return false, q.UpsertDAVObject(ctx, record)
 	case calendar.RemoteEventMirrorTrashed:
-		attachedTrash[res.TrashEventID] = true
+		attachedTrash[res.TrashEventID] = object.Href
 		record.Kind, record.TrashEventID = "event", sql.NullString{String: res.TrashEventID, Valid: true}
 		return true, q.UpsertDAVObject(ctx, record)
 	case calendar.RemoteEventMirrorSuppressed:
 		record.Kind = "event"
 		return true, q.UpsertDAVObject(ctx, record)
 	case calendar.RemoteEventMirrorLive:
-		attached[res.EventID] = true
+		attached[res.EventID] = object.Href
 		record.Kind, record.EventID = "event", sql.NullString{String: res.EventID, Valid: true}
 		return true, q.UpsertDAVObject(ctx, record)
 	default:
