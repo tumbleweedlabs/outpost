@@ -711,7 +711,7 @@ export async function clearDriveFolderTreeDirtyTx(tx: SqliteTransaction): Promis
 
 // -----------------------------------------------------------------------------
 // Inline-`tx` SQLite primitives (`drive_cached_items` & `drive_search_items`)
-// Never call flat `search-index` helpers (which would re-enter `serializeCacheFtsWrite`).
+// Run inline SQL inside the active transaction (never re-enter `serializeCacheFtsWrite`).
 // -----------------------------------------------------------------------------
 
 export async function upsertDriveBulkItemsTx(

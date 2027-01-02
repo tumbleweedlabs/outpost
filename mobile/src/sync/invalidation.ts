@@ -1,23 +1,6 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 
 import { evictAuthorizedImageCache } from '../core/authorized-image-cache';
-import {
-  deleteCachedMailConversations,
-  deleteCachedMailConversationsByAccount,
-  deleteCachedMailConversationsByFolder,
-  deleteCachedMailMessages,
-  deleteCachedMailMessagesByAccount,
-  deleteCachedMailMessagesByFolder,
-  deleteCachedMailMessagesByThread,
-  getCachedMailConversation,
-  getCachedMailMessage,
-  listCachedMailMessages,
-  runWithDiskFullGuard,
-  upsertCachedMailConversations,
-  type DiskFullGuard,
-} from '../storage/bulk-cache';
-import type { CacheStore } from '../storage/cache-db';
-import { reconcileSearchIndexForSyncChanges } from '../storage/search-index';
 import type { ReconcileSyncChangesResult, SyncReconcileCoordinator } from '../stores/core';
 import type { NotesReadThroughStore } from '../stores/notes';
 import type { SyncChangeItem } from './types';
@@ -41,20 +24,14 @@ export type SyncReconcileStores = Pick<
 
 export interface InvalidateQueriesForChangesOptions {
   /**
-   * Read-through store reconciliation coordinator. When provided,
+   * Read-through store reconciliation coordinator.
    * `stores.markSyncTombstones(changes)` executes synchronously BEFORE
    * `flushRecordedKeys()` triggers active TanStack Query refetches, and
    * `stores.reconcileSyncChanges(changes, { tombstoneMark, ... })` reconciles
-   * offline FTS5 tables, `recent_opened_items`, Tasks bulk tables, and legacy
-   * bulk reconcilers in a single coordinated pass.
+   * offline FTS5 tables, `recent_opened_items`, and App bulk tables in a single
+   * coordinated pass.
    */
-  readonly stores?: SyncReconcileStores;
-  /**
-   * Legacy fallback `CacheStore` used ONLY when `stores` is omitted (e.g.
-   * isolated unit tests without `MobileAppStores`). Ignored when `stores` is
-   * provided so reconciliation never runs twice.
-   */
-  readonly cacheStore?: CacheStore;
+  readonly stores: SyncReconcileStores;
   /** Optional `CacheStore.getRebuildGeneration()` captured before fetching deltas. */
   readonly expectedGeneration?: number;
   /** Optional abort signal forwarded into `stores.reconcileSyncChanges`. */
@@ -62,7 +39,7 @@ export interface InvalidateQueriesForChangesOptions {
 }
 
 export interface InvalidateQueriesForChangesResult {
-  /** Result from `stores.reconcileSyncChanges`, or `null` when `options.stores` was not provided. */
+  /** Result from `stores.reconcileSyncChanges`, or `null` when `changes` was empty. */
   readonly reconcileResult: ReconcileSyncChangesResult | null;
 }
 
@@ -500,209 +477,6 @@ function isMailConversationResourceType(resourceType: string, id: string): boole
   );
 }
 
-function isMailFolderResourceType(resourceType: string, id: string): boolean {
-  return (
-    resourceType === 'mail_folder' ||
-    resourceType === 'folder' ||
-    id.startsWith('mfl_') ||
-    id.startsWith('fld_')
-  );
-}
-
-function isMailAccountResourceType(resourceType: string, id: string): boolean {
-  return (
-    resourceType === 'mail_account' ||
-    resourceType === 'account' ||
-    id.startsWith('mac_') ||
-    id.startsWith('acc_')
-  );
-}
-
-export interface ReconcileMailBulkCacheResult {
-  /** Multi-message threads that still have remaining messages and should be refetched. */
-  readonly affectedThreadIds: readonly string[];
-}
-
-/**
- * Reconciles `mail` delete tombstones from `/api/v1/sync/changes` or SSE
- * `item.changed` against `cache.db`'s indexed `mail_cached_conversations` and
- * `mail_cached_messages` tables. Stops cleanly on disk-full errors without throwing.
- */
-export async function reconcileMailBulkCacheForSyncChanges(
-  cacheStore: CacheStore,
-  changes: readonly SyncChangeItem[],
-  options?: {
-    readonly diskFullGuard?: DiskFullGuard;
-    readonly signal?: AbortSignal;
-  },
-): Promise<ReconcileMailBulkCacheResult> {
-  if (typeof cacheStore.withTransaction !== 'function') {
-    return { affectedThreadIds: [] };
-  }
-  const guard = options?.diskFullGuard;
-  const signal = options?.signal;
-  const shouldStop = (): boolean => Boolean(guard?.isDiskFull() || signal?.aborted);
-  const runGuarded = <T>(op: () => Promise<T>) =>
-    guard ? guard.run(op) : runWithDiskFullGuard(op);
-
-  if (shouldStop()) {
-    return { affectedThreadIds: [] };
-  }
-
-  const messageIdsToDelete: string[] = [];
-  const threadIdsToDelete: string[] = [];
-  const folderIdsToDelete: string[] = [];
-  const accountIdsToDelete: string[] = [];
-  const affectedThreadIds = new Set<string>();
-
-  for (const change of changes) {
-    if (change.pillar.trim().toLowerCase() !== 'mail') {
-      continue;
-    }
-    const op = change.op.trim().toLowerCase();
-    if (op !== 'delete') {
-      continue;
-    }
-    const id = change.resource_id.trim();
-    if (!id) {
-      continue;
-    }
-    const resourceType = change.resource_type.trim().toLowerCase();
-    if (isMailMessageResourceType(resourceType, id)) {
-      messageIdsToDelete.push(id);
-    } else if (isMailConversationResourceType(resourceType, id)) {
-      threadIdsToDelete.push(id);
-    } else if (isMailFolderResourceType(resourceType, id)) {
-      folderIdsToDelete.push(id);
-    } else if (isMailAccountResourceType(resourceType, id)) {
-      accountIdsToDelete.push(id);
-    }
-  }
-
-  if (messageIdsToDelete.length > 0 && !shouldStop()) {
-    // Capture parent thread IDs BEFORE deleting the message rows so empty threads
-    // disappear immediately offline and multi-message threads reconcile cleanly.
-    const touchedThreads = new Set<string>();
-    const deletedMsgSet = new Set(messageIdsToDelete);
-    for (const msgId of messageIdsToDelete) {
-      if (shouldStop()) {
-        return { affectedThreadIds: [...affectedThreadIds] };
-      }
-      const cachedMsg = await getCachedMailMessage(cacheStore, msgId).catch(() => null);
-      if (cachedMsg?.threadId) {
-        touchedThreads.add(cachedMsg.threadId);
-      }
-    }
-
-    await runGuarded(() => deleteCachedMailMessages(cacheStore, messageIdsToDelete)).catch(
-      () => undefined,
-    );
-
-    for (const threadId of touchedThreads) {
-      if (shouldStop()) {
-        return { affectedThreadIds: [...affectedThreadIds] };
-      }
-      const remainingMsgs = await listCachedMailMessages(cacheStore, {
-        threadId,
-        limit: 50,
-      }).catch(() => []);
-      if (remainingMsgs.length === 0) {
-        await runGuarded(() => deleteCachedMailConversations(cacheStore, [threadId])).catch(
-          () => undefined,
-        );
-      } else {
-        affectedThreadIds.add(threadId);
-        // Prune deleted message(s) from cached conversation detail immediately so
-        // offline readers never show a deleted message while waiting to refetch.
-        const cachedConv = await getCachedMailConversation<
-          unknown,
-          {
-            readonly id: string;
-            readonly account_id: string;
-            readonly messages?:
-              | readonly { readonly id: string; readonly folder_id?: string }[]
-              | null;
-            readonly [key: string]: unknown;
-          }
-        >(cacheStore, threadId).catch(() => null);
-        if (cachedConv?.detail && Array.isArray(cachedConv.detail.messages)) {
-          const filtered = cachedConv.detail.messages.filter((m) => !deletedMsgSet.has(m.id));
-          if (filtered.length === 0) {
-            await runGuarded(() => deleteCachedMailConversations(cacheStore, [threadId])).catch(
-              () => undefined,
-            );
-          } else if (filtered.length !== cachedConv.detail.messages.length) {
-            const folderIds = Array.from(
-              new Set(
-                filtered
-                  .map((m) => m.folder_id)
-                  .filter((fid): fid is string => Boolean(fid && fid.trim())),
-              ),
-            );
-            const { views: _staleViews, ...detailWithoutStaleViews } = cachedConv.detail;
-            await runGuarded(() =>
-              upsertCachedMailConversations(cacheStore, [
-                {
-                  threadId,
-                  accountId: cachedConv.accountId,
-                  primaryFolderId: folderIds[0] ?? '',
-                  folderIds,
-                  mergeFolderIds: false,
-                  detail: { ...detailWithoutStaleViews, messages: filtered },
-                },
-              ]),
-            ).catch(() => undefined);
-          }
-        }
-      }
-    }
-  }
-  if (threadIdsToDelete.length > 0 && !shouldStop()) {
-    await runGuarded(() => deleteCachedMailConversations(cacheStore, threadIdsToDelete)).catch(
-      () => undefined,
-    );
-    for (const threadId of threadIdsToDelete) {
-      if (shouldStop()) {
-        return { affectedThreadIds: [...affectedThreadIds] };
-      }
-      affectedThreadIds.delete(threadId);
-      await runGuarded(() => deleteCachedMailMessagesByThread(cacheStore, threadId)).catch(
-        () => undefined,
-      );
-    }
-  }
-  for (const folderId of folderIdsToDelete) {
-    if (shouldStop()) {
-      return { affectedThreadIds: [...affectedThreadIds] };
-    }
-    await runGuarded(() => deleteCachedMailConversationsByFolder(cacheStore, folderId)).catch(
-      () => undefined,
-    );
-    if (shouldStop()) {
-      return { affectedThreadIds: [...affectedThreadIds] };
-    }
-    await runGuarded(() => deleteCachedMailMessagesByFolder(cacheStore, folderId)).catch(
-      () => undefined,
-    );
-  }
-  for (const accountId of accountIdsToDelete) {
-    if (shouldStop()) {
-      return { affectedThreadIds: [...affectedThreadIds] };
-    }
-    await runGuarded(() => deleteCachedMailConversationsByAccount(cacheStore, accountId)).catch(
-      () => undefined,
-    );
-    if (shouldStop()) {
-      return { affectedThreadIds: [...affectedThreadIds] };
-    }
-    await runGuarded(() => deleteCachedMailMessagesByAccount(cacheStore, accountId)).catch(
-      () => undefined,
-    );
-  }
-
-  return { affectedThreadIds: [...affectedThreadIds] };
-}
-
 export interface QuietInactiveMailRefreshInput {
   readonly threadIds: readonly string[];
   readonly messageIds: readonly string[];
@@ -711,18 +485,15 @@ export interface QuietInactiveMailRefreshInput {
 
 export interface CreateMailCacheInvalidationRegistryOptions {
   /**
-   * Legacy fallback `CacheStore` used to reconcile Mail delete tombstones only
-   * when `invalidateQueriesForChanges` runs without `options.stores` and
-   * `reconcileViaStores` is not `true`.
+   * Read-through store reconciliation coordinator (`MobileAppStores`).
+   * Inside `invalidateQueriesForChanges`, `stores.reconcileSyncChanges` runs
+   * once for the batch and delivers `mailAffectedThreadIds` via the batch
+   * consumer before quiet Mail refresh runs. Direct calls to the `mail`
+   * invalidator outside an active batch run best-effort reconciliation through
+   * `stores` (only when no batch is open, without surfacing `ok`/`skipped`
+   * status—never use direct handler calls to gate sync cursor advancement).
    */
-  readonly cacheStore?: CacheStore;
-  /**
-   * When `true`, skips per-change `reconcileMailBulkCacheForSyncChanges` so
-   * `stores.reconcileSyncChanges` owns Mail bulk reconciliation once per batch
-   * and delivers `mailAffectedThreadIds` into `pendingThreadIds` before quiet
-   * Mail refresh runs (`#1696`).
-   */
-  readonly reconcileViaStores?: boolean;
+  readonly stores: SyncReconcileStores;
   /**
    * Returns `true` when the Mail screen is currently focused, in which case active
    * TanStack Query invalidation already refreshes the visible Mail view and quiet
@@ -754,16 +525,16 @@ function defaultIsMailTabActive(): boolean {
  * Builds a Mail `SyncPillarInvalidationRegistry` that:
  * 1. Preserves default `['mail']` query invalidation,
  * 2. Receives `mailAffectedThreadIds` from `stores.reconcileSyncChanges` into
- *    `pendingThreadIds` before quiet Mail refresh runs (falling back to legacy
- *    `reconcileMailBulkCacheForSyncChanges` only when invoked without `stores`), and
+ *    `pendingThreadIds` before quiet Mail refresh runs (falling back to
+ *    best-effort `stores` reconciliation only when the `mail` handler is
+ *    invoked directly with no batch open; never used to advance a sync cursor), and
  * 3. Coalesces Mail deltas arriving while Mail is inactive into at most one active
  *    plus one pending quiet refresh of folders, counts, Inbox, and changed threads/messages (#1322).
  */
 export function createMailCacheInvalidationRegistry(
   options: CreateMailCacheInvalidationRegistryOptions,
 ): MailCacheInvalidationHandle {
-  const { cacheStore, onInactiveMailRefresh } = options;
-  const reconcileViaStores = Boolean(options.reconcileViaStores);
+  const { stores, onInactiveMailRefresh } = options;
   const isMailTabActive = options.isMailTabActive ?? defaultIsMailTabActive;
   const shouldRunQuietRefresh = options.shouldRunQuietRefresh ?? (() => true);
 
@@ -898,18 +669,18 @@ export function createMailCacheInvalidationRegistry(
     pendingQueryClient = queryClient;
     pendingRefresh = true;
 
-    if (pendingStoreReconcileBatches > 0 || reconcileViaStores || !cacheStore) {
-      if (pendingReconcileCount === 0 && pendingRefresh && !disposed) {
-        scheduleFlush();
-      }
+    if (pendingStoreReconcileBatches > 0) {
       return;
     }
 
     pendingReconcileCount += 1;
     try {
-      const reconciled = await reconcileMailBulkCacheForSyncChanges(cacheStore, [change]);
-      for (const threadId of reconciled.affectedThreadIds) {
-        pendingThreadIds.add(threadId);
+      const tombstoneMark = stores.markSyncTombstones([change]);
+      const reconciled = await stores.reconcileSyncChanges([change], { tombstoneMark });
+      for (const threadId of reconciled.mailAffectedThreadIds) {
+        if (threadId) {
+          pendingThreadIds.add(threadId);
+        }
       }
     } finally {
       pendingReconcileCount -= 1;
@@ -1396,9 +1167,8 @@ function isCoalesceableQueryKeyInvalidation(
 /**
  * Invalidates affected TanStack Query keys for a batch of ordered delta changes
  * (from `/api/v1/sync/changes` or SSE `item.changed`) and reconciles local
- * offline caches.
+ * offline caches through `options.stores`.
  *
- * When `options.stores` is provided:
  * 1. Calls `options.stores.markSyncTombstones(changes)` synchronously **before**
  *    custom handlers or `flushRecordedKeys()` trigger any active TanStack Query
  *    refetches, fencing stale in-flight fetches without dropping post-fence
@@ -1407,9 +1177,6 @@ function isCoalesceableQueryKeyInvalidation(
  *    expectedGeneration, signal })` **once** for the entire batch and delivers
  *    any `mailAffectedThreadIds` to composed Mail invalidation consumers before
  *    quiet inactive-tab Mail refresh flushes.
- *
- * Falls back to `reconcileSearchIndexForSyncChanges(options.cacheStore, changes)`
- * only when `options.stores` is omitted.
  *
  * Splits focused vs. inactive tab invalidations: focused-tab keys use
  * `refetchType: 'active'` while inactive mounted-tab keys use `refetchType: 'none'`
@@ -1426,13 +1193,13 @@ function isCoalesceableQueryKeyInvalidation(
  *
  * @returns `{ reconcileResult }` containing the `ReconcileSyncChangesResult`
  *   returned by `options.stores.reconcileSyncChanges`, or `null` when
- *   `changes` is empty or `options.stores` was not provided.
+ *   `changes` is empty.
  */
 export async function invalidateQueriesForChanges(
   queryClient: QueryClient,
   changes: readonly SyncChangeItem[],
-  customRegistry?: SyncPillarInvalidationRegistry,
-  options?: InvalidateQueriesForChangesOptions,
+  customRegistry: SyncPillarInvalidationRegistry | undefined,
+  options: InvalidateQueriesForChangesOptions,
 ): Promise<InvalidateQueriesForChangesResult> {
   if (changes.length === 0) {
     return { reconcileResult: null };
@@ -1442,9 +1209,9 @@ export async function invalidateQueriesForChanges(
   // `flushRecordedKeys()` trigger any active TanStack Query refetches so stale
   // in-flight fetches cannot resurrect deleted rows while post-fence refetches
   // proceed cleanly (#1696).
-  const stores = options?.stores;
-  const tombstoneMark = stores ? stores.markSyncTombstones(changes) : undefined;
-  const batchConsumers = stores ? getBatchReconcileConsumers(customRegistry) : [];
+  const { stores } = options;
+  const tombstoneMark = stores.markSyncTombstones(changes);
+  const batchConsumers = getBatchReconcileConsumers(customRegistry);
   for (const consumer of batchConsumers) {
     consumer.beginBatch(queryClient);
   }
@@ -1555,30 +1322,22 @@ export async function invalidateQueriesForChanges(
 
     flushRecordedKeys();
 
-    if (stores) {
-      reconcileResult = await stores.reconcileSyncChanges(changes, {
-        ...(tombstoneMark ? { tombstoneMark } : {}),
-        ...(options?.expectedGeneration !== undefined
-          ? { expectedGeneration: options.expectedGeneration }
-          : {}),
-        ...(options?.signal ? { signal: options.signal } : {}),
-      });
-    } else if (options?.cacheStore) {
-      await reconcileSearchIndexForSyncChanges(options.cacheStore, changes);
-    }
+    reconcileResult = await stores.reconcileSyncChanges(changes, {
+      tombstoneMark,
+      ...(options.expectedGeneration !== undefined
+        ? { expectedGeneration: options.expectedGeneration }
+        : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
 
     if (customTasks.length > 0) {
       await Promise.all(customTasks);
       flushRecordedKeys();
     }
 
-    if (stores) {
-      notifyBatchConsumersComplete(reconcileResult);
-    }
+    notifyBatchConsumersComplete(reconcileResult);
   } finally {
-    if (stores) {
-      notifyBatchConsumersComplete(reconcileResult);
-    }
+    notifyBatchConsumersComplete(reconcileResult);
   }
 
   return { reconcileResult };

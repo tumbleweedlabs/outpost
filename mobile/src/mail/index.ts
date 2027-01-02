@@ -1,3 +1,8 @@
+/**
+ * Mixed Mail root barrel (includes React Native UI modules `MailHtmlReader` and
+ * `composer-engine`). Banned from `mobile/src/stores/**` and pure `mobile/src/mail/**`
+ * modules — import pure Mail domain symbols from `./domain` or pure submodules instead.
+ */
 export {
   ALLOWED_INLINE_IMAGE_MIME_TYPES,
   ALLOWED_LINK_SCHEMES,
@@ -5,36 +10,34 @@ export {
   MAX_INLINE_IMAGE_BUDGET_BYTES,
   REMOTE_IMAGE_PROXY_PATH,
   REMOTE_IMAGE_PROXY_PREFIX,
+  REMOTE_IMAGE_PROXY_URL_RE,
   bytesToBase64,
   classifyLinkUrl,
   containsRemoteImageProxyUrl,
-  createMailHtmlOfflineCache,
   createMailHtmlSecurityPolicy,
   evaluateFirewallRequest,
   fetchAndPrepareMailHtml,
+  isSafeBlockedMailHtmlDocument,
   mailHtmlCacheKey,
   prepareMailHtmlDocument,
   sniffRasterImageMime,
   type AllowedInlineImageMimeType,
   type AllowedLinkScheme,
   type ClassifiedLinkUrl,
-  type CreateMailHtmlOfflineCacheOptions,
   type CreateSecurityPolicyOptions,
   type FetchAndPrepareMailHtmlOptions,
   type FirewallDecision,
   type FirewallRequestCheck,
   type FirewallResourceType,
-  type MailHtmlCacheStorage,
   type MailHtmlFirewallMode,
   type MailHtmlLinkAction,
-  type MailHtmlOfflineCache,
-  type MailHtmlOfflineCacheSaveOptions,
   type MailHtmlSecurityPolicy,
   type MailInlineImageRef,
   type MailMessageHtmlResource,
   type PrepareMailHtmlDocumentOptions,
   type PreparedMailHtml,
 } from './html-pipeline';
+export type { CachedSafeMailHtmlDocument } from './safe-html-guard';
 export {
   MAIL_HTML_LIGHT_CANVAS,
   MIN_MAIL_HTML_HEIGHT,

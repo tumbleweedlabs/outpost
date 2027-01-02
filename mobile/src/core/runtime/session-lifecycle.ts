@@ -18,12 +18,12 @@ import {
   type AutomaticFileCache,
 } from '../../storage/automatic-file-cache';
 import { createDurableAvailableOfflineStore } from '../../storage/available-offline-store';
-import { createDiskFullGuard } from '../../storage/bulk-cache';
 import type { CacheStore } from '../../storage/cache-db';
 import {
   DEVICE_SETTING_KEYS,
   createDeviceSettingsStore,
 } from '../../storage/device-settings-store';
+import { createDiskFullGuard } from '../../storage/disk-full';
 import {
   createDurableDriveStagingStore,
   type DurableDriveStagingStore,
@@ -894,7 +894,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       const activeServices = sessionServices;
       mailCacheInvalidation = createMailCacheInvalidationRegistry({
-        reconcileViaStores: true,
+        stores,
         isMailTabActive: () => activeServices.isPillarFocused('mail'),
         shouldRunQuietRefresh: (pillar) => activeServices.shouldRunQuietForegroundRefresh(pillar),
         onInactiveMailRefresh: async ({ threadIds, messageIds, signal }) => {

@@ -5,12 +5,7 @@ import { MOBILE_CAPABILITIES, type CapabilitySource } from '../../auth/capabilit
 import type { AppPreferencesSnapshot } from '../../core/runtime/app-stores';
 import type { DriveItem, DriveListing, DriveTag } from '../../drive';
 import { createDiskFullGuard } from '../../storage/disk-full';
-import {
-  getOfflineNoteText,
-  listRecentOpenedItems,
-  recordRecentOpenedItem,
-  upsertNotesOfflineText,
-} from '../../storage';
+import { listRecentOpenedItems, recordRecentOpenedItem } from '../../storage/recent-activity';
 import {
   createSyncReconcileCoordinator,
   type CreateStoreCoreBundleOptions,
@@ -20,8 +15,10 @@ import {
 import {
   createDeferred,
   createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
   type StoreCoreTestContext,
 } from '../core/test-harness';
+import { createNotesReadThroughStore, type NotesReadThroughStore } from '../notes';
 import { createOfflineSearchStore } from '../search';
 import {
   DRIVE_BFS_MAX_PAGES_PER_FOLDER,
@@ -81,6 +78,7 @@ function makeListing(
 interface DrivePrefetchHarness {
   readonly env: StoreCoreTestContext;
   readonly store: DriveReadThroughStore;
+  readonly notesStore: NotesReadThroughStore;
   readonly coordinator: SyncReconcileCoordinator;
   readonly search: ReturnType<typeof createOfflineSearchStore>;
   readonly fgRequests: URL[];
@@ -155,16 +153,14 @@ async function createDrivePrefetchHarness(options?: {
     cache: env.core.cache,
     queue: env.core.queue,
     fences: env.core.fences,
-    onDiskFull: env.ctx.onDiskFull,
-    teardownSignal: env.core.teardownSignal,
-    storeDelegates: {
+    storeDelegates: createStrictSyncReconcileStoreDelegates({
       drive: async (change, context) => {
         if (!driveStoreRef) {
-          return;
+          throw new Error('Drive prefetch test harness store was not initialized before reconcile');
         }
         return driveStoreRef.reconcileSyncChanges(change, context);
       },
-    },
+    }),
   });
 
   const wireHooks = options?.wireCoordinatorHooks !== false;
@@ -188,11 +184,19 @@ async function createDrivePrefetchHarness(options?: {
   });
   driveStoreRef = store;
 
+  const notesStore = createNotesReadThroughStore({
+    core: env.core,
+    apiClient,
+    backgroundApiClient,
+    registerSessionTeardown: env.ctx.registerSessionTeardown,
+  });
+
   const search = createOfflineSearchStore({ cache: env.core.cache });
 
   return {
     env,
     store,
+    notesStore,
     coordinator,
     search,
     fgRequests,
@@ -495,7 +499,7 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
           '2026-04-12T10:00:00.000Z',
         );
       });
-      await upsertNotesOfflineText(h.env.core.cache, [
+      await h.notesStore.upsertOfflineNotes([
         {
           noteId: 'nt_in_gone',
           title: 'Gone Note',
@@ -567,7 +571,7 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
       expect((await h.store.readItem('fil_edit'))?.size_bytes).toBe(999);
       expect(await h.store.readItem('fld_gone')).toBeNull();
       expect(await h.store.readItem('fil_in_gone')).toBeNull();
-      expect(await getOfflineNoteText(h.env.core.cache, 'nt_in_gone')).toBeNull();
+      expect(await h.notesStore.readNote('nt_in_gone')).toBeNull();
       expect(await listRecentOpenedItems(h.env.core.cache)).toEqual([]);
       expect(h.env.core.fences.isIdFenced('drive', 'fld_gone', preToken)).toBe(true);
       expect(h.env.core.fences.isIdFenced('drive', 'fil_in_gone', preToken)).toBe(true);

@@ -6,54 +6,11 @@ import {
   type BackgroundMailSendTaskAdapter,
   type BackgroundTaskExecutionBody,
 } from '../../queue/background-mail-send';
-import {
-  createMobileAppStores,
-  type CreateMobileAppStoresOptions,
-  type LegacyBulkReconcilerDelegates,
-} from '../../stores';
-import type { CreateAppStoresContext, MobileAppStores } from '../runtime/app-stores';
+import { createMobileAppStores } from '../../stores';
 import { executeRuntimeBackgroundTask } from '../runtime/background-wake';
 import { createMobileWorkspaceRuntime } from '../runtime/create-runtime';
 import type { CreateMobileWorkspaceRuntimeOptions, MobileWorkspaceRuntime } from '../runtime/types';
 import { createLiveBackgroundTaskAdapter, createLiveWorkspaceRuntimePorts } from './live-adapters';
-
-function loadMailInvalidation() {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../sync/invalidation') as typeof import('../../sync/invalidation');
-}
-
-/**
- * Builds the remaining legacy bulk-cache reconciler delegate (Mail) outside
- * `mobile/src/stores/**` so `stores/**` stays strictly free of `sync/` imports
- * while foreground and headless sync reconciliation evict legacy offline tables
- * cleanly and propagate disk-full errors & aborts.
- * Calendar, Tasks, Contacts, Drive, and Notes reconcile atomically via their
- * read-through store delegates.
- */
-export function createLiveLegacyBulkReconcilers(): LegacyBulkReconcilerDelegates {
-  return {
-    mail: (cache, changes, options) =>
-      loadMailInvalidation().reconcileMailBulkCacheForSyncChanges(cache, changes, options),
-  };
-}
-
-/**
- * Production `createAppStores` factory composing `createMobileAppStores` with
- * the remaining injected legacy bulk reconciler (Mail)
- * identically for foreground sessions and cold headless background wakes.
- */
-export function createLiveMobileAppStores(
-  ctx: CreateAppStoresContext,
-  options?: CreateMobileAppStoresOptions,
-): MobileAppStores {
-  return createMobileAppStores(ctx, {
-    ...options,
-    legacyBulkReconcilers: {
-      ...createLiveLegacyBulkReconcilers(),
-      ...options?.legacyBulkReconcilers,
-    },
-  });
-}
 
 let liveRuntimeSingleton: MobileWorkspaceRuntime | null = null;
 let pendingLiveRuntimeDispose: Promise<void> | null = null;
@@ -102,7 +59,7 @@ export function getLiveWorkspaceRuntime(
 
   const resolvedOptions: CreateMobileWorkspaceRuntimeOptions = {
     ...options,
-    createAppStores: options?.createAppStores ?? createLiveMobileAppStores,
+    createAppStores: options?.createAppStores ?? createMobileAppStores,
   };
 
   const created =

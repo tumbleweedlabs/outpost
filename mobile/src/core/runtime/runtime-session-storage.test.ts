@@ -25,9 +25,8 @@ import {
   DEVICE_SETTING_KEYS,
 } from '../../storage/device-settings-store';
 import { resolveStorageNamespaceRoots } from '../../storage/paths';
-import { upsertDriveSearchItems } from '../../storage/search-index';
 import { openMobileStorage } from '../../storage/storage';
-import { upsertDriveBulkItemsTx } from '../../stores/drive';
+import { upsertDriveBulkItemsTx, upsertDriveSearchItemsTx } from '../../stores/drive';
 import {
   createInstanceHealthProbe,
   createInstanceReachabilityTracker,
@@ -399,7 +398,10 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         },
       };
 
-      const expectedStores = createTestMobileAppStores({ mail: { tag: 'mail-store' } });
+      const customReadAccounts = jest.fn(async () => null);
+      const expectedStores = createTestMobileAppStores({
+        mail: { readAccounts: customReadAccounts },
+      });
       const runtime = createTestWorkspaceRuntime(runtimePorts, {
         createAppStores: (storeCtx) => {
           events.push('appStores:create');
@@ -454,7 +456,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         expect(ws.syncEngine).toBeDefined();
         expect(ws.queueEngine).toBeDefined();
         expect(ws.stores).toBe(expectedStores);
-        expect(ws.stores.mail).toEqual({ tag: 'mail-store' });
+        expect(ws.stores.mail).toBe(expectedStores.mail);
+        expect(Object.isFrozen(ws.stores.mail)).toBe(true);
+        expect(ws.stores.mail.readAccounts).toBe(customReadAccounts);
         expect(capturedDriveOpts).not.toBeNull();
         expect(capturedDriveOpts!.instanceUrl).toBe('https://outpost.example.test');
         expect(capturedDriveOpts!.durableStore).toBe(ws.storage.durable);
@@ -781,7 +785,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
             teardownOrder.push('storeTeardown:end');
           });
           return createTestMobileAppStores({
-            mail: { kind: 'mail' },
+            mail: {
+              readConversation: async () => null,
+            },
             notes: {
               readNote: async () => null,
             },
@@ -1260,9 +1266,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         idempotencyKey: '33333333-4444-4555-8666-777777777777',
         displayLabel: 'Dev sync test change',
       });
-      await seedStorage.cache.withDatabase(async (db) => {
+      await seedStorage.cache.withTransaction(async (tx) => {
         await upsertDriveBulkItemsTx(
-          db,
+          tx,
           [
             {
               id: 'fld_root',
@@ -1288,16 +1294,24 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           ],
           { now: '2026-01-15T12:00:00.000Z' },
         );
+        await upsertDriveSearchItemsTx(
+          tx,
+          [
+            {
+              id: 'itm_rename_1',
+              kind: 'file',
+              name: 'Original.txt',
+              parent_id: 'fld_sub',
+              path: '/Root Folder/Sub Folder/Original.txt',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-01-15T12:00:00.000Z',
+            },
+          ],
+          { now: '2026-01-15T12:00:00.000Z' },
+        );
       });
-      await upsertDriveSearchItems(seedStorage.cache, [
-        {
-          itemId: 'itm_rename_1',
-          kind: 'file',
-          name: 'Original.txt',
-          parentId: 'fld_sub',
-          path: '/Root Folder/Sub Folder/Original.txt',
-        },
-      ]);
       await seedStorage.close();
 
       const runtime = createTestWorkspaceRuntime(harness, {

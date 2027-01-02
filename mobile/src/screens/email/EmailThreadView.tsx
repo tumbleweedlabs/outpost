@@ -46,7 +46,6 @@ import {
   useOptionalActiveWorkspace,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
-  useSeedQueryFromCache,
 } from '@/core';
 import { useBottomChromeInset, useResponsiveLayout } from '@/layout';
 import {
@@ -66,6 +65,7 @@ import {
   type MailCalendarQuickSeed,
 } from '@/screens/tasks/cross-app-helpers';
 import type { CacheStore } from '@/storage';
+import type { MailReadThroughStore } from '@/stores';
 import {
   ActionSheet,
   ConfirmSheet,
@@ -88,24 +88,17 @@ import {
   buildSnoozePresets,
   canOverrideMailView,
   executeMailTriageAction,
-  fetchMailConversation,
-  fetchMailMessageDetail,
   formatMailActionToastLabel,
   invalidateMailSenderPhotos,
   lookupSenderPhotosForTargets,
   MAIL_QUERY_KEYS,
   mailFolderPickerPath,
   normalizeSenderEmail,
-  readCachedMailConversation,
-  readCachedMailMessageDetail,
-  readCachedMailVips,
   resolveRowAvatar,
   undoKindForMailAction,
-  writeCachedMailVips,
   type EmailListItem,
   type MailAccountResource,
   type MailAddress,
-  type MailConversation,
   type MailConversationMessage,
   type MailFolderResource,
   type MailFolderSuggestionsResponse,
@@ -115,6 +108,11 @@ import {
   type SenderPhotoRecord,
   type SenderPhotoTarget,
 } from './mail-queries';
+import {
+  useMailConversationQuery,
+  useMailMessageDetailQuery,
+  useMailVipsQuery,
+} from './use-mail-queries';
 
 /** Tablet dwell delay before auto-marking an unread selection read when `mail_mark_read_delay === 'short_pause'`. */
 export const SHORT_PAUSE_READ_DELAY_MS = 1500;
@@ -194,6 +192,7 @@ export interface EmailThreadViewProps {
   readonly apiClient?: OutpostApiClient | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly cacheStore?: CacheStore | null;
+  readonly mailStore?: MailReadThroughStore | null;
   readonly workspaceId?: string;
   readonly instanceUrl?: string | null;
   readonly getAccessToken?: () => Promise<string | null>;
@@ -253,6 +252,7 @@ export function EmailThreadView({
   apiClient: explicitApiClient,
   queueEngine: explicitQueueEngine,
   cacheStore: explicitCacheStore,
+  mailStore: explicitMailStore,
   workspaceId: explicitWorkspaceId,
   instanceUrl: explicitInstanceUrl,
   getAccessToken: explicitGetAccessToken,
@@ -291,6 +291,8 @@ export function EmailThreadView({
     explicitCacheStore !== undefined
       ? explicitCacheStore
       : (activeWorkspace?.storage?.cache ?? null);
+  const mailStore =
+    explicitMailStore !== undefined ? explicitMailStore : (activeWorkspace?.stores?.mail ?? null);
   const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
 
   const instanceUrl =
@@ -325,136 +327,48 @@ export function EmailThreadView({
     messageId ?? item?.latestMessageId ?? (mode === 'flat' ? (item?.id ?? '') : '');
   const selectionScopeKey = `${mode}:${targetThreadId || targetMessageId}`;
 
-  // Seed grouped thread, flat message, and VIPs from `cache.db` immediately even while
-  // online (`{ updatedAt: 0 }`) so opening any cached thread paints immediately and
-  // reconciles quietly with the live server in the background (#1402).
-  useSeedQueryFromCache<MailConversation | null>({
-    enabled: mode === 'grouped' && Boolean(targetThreadId) && Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.conversation(targetThreadId),
-    queryClient,
-    read: () => readCachedMailConversation(cacheStore, targetThreadId),
-  });
-
-  useSeedQueryFromCache<MailMessageDetail | null>({
-    enabled: mode === 'flat' && Boolean(targetMessageId) && Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.message(targetMessageId),
-    queryClient,
-    read: () => readCachedMailMessageDetail(cacheStore, targetMessageId),
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.vips,
-    queryClient,
-    read: () => readCachedMailVips(cacheStore),
-  });
-
-  // Fetch conversation in grouped mode (SQLite-first online & offline)
-  const conversationQuery = useQuery<MailConversation | null>({
-    queryKey: MAIL_QUERY_KEYS.conversation(targetThreadId),
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled:
-      mode === 'grouped' && Boolean(targetThreadId) && (Boolean(apiClient) || Boolean(cacheStore)),
-    staleTime: 20_000,
-    queryFn: async ({ signal }) => {
-      if (!targetThreadId) {
-        return null;
-      }
-      const result = await fetchMailConversation(apiClient, {
-        threadId: targetThreadId,
-        signal,
-        cacheStore,
-        isOffline,
-        capabilities,
-        includeTrash: folderRole === 'trash' || folderRole === 'spam',
-        onNotFound: () => {
-          onOverlayStatus?.({
-            status: 'deleted',
-            message: 'This conversation is no longer available.',
-          });
-        },
+  // Fetch conversation in grouped mode (SQLite-first online & offline via stores.mail)
+  const conversationQuery = useMailConversationQuery({
+    threadId: targetThreadId,
+    includeTrash: folderRole === 'trash' || folderRole === 'spam',
+    onNotFound: () => {
+      onOverlayStatus?.({
+        status: 'deleted',
+        message: 'This conversation is no longer available.',
       });
-      if (!result && isOffline) {
-        return (
-          queryClient.getQueryData<MailConversation | null>(
-            MAIL_QUERY_KEYS.conversation(targetThreadId),
-          ) ?? null
-        );
-      }
-      return result;
     },
+    apiClient,
+    mailStore,
+    queryClient,
+    capabilities,
+    isOffline,
+    enabled: mode === 'grouped' && Boolean(targetThreadId),
   });
 
-  // Fetch single message in flat mode (reads indexed cache.db offline)
-  const flatMessageQuery = useQuery<MailMessageDetail | null>({
-    queryKey: MAIL_QUERY_KEYS.message(targetMessageId),
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled:
-      mode === 'flat' && Boolean(targetMessageId) && (Boolean(apiClient) || Boolean(cacheStore)),
-    staleTime: 20_000,
-    queryFn: async ({ signal }) => {
-      if (!targetMessageId) {
-        return null;
-      }
-      const result = await fetchMailMessageDetail(apiClient, {
-        messageId: targetMessageId,
-        signal,
-        cacheStore,
-        isOffline,
-        capabilities,
-        onNotFound: () => {
-          onOverlayStatus?.({
-            status: 'deleted',
-            message: 'This message is no longer available.',
-          });
-        },
+  // Fetch single message in flat mode (SQLite-first online & offline via stores.mail)
+  const flatMessageQuery = useMailMessageDetailQuery({
+    messageId: targetMessageId,
+    includeTrash: folderRole === 'trash' || folderRole === 'spam',
+    onNotFound: () => {
+      onOverlayStatus?.({
+        status: 'deleted',
+        message: 'This message is no longer available.',
       });
-      if (!result && isOffline) {
-        return (
-          queryClient.getQueryData<MailMessageDetail | null>(
-            MAIL_QUERY_KEYS.message(targetMessageId),
-          ) ?? null
-        );
-      }
-      return result;
     },
+    apiClient,
+    mailStore,
+    queryClient,
+    capabilities,
+    isOffline,
+    enabled: mode === 'flat' && Boolean(targetMessageId),
   });
 
-  // VIP list query (SQLite-first online & offline)
-  const vipsQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.vips,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 60_000,
-    queryFn: async ({ signal }) => {
-      const empty = { items: [], resolved_emails: [] };
-      if (!apiClient || isOffline) {
-        return (
-          (await readCachedMailVips(cacheStore)) ??
-          queryClient.getQueryData<typeof empty>(MAIL_QUERY_KEYS.vips) ??
-          empty
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/vips', { signal });
-        if (res.response.ok && res.data) {
-          void writeCachedMailVips(cacheStore, res.data).catch(() => undefined);
-          return res.data;
-        }
-        return (await readCachedMailVips(cacheStore)) ?? empty;
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.vips) === undefined) {
-          const cached = await readCachedMailVips(cacheStore).catch(() => null);
-          if (cached) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.vips, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
+  // VIP list query (SQLite-first online & offline via stores.mail)
+  const vipsQuery = useMailVipsQuery({
+    apiClient,
+    mailStore,
+    queryClient,
+    isOffline,
   });
 
   const vipEmails = useMemo(() => {
@@ -1854,6 +1768,7 @@ export function EmailThreadView({
                 apiClient={apiClient}
                 queueEngine={queueEngine}
                 cacheStore={cacheStore}
+                mailStore={mailStore}
                 workspaceId={workspaceId}
                 instanceUrl={instanceUrl}
                 getAccessToken={getAccessToken}
@@ -2204,6 +2119,7 @@ export interface RegisterEmailOverlayDetailOptions {
   readonly apiClient?: OutpostApiClient | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly cacheStore?: CacheStore | null;
+  readonly mailStore?: MailReadThroughStore | null;
   readonly instanceUrl?: string | null;
   readonly capabilities?: CapabilitySource;
   readonly isOffline?: boolean;
@@ -2227,6 +2143,7 @@ export function registerEmailOverlayDetailRenderers(
         apiClient={options.apiClient}
         queueEngine={options.queueEngine}
         cacheStore={options.cacheStore}
+        mailStore={options.mailStore}
         instanceUrl={options.instanceUrl}
         capabilities={options.capabilities}
         isOffline={options.isOffline}
@@ -2247,6 +2164,7 @@ export function registerEmailOverlayDetailRenderers(
         apiClient={options.apiClient}
         queueEngine={options.queueEngine}
         cacheStore={options.cacheStore}
+        mailStore={options.mailStore}
         instanceUrl={options.instanceUrl}
         capabilities={options.capabilities}
         isOffline={options.isOffline}

@@ -1,46 +1,216 @@
 /** @jest-environment node */
-import { upsertCachedDriveItems } from '../../storage/bulk-cache';
-import { openCacheDatabase, serializeCacheFtsWrite } from '../../storage/cache-db';
+import type { DriveItem } from '../../drive';
+import { openCacheDatabase, serializeCacheFtsWrite, type CacheStore } from '../../storage/cache-db';
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
 import { listRecentOpenedItems, recordRecentOpenedItem } from '../../storage/recent-activity';
-import {
-  evictDriveSearchItems,
-  getOfflineNoteText,
-  searchCalendarOffline,
-  searchDriveOffline,
-  searchMailOffline,
-  searchNotesOffline,
-  searchTasksOffline,
-  upsertCalendarSearchItems,
-  upsertDriveSearchItems,
-  upsertMailSearchItems,
-  upsertNotesOfflineText,
-  upsertTaskSearchItems,
-} from '../../storage/search-index';
 import type { SqliteDatabase, SqliteDatabaseDriver } from '../../storage/types';
+import type { TaskResource } from '../../tasks/types';
+import { createCalendarReadThroughStore } from '../calendar';
 import { createContactsReadThroughStore } from '../contacts';
+import {
+  createDriveReadThroughStore,
+  createDriveSyncReconcileDelegate,
+  upsertDriveBulkItemsTx,
+  upsertDriveSearchItemsTx,
+} from '../drive';
+import { createMailReadThroughStore } from '../mail';
+import {
+  createNotesReadThroughStore,
+  readNoteFromStore,
+  upsertNotesOfflineTextTx,
+  type NoteOfflineUpsertInput,
+} from '../notes';
 import { createOfflineSearchStore } from '../search';
+import { createTasksReadThroughStore } from '../tasks';
 import {
   coalesceSyncChanges,
   createDiskFullGuard,
   createStoreCoreBundle,
   createSyncReconcileCoordinator,
   evictDriveAndNoteSubtreeInTx,
-  type LegacySyncChangeItem,
+  type StoreCoreBundle,
   type StoreSyncChange,
+  type SyncReconcileStoreDelegates,
 } from './index';
-import { createDeferred, createStoreCoreTestContext, flushMicrotasks } from './test-harness';
+import {
+  createDeferred,
+  createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
+  flushMicrotasks,
+  type StoreCoreTestContext,
+} from './test-harness';
+
+function createRealStoresForCore(core: StoreCoreBundle, ctx: StoreCoreTestContext['ctx']) {
+  const mail = createMailReadThroughStore({
+    core,
+    userId: ctx.scope.userId,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    httpTransport: ctx.httpTransport,
+    getCapabilities: ctx.getCapabilities,
+    getPreferences: ctx.getPreferences,
+    registerSessionTeardown: ctx.registerSessionTeardown,
+  });
+  const calendar = createCalendarReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getCapabilities: ctx.getCapabilities,
+    getPreferences: ctx.getPreferences,
+  });
+  const contacts = createContactsReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getCapabilities: ctx.getCapabilities,
+  });
+  const tasks = createTasksReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getPreferences: ctx.getPreferences,
+  });
+  const drive = createDriveReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getCapabilities: ctx.getCapabilities,
+    getPreferences: ctx.getPreferences,
+    registerSessionTeardown: ctx.registerSessionTeardown,
+  });
+  const notes = createNotesReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getCapabilities: ctx.getCapabilities,
+    registerSessionTeardown: ctx.registerSessionTeardown,
+  });
+  const search = createOfflineSearchStore({ cache: core.cache });
+  const storeDelegates: SyncReconcileStoreDelegates = {
+    mail: mail.reconcileSyncChanges,
+    calendar: calendar.reconcileSyncChanges,
+    contacts: contacts.reconcileSyncChanges,
+    tasks: tasks.reconcileSyncChanges,
+    drive: drive.reconcileSyncChanges,
+    notes: notes.reconcileSyncChanges,
+  };
+  return { mail, calendar, contacts, tasks, drive, notes, search, storeDelegates };
+}
+
+function makeDriveItem(
+  overrides: Omit<Partial<DriveItem>, 'parent_id'> &
+    Pick<DriveItem, 'id' | 'name' | 'path'> & { readonly parent_id?: string | null },
+): DriveItem {
+  const { parent_id, ...rest } = overrides;
+  return {
+    kind: 'file',
+    hidden: false,
+    starred: false,
+    size_bytes: 256,
+    modified_at: '2026-12-20T10:00:00.000Z',
+    ...rest,
+    ...(parent_id ? { parent_id } : {}),
+  };
+}
+
+function makeTaskResource(
+  overrides: Partial<TaskResource> & { readonly id: string },
+): TaskResource {
+  const num = overrides.task_number ?? 1;
+  return {
+    task_number: num,
+    ref: overrides.ref ?? `T-${num}`,
+    column_id: overrides.column_id ?? 'col_1',
+    title: overrides.title ?? overrides.id,
+    description: '',
+    priority: 'none',
+    position: 'a0',
+    has_recurrence: false,
+    is_blocked: false,
+    tags: [],
+    version: 1,
+    etag: `"t-${num}"`,
+    created_at: '2026-12-20T10:00:00.000Z',
+    updated_at: '2026-12-20T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+async function seedDriveBulkItems(cache: CacheStore, items: readonly DriveItem[]): Promise<void> {
+  await serializeCacheFtsWrite(cache, () =>
+    cache.withTransaction(async (tx) => {
+      await upsertDriveBulkItemsTx(tx, items);
+    }),
+  );
+}
+
+async function seedDriveSearchItems(cache: CacheStore, items: readonly DriveItem[]): Promise<void> {
+  await serializeCacheFtsWrite(cache, () =>
+    cache.withTransaction(async (tx) => {
+      await upsertDriveSearchItemsTx(tx, items);
+    }),
+  );
+}
+
+async function seedNotesOffline(
+  cache: CacheStore,
+  items: readonly NoteOfflineUpsertInput[],
+): Promise<void> {
+  await serializeCacheFtsWrite(cache, () =>
+    cache.withTransaction(async (tx) => {
+      await upsertNotesOfflineTextTx(tx, items);
+    }),
+  );
+}
 
 describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
-  describe('Slice 1: synchronous markSyncTombstones & atomic-per-resource recents-before-delete', () => {
-    it('fences delete/trash tombstones synchronously across all 6 Apps, excludes Stage deletes and note_pin unpins, and does not bump fence epoch on subsequent reconcileSyncChanges of the same batch', async () => {
+  describe('test-harness strict storeDelegates guard (#1800)', () => {
+    it('throws loudly when an unconfigured pillar receives a change while delegating configured pillars normally', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const handled: string[] = [];
         const coordinator = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            tasks: async (change) => {
+              handled.push(`${change.pillar}:${change.resource_id}`);
+              return { evicted: 1 };
+            },
+          }),
+        });
+
+        const okRes = await coordinator.reconcileSyncChanges([
+          { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_ok', op: 'delete' },
+        ]);
+        expect(okRes.ok).toBe(true);
+        expect(okRes.tasksEvicted).toBe(1);
+        expect(handled).toEqual(['tasks:tsk_ok']);
+
+        await expect(
+          coordinator.reconcileSyncChanges([
+            { pillar: 'notes', resource_type: 'note', resource_id: 'nt_unwired', op: 'delete' },
+          ]),
+        ).rejects.toThrow(
+          'Unexpected SyncReconcileCoordinator change for unconfigured pillar "notes"',
+        );
+      } finally {
+        await h.cleanup();
+      }
+    });
+  });
+
+  describe('Slice 1: synchronous markSyncTombstones & atomic-per-resource recents-before-delete', () => {
+    it('fences delete/trash tombstones synchronously across all 6 Apps, excludes Stage deletes and note_pin unpins, and does not bump fence epoch on subsequent reconcileSyncChanges of the same batch', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const stores = createRealStoresForCore(h.core, h.ctx);
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          storeDelegates: stores.storeDelegates,
         });
 
         const staleToken = h.core.fences.captureFetchToken();
@@ -136,8 +306,14 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         driver: recordingDriver,
       });
 
+      const recCore = createStoreCoreBundle({
+        ...h.ctx,
+        storage: { cache, durable: null },
+      });
+      const stores = createRealStoresForCore(recCore, h.ctx);
+
       try {
-        await upsertMailSearchItems(cache, [
+        await stores.mail.upsertSearchItems([
           {
             messageId: 'msg_del',
             threadId: 'thr_1',
@@ -183,18 +359,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             hasAttachments: false,
           },
         ]);
-        const recCore = createStoreCoreBundle({
-          ...h.ctx,
-          storage: { cache, durable: null },
-        });
-        const contactsStore = createContactsReadThroughStore({
-          core: recCore,
-          apiClient: h.ctx.apiClient,
-          backgroundApiClient: h.ctx.backgroundApiClient,
-        });
-        const searchStore = createOfflineSearchStore({ cache });
 
-        await contactsStore.upsertFromDetail(
+        await stores.contacts.upsertFromDetail(
           {
             id: 'cnt_del',
             address_book_id: 'ab_1',
@@ -207,7 +373,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           },
           '"c-del-1"',
         );
-        await contactsStore.upsertFromDetail(
+        await stores.contacts.upsertFromDetail(
           {
             id: 'cnt_group',
             address_book_id: 'ab_1',
@@ -220,50 +386,51 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           },
           '"c-grp-1"',
         );
-        await contactsStore.setGroupMembers('grp_doomed', ['cnt_group'], {
+        await stores.contacts.setGroupMembers('grp_doomed', ['cnt_group'], {
           addressBookId: 'ab_1',
         });
-        await contactsStore.setGroupMembers('grp_keep', ['cnt_group'], {
+        await stores.contacts.setGroupMembers('grp_keep', ['cnt_group'], {
           addressBookId: 'ab_1',
         });
-        await upsertCalendarSearchItems(cache, [
-          {
-            eventId: 'evt_del',
-            calendarId: 'cal_1',
-            summary: 'EventDeleteToken',
-            start: '2026-12-21T10:00:00Z',
-            etag: '"e-1"',
-          },
-          {
-            eventId: 'evt_keep_restored',
-            calendarId: 'cal_1',
-            summary: 'EventRestoredToken',
-            start: '2026-12-21T11:00:00Z',
-            etag: '"e-2"',
-          },
-        ]);
-        await upsertTaskSearchItems(cache, [
-          {
-            taskId: 'tsk_parent',
-            columnId: 'col_keep',
-            title: 'TaskParentDeleteToken',
-            etag: '"t-1"',
-          },
-          {
-            taskId: 'tsk_child',
-            parentId: 'tsk_parent',
-            columnId: 'col_keep',
-            title: 'TaskChildCascadeToken',
-            etag: '"t-2"',
-          },
-          {
-            taskId: 'tsk_in_deleted_stage',
-            columnId: 'col_doomed',
-            title: 'TaskStageDeleteToken',
-            etag: '"t-3"',
-          },
-        ]);
-        await upsertNotesOfflineText(cache, [
+        await stores.calendar.ingestSearchHits(
+          [
+            {
+              eventId: 'evt_del',
+              calendarId: 'cal_1',
+              summary: 'EventDeleteToken',
+              start: '2026-12-21T10:00:00Z',
+            },
+            {
+              eventId: 'evt_keep_restored',
+              calendarId: 'cal_1',
+              summary: 'EventRestoredToken',
+              start: '2026-12-21T11:00:00Z',
+            },
+          ],
+          { fenceToken: stores.calendar.captureFenceToken() },
+        );
+        await stores.tasks.ingestSearchHits(
+          [
+            {
+              taskId: 'tsk_parent',
+              columnId: 'col_keep',
+              title: 'TaskParentDeleteToken',
+            },
+            {
+              taskId: 'tsk_child',
+              parentId: 'tsk_parent',
+              columnId: 'col_keep',
+              title: 'TaskChildCascadeToken',
+            },
+            {
+              taskId: 'tsk_in_deleted_stage',
+              columnId: 'col_doomed',
+              title: 'TaskStageDeleteToken',
+            },
+          ],
+          { fenceToken: stores.tasks.captureFenceToken() },
+        );
+        await stores.notes.upsertOfflineNotes([
           {
             noteId: 'nt_pin_toggle',
             title: 'NotePinToken',
@@ -282,15 +449,15 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             etag: '"n-2"',
           },
         ]);
-        await upsertDriveSearchItems(cache, [
-          {
-            itemId: 'drv_to_root',
-            parentId: 'fld_sub',
+        await seedDriveSearchItems(cache, [
+          makeDriveItem({
+            id: 'drv_to_root',
+            parent_id: 'fld_sub',
             kind: 'file',
             name: 'DriveMoveRootToken.pdf',
             path: '/Sub/DriveMoveRootToken.pdf',
-            etag: '"d-1"',
-          },
+            write_etag: '"d-1"',
+          }),
         ]);
 
         for (const rec of [
@@ -311,7 +478,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: recCore.cache,
           queue: recCore.queue,
           fences: recCore.fences,
-          onDiskFull: recCore.onDiskFull,
+          storeDelegates: stores.storeDelegates,
         });
 
         sqlLog.length = 0;
@@ -377,7 +544,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           processedCount: 13,
           chunksCommitted: 1,
           mailEvicted: 3,
-          contactsEvicted: 1,
+          contactsEvicted: 2,
           calendarEvicted: 1,
           tasksEvicted: 3,
           notesEvicted: 1,
@@ -386,31 +553,41 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           mailAffectedThreadIds: [],
         });
 
-        // Verify SQL ordering: every DELETE FROM recent_opened_items ran STRICTLY BEFORE its table delete.
+        // Verify SQL ordering: every DELETE FROM recent_opened_items ran STRICTLY BEFORE its table delete,
+        // covering BOTH Mail message delete AND Mail folder delete separately.
+        const mailRecentIndices = sqlLog
+          .map((sql, idx) =>
+            sql.includes("DELETE FROM recent_opened_items WHERE pillar = 'mail'") ? idx : -1,
+          )
+          .filter((idx) => idx >= 0);
+        const mailMessageDelIdx = sqlLog.findIndex((s) =>
+          s.includes('DELETE FROM mail_search_items WHERE message_id'),
+        );
+        const mailFolderDelIdx = sqlLog.findIndex((s) =>
+          s.includes('DELETE FROM mail_search_items WHERE folder_id = ?'),
+        );
+        expect(mailRecentIndices.length).toBeGreaterThanOrEqual(2);
+        expect(mailMessageDelIdx).toBeGreaterThan(mailRecentIndices[0]!);
+        const mailFolderRecentIdx = mailRecentIndices.find((idx) => idx > mailMessageDelIdx);
+        expect(mailFolderRecentIdx).toBeDefined();
+        expect(mailFolderDelIdx).toBeGreaterThan(mailFolderRecentIdx!);
+
         const pairs: readonly [string, string][] = [
           [
-            "DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?",
-            'DELETE FROM mail_search_items WHERE message_id = ?',
+            "DELETE FROM recent_opened_items WHERE pillar = 'contacts'",
+            'DELETE FROM contacts_search_items',
           ],
           [
-            "DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id IN (SELECT message_id FROM mail_search_items WHERE folder_id = ?)",
-            'DELETE FROM mail_search_items WHERE folder_id = ?',
-          ],
-          [
-            "DELETE FROM recent_opened_items WHERE pillar = 'contacts' AND item_id = ?",
-            'DELETE FROM contacts_search_items WHERE contact_id = ?',
-          ],
-          [
-            "DELETE FROM recent_opened_items WHERE pillar = 'calendar' AND item_id = ?",
-            'DELETE FROM calendar_search_items WHERE event_id = ?',
+            "DELETE FROM recent_opened_items WHERE pillar = 'calendar'",
+            'DELETE FROM calendar_search_items',
           ],
           [
             "DELETE FROM recent_opened_items WHERE pillar = 'tasks'",
-            'DELETE FROM tasks_search_items WHERE task_id = ? OR parent_id = ?',
+            'DELETE FROM tasks_search_items',
           ],
           [
-            "DELETE FROM recent_opened_items WHERE pillar = 'notes' AND item_id = ?",
-            'DELETE FROM notes_offline_text WHERE note_id = ?',
+            "DELETE FROM recent_opened_items WHERE pillar = 'notes'",
+            'DELETE FROM notes_offline_text',
           ],
         ];
         for (const [recSql, delSql] of pairs) {
@@ -433,30 +610,31 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ]);
 
         // Verify search table post-state.
-        expect(await searchMailOffline(cache, 'MailDeleteToken')).toEqual([]);
-        expect(await searchMailOffline(cache, 'MailFolderDeleteToken')).toEqual([]);
-        expect(await searchMailOffline(cache, 'MailMoveToken')).toEqual([]);
-        expect(await searchMailOffline(cache, 'MailUnifiedViewToken')).toHaveLength(1);
+        expect(await stores.search.searchMail('MailDeleteToken')).toEqual([]);
+        expect(await stores.search.searchMail('MailFolderDeleteToken')).toEqual([]);
+        expect(await stores.search.searchMail('MailMoveToken')).toEqual([]);
+        expect(await stores.search.searchMail('MailUnifiedViewToken')).toHaveLength(1);
 
-        expect(await searchStore.searchContacts('ContactDeleteToken')).toEqual([]);
-        const groupContact = await searchStore.searchContacts('ContactGroupToken');
+        expect(await stores.search.searchContacts('ContactDeleteToken')).toEqual([]);
+        const groupContact = await stores.search.searchContacts('ContactGroupToken');
         expect(groupContact).toHaveLength(1);
         expect(groupContact[0]?.groupIds).toEqual(['grp_keep']);
 
-        expect(await searchCalendarOffline(cache, 'EventDeleteToken')).toEqual([]);
-        expect(await searchCalendarOffline(cache, 'EventRestoredToken')).toHaveLength(1);
+        expect(await stores.search.searchCalendar('EventDeleteToken')).toEqual([]);
+        expect(await stores.search.searchCalendar('EventRestoredToken')).toHaveLength(1);
 
-        expect(await searchTasksOffline(cache, 'TaskParentDeleteToken')).toEqual([]);
-        expect(await searchTasksOffline(cache, 'TaskChildCascadeToken')).toEqual([]);
-        expect(await searchTasksOffline(cache, 'TaskStageDeleteToken')).toEqual([]);
+        expect(await stores.search.searchTasks('TaskParentDeleteToken')).toEqual([]);
+        expect(await stores.search.searchTasks('TaskChildCascadeToken')).toEqual([]);
+        expect(await stores.search.searchTasks('TaskStageDeleteToken')).toEqual([]);
 
-        const unpinnedNote = await getOfflineNoteText(cache, 'nt_pin_toggle');
+        const unpinnedNote = await stores.notes.readNote('nt_pin_toggle');
         expect(unpinnedNote).not.toBeNull();
         expect(unpinnedNote?.pinned).toBe(false);
-        expect(await searchNotesOffline(cache, 'NoteDeleteToken')).toEqual([]);
+        expect(await stores.search.searchNotes('NoteDeleteToken')).toEqual([]);
 
-        expect(await searchDriveOffline(cache, 'DriveMoveRootToken')).toEqual([]);
+        expect(await stores.search.searchDrive('DriveMoveRootToken')).toEqual([]);
       } finally {
+        await recCore.queue.teardown();
         await cache.close();
         await h.cleanup();
       }
@@ -489,14 +667,14 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
       testCacheRef = h.cache;
 
       try {
-        await upsertTaskSearchItems(
-          h.cache,
+        const stores = createRealStoresForCore(h.core, h.ctx);
+        await stores.tasks.ingestSearchHits(
           Array.from({ length: 5 }, (_, i) => ({
             taskId: `tsk_chunk_${i}`,
             columnId: 'col_1',
             title: `ChunkTask_${i}`,
-            etag: `"v-${i}"`,
           })),
+          { fenceToken: stores.tasks.captureFenceToken() },
         );
 
         h.sqlite.resetCounts();
@@ -508,8 +686,10 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           defaultChunkSize: 2,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            tasks: stores.tasks.reconcileSyncChanges,
+          }),
         });
 
         const changes: readonly StoreSyncChange[] = Array.from({ length: 5 }, (_, i) => ({
@@ -569,20 +749,24 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('stops cleanly and reflects stale_generation, disk_full, aborted, and teardown in ReconcileSyncChangesResult', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const stores = createRealStoresForCore(h.core, h.ctx);
         const coordinator = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           defaultChunkSize: 2,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            tasks: stores.tasks.reconcileSyncChanges,
+          }),
         });
 
         // 1. Stale generation captured before cache.rebuild().
         const staleGen = h.core.queue.captureGeneration();
         await h.cache.rebuild();
-        await upsertTaskSearchItems(h.cache, [
-          { taskId: 'tsk_fresh', columnId: 'col_1', title: 'FreshTaskSurvives', etag: '"f-1"' },
-        ]);
+        await stores.tasks.ingestSearchHits(
+          [{ taskId: 'tsk_fresh', columnId: 'col_1', title: 'FreshTaskSurvives' }],
+          { fenceToken: stores.tasks.captureFenceToken() },
+        );
         const staleRes = await coordinator.reconcileSyncChanges(
           [{ pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_fresh', op: 'delete' }],
           { expectedGeneration: staleGen },
@@ -591,14 +775,17 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(staleRes.skipped).toBe(true);
         expect(staleRes.stoppedReason).toBe('stale_generation');
         expect(staleRes.chunksCommitted).toBe(0);
-        expect(await searchTasksOffline(h.cache, 'FreshTaskSurvives')).toHaveLength(1);
+        expect(await stores.search.searchTasks('FreshTaskSurvives')).toHaveLength(1);
 
         // 2. Disk-full on chunk 2: chunk 1 commits, chunk 2 fails cleanly, stateless recovery works after.
-        await upsertTaskSearchItems(h.cache, [
-          { taskId: 'tsk_df_1', columnId: 'col_1', title: 'DiskFullOne', etag: '"1"' },
-          { taskId: 'tsk_df_2', columnId: 'col_1', title: 'DiskFullTwo', etag: '"2"' },
-          { taskId: 'tsk_df_3', columnId: 'col_1', title: 'DiskFullThree', etag: '"3"' },
-        ]);
+        await stores.tasks.ingestSearchHits(
+          [
+            { taskId: 'tsk_df_1', columnId: 'col_1', title: 'DiskFullOne' },
+            { taskId: 'tsk_df_2', columnId: 'col_1', title: 'DiskFullTwo' },
+            { taskId: 'tsk_df_3', columnId: 'col_1', title: 'DiskFullThree' },
+          ],
+          { fenceToken: stores.tasks.captureFenceToken() },
+        );
         const sqliteFullErr = Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
           errcode: 13,
         });
@@ -619,7 +806,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(dfRes.tasksEvicted).toBe(2);
         expect(h.diskFullErrors).toEqual([sqliteFullErr]);
         // Chunk 2's item was NOT evicted yet.
-        expect(await searchTasksOffline(h.cache, 'DiskFullThree')).toHaveLength(1);
+        expect(await stores.search.searchTasks('DiskFullThree')).toHaveLength(1);
 
         // Stateless recovery: subsequent call succeeds once space returns.
         const recovered = await coordinator.reconcileSyncChanges([
@@ -628,7 +815,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(recovered.ok).toBe(true);
         expect(recovered.skipped).toBe(false);
         expect(recovered.tasksEvicted).toBe(1);
-        expect(await searchTasksOffline(h.cache, 'DiskFullThree')).toEqual([]);
+        expect(await stores.search.searchTasks('DiskFullThree')).toEqual([]);
 
         // 3. Pre-aborted AbortSignal skips cleanly.
         const abortController = new AbortController();
@@ -654,7 +841,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             tasks: async () => {
               h.events.push('reconcile:active:start');
               activeEntered.resolve();
@@ -662,7 +849,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
               h.events.push('reconcile:active:end');
               return { evicted: 0 };
             },
-          },
+          }),
         });
 
         const activePromise = drainingCoordinator.reconcileSyncChanges([
@@ -698,8 +885,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     });
   });
 
-  describe('Slice 3: legacy multi-chunk FTS5 concurrency race test', () => {
-    it('prevents a concurrent legacy multi-chunk FTS5 upsert from resurrecting a row deleted by the coordinator (and never deadlocks)', async () => {
+  describe('Slice 3: concurrent multi-chunk FTS5 upsert & coordinator serialization race test', () => {
+    it('prevents a concurrent multi-chunk FTS5 upsert from resurrecting a row deleted by the coordinator (and never deadlocks)', async () => {
       let coordinatorPromise: ReturnType<
         ReturnType<typeof createSyncReconcileCoordinator>['reconcileSyncChanges']
       > | null = null;
@@ -707,7 +894,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
 
       const h = await createStoreCoreTestContext({
         onTransactionStart: (txNumber) => {
-          // Legacy `upsertMailSearchItems` writes 40 items in 2 chunks of 25 (tx 1 = 0..24, tx 2 = 25..39).
+          // `mail.upsertSearchItems` writes 40 items in 2 chunks of 25 (tx 1 = 0..24, tx 2 = 25..39).
           // As soon as chunk 1 enters SQLite, fire the coordinator delete for `msg_35` (which lives in chunk 2!).
           if (txNumber === 1 && triggerCoordinator) {
             const fire = triggerCoordinator;
@@ -718,6 +905,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
       });
 
       try {
+        const stores = createRealStoresForCore(h.core, h.ctx);
         await recordRecentOpenedItem(h.cache, {
           pillar: 'mail',
           itemId: 'msg_35',
@@ -728,10 +916,12 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: stores.mail.reconcileSyncChanges,
+          }),
         });
 
-        const legacyItems = Array.from({ length: 40 }, (_, i) => ({
+        const searchItems = Array.from({ length: 40 }, (_, i) => ({
           messageId: `msg_${i}`,
           threadId: `thr_${i}`,
           accountId: 'acc_1',
@@ -755,22 +945,26 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           ]);
         };
 
-        // Run legacy multi-chunk FTS5 upsert concurrently with coordinator delete tombstone.
-        await upsertMailSearchItems(h.cache, legacyItems);
+        // Run multi-chunk store FTS5 upsert concurrently with coordinator delete tombstone.
+        const upsertRes = await stores.mail.upsertSearchItems(searchItems);
+        expect(upsertRes.ok).toBe(true);
+        expect(upsertRes.writtenCount).toBe(39);
+        expect(upsertRes.skippedFencedCount).toBe(1);
         expect(coordinatorPromise).not.toBeNull();
         const reconcileRes = await coordinatorPromise!;
 
         expect(reconcileRes.ok).toBe(true);
-        expect(reconcileRes.mailEvicted).toBe(1);
+        // Chunk 2 skipped `msg_35` via tombstone fence, so zero rows needed SQLite deletion in reconcile.
+        expect(reconcileRes.mailEvicted).toBe(0);
         expect(reconcileRes.recentItemsRemoved).toBe(1);
 
-        // `msg_35` was NEVER resurrected by chunk 2 of the legacy upsert.
-        expect(await searchMailOffline(h.cache, 'DoomedRaceSubjectToken')).toEqual([]);
+        // `msg_35` was NEVER resurrected by chunk 2 of the concurrent upsert.
+        expect(await stores.search.searchMail('DoomedRaceSubjectToken')).toEqual([]);
         expect(await listRecentOpenedItems(h.cache)).toEqual([]);
 
         // All 39 surviving rows from both chunk 1 and chunk 2 remain intact.
-        expect(await searchMailOffline(h.cache, 'SurvivingRaceSubject_0')).toHaveLength(1);
-        expect(await searchMailOffline(h.cache, 'SurvivingRaceSubject_39')).toHaveLength(1);
+        expect(await stores.search.searchMail('SurvivingRaceSubject_0')).toHaveLength(1);
+        expect(await stores.search.searchMail('SurvivingRaceSubject_39')).toHaveLength(1);
         const totalRows = await h.cache.withDatabase(async (db) => {
           const row = await db.getFirst<{ count: number }>(
             'SELECT COUNT(*) AS count FROM mail_search_items',
@@ -779,9 +973,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         });
         expect(totalRows).toBe(39);
 
-        // Reverse direction: coordinator holds FTS lane across chunks while a legacy writer queues behind it.
+        // Reverse direction: coordinator holds FTS lane across chunks while another FTS writer queues behind it.
         const gate = createDeferred();
-        const legacyDone = createDeferred();
+        const externalFtsDone = createDeferred();
         const events: string[] = [];
 
         const coord2 = createSyncReconcileCoordinator({
@@ -789,7 +983,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           queue: h.core.queue,
           fences: h.core.fences,
           defaultChunkSize: 1,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             contacts: async (change) => {
               events.push(`coord:${change.resource_id}`);
               if (change.resource_id === 'cnt_1') {
@@ -797,7 +991,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
               }
               return { evicted: 0 };
             },
-          },
+          }),
         });
 
         const coordRun = coord2.reconcileSyncChanges([
@@ -806,17 +1000,17 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ]);
 
         await flushMicrotasks();
-        const legacyRun = serializeCacheFtsWrite(h.cache, async () => {
-          events.push('legacy:ran');
-          legacyDone.resolve();
+        const externalFtsRun = serializeCacheFtsWrite(h.cache, async () => {
+          events.push('external-fts:ran');
+          externalFtsDone.resolve();
         });
 
         await flushMicrotasks();
-        expect(legacyDone.isSettled()).toBe(false);
+        expect(externalFtsDone.isSettled()).toBe(false);
 
         gate.resolve();
-        await Promise.all([coordRun, legacyRun]);
-        expect(events).toEqual(['coord:cnt_1', 'coord:cnt_2', 'legacy:ran']);
+        await Promise.all([coordRun, externalFtsRun]);
+        expect(events).toEqual(['coord:cnt_1', 'coord:cnt_2', 'external-fts:ran']);
       } finally {
         await h.cleanup();
       }
@@ -827,64 +1021,61 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('looks up folder path before evicting drive_search_items or notes_offline_text on folder delete and Trash move, cascades recents, preserves LIKE-escaped siblings, and invokes registered Drive tombstone hooks', async () => {
       const h = await createStoreCoreTestContext();
       try {
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'fld_projects',
-            parentId: null,
+        const stores = createRealStoresForCore(h.core, h.ctx);
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_projects',
+            parent_id: null,
             kind: 'folder',
             name: '100%_Projects',
             path: '/100%_Projects',
-            etag: '"fp-1"',
-          },
-          {
-            itemId: 'drv_child_file',
-            parentId: 'fld_projects',
+            write_etag: '"fp-1"',
+          }),
+          makeDriveItem({
+            id: 'drv_child_file',
+            parent_id: 'fld_projects',
             kind: 'file',
             name: 'Roadmap.pdf',
             path: '/100%_Projects/Roadmap.pdf',
-            extension: 'pdf',
-            etag: '"df-1"',
-          },
-          {
-            itemId: 'drv_deep_file',
-            parentId: 'fld_nested_sub',
+            write_etag: '"df-1"',
+          }),
+          makeDriveItem({
+            id: 'drv_deep_file',
+            parent_id: 'fld_nested_sub',
             kind: 'file',
             name: 'DeepSpec.pdf',
             path: '/100%_Projects/Sub/DeepSpec.pdf',
-            extension: 'pdf',
-            etag: '"df-2"',
-          },
+            write_etag: '"df-2"',
+          }),
           // Sibling whose path matches unescaped SQL LIKE `100%_Projects/%` if `%`/`_` were not escaped!
-          {
-            itemId: 'drv_like_sibling',
-            parentId: 'fld_sibling',
+          makeDriveItem({
+            id: 'drv_like_sibling',
+            parent_id: 'fld_sibling',
             kind: 'file',
             name: 'SiblingSafe.pdf',
             path: '/100XXProjects/SiblingSafe.pdf',
-            extension: 'pdf',
-            etag: '"ds-1"',
-          },
+            write_etag: '"ds-1"',
+          }),
           // Folder to be moved into Trash (`trash_item` upsert)
-          {
-            itemId: 'fld_trash_me',
-            parentId: null,
+          makeDriveItem({
+            id: 'fld_trash_me',
+            parent_id: null,
             kind: 'folder',
             name: 'OldArchive',
             path: '/OldArchive',
-            etag: '"ft-1"',
-          },
-          {
-            itemId: 'drv_in_trashed',
-            parentId: 'fld_trash_me',
+            write_etag: '"ft-1"',
+          }),
+          makeDriveItem({
+            id: 'drv_in_trashed',
+            parent_id: 'fld_trash_me',
             kind: 'file',
             name: 'TrashedChild.pdf',
             path: '/OldArchive/TrashedChild.pdf',
-            extension: 'pdf',
-            etag: '"dt-1"',
-          },
+            write_etag: '"dt-1"',
+          }),
         ]);
 
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_nested_in_projects',
             title: 'ProjectNoteToken',
@@ -954,6 +1145,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            drive: stores.drive.reconcileSyncChanges,
+          }),
           onDriveTombstones: (ids) => {
             staticHookCalls.push(ids);
           },
@@ -993,26 +1187,28 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           mailAffectedThreadIds: [],
         });
 
-        // Both static and dynamic Drive tombstone hooks received folder IDs + cached descendant IDs.
+        // Both static and dynamic Drive tombstone hooks received folder IDs + cached descendant IDs (including nested Note IDs).
         expect(staticHookCalls.flat().sort()).toEqual([
           'drv_child_file',
           'drv_deep_file',
           'drv_in_trashed',
           'fld_projects',
           'fld_trash_me',
+          'nt_in_trashed',
+          'nt_nested_in_projects',
         ]);
         expect(dynamicHookCalls).toEqual(staticHookCalls);
 
         // Deleted/trashed subtrees are gone across drive_search_items, notes_offline_text, and recents.
-        expect(await searchDriveOffline(h.cache, 'Roadmap')).toEqual([]);
-        expect(await searchDriveOffline(h.cache, 'DeepSpec')).toEqual([]);
-        expect(await searchDriveOffline(h.cache, 'TrashedChild')).toEqual([]);
-        expect(await getOfflineNoteText(h.cache, 'nt_nested_in_projects')).toBeNull();
-        expect(await getOfflineNoteText(h.cache, 'nt_in_trashed')).toBeNull();
+        expect(await stores.search.searchDrive('Roadmap')).toEqual([]);
+        expect(await stores.search.searchDrive('DeepSpec')).toEqual([]);
+        expect(await stores.search.searchDrive('TrashedChild')).toEqual([]);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_nested_in_projects')).toBeNull();
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_in_trashed')).toBeNull();
 
         // Sibling with SQL LIKE metacharacter similarity survived completely untouched!
-        expect(await searchDriveOffline(h.cache, 'SiblingSafe')).toHaveLength(1);
-        expect(await getOfflineNoteText(h.cache, 'nt_like_sibling')).not.toBeNull();
+        expect(await stores.search.searchDrive('SiblingSafe')).toHaveLength(1);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_like_sibling')).not.toBeNull();
         const remainingRecents = await listRecentOpenedItems(h.cache);
         expect(remainingRecents.map((r) => `${r.pillar}:${r.itemId}`).sort()).toEqual([
           'drive:drv_like_sibling',
@@ -1032,10 +1228,14 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ]);
         expect(res2.ok).toBe(true);
         expect(res2.notesEvicted).toBe(2);
-        expect(await getOfflineNoteText(h.cache, 'nt_unindexed_direct')).toBeNull();
-        expect(await getOfflineNoteText(h.cache, 'nt_unindexed_deep')).toBeNull();
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_unindexed_direct')).toBeNull();
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_unindexed_deep')).toBeNull();
         expect(dynamicHookCalls).toHaveLength(prevDynamicLen);
-        expect(staticHookCalls[staticHookCalls.length - 1]).toEqual(['fld_unindexed']);
+        expect(staticHookCalls.slice(-2).flat().sort()).toEqual([
+          'fld_unindexed',
+          'nt_unindexed_deep',
+          'nt_unindexed_direct',
+        ]);
       } finally {
         await h.cleanup();
       }
@@ -1044,47 +1244,44 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('exposes the narrow Spec 15 lookupKnownNonNoteDriveIds seam returning folders and non-Markdown files only', async () => {
       const h = await createStoreCoreTestContext();
       try {
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'drv_folder',
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'drv_folder',
             kind: 'folder',
             name: 'Photos',
             path: '/Photos',
-          },
-          {
-            itemId: 'drv_pdf',
+          }),
+          makeDriveItem({
+            id: 'drv_pdf',
             kind: 'file',
             name: 'Invoice.pdf',
             path: '/Invoice.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'drv_md_lower',
+          }),
+          makeDriveItem({
+            id: 'drv_md_lower',
             kind: 'file',
             name: 'Meeting.md',
             path: '/Meeting.md',
-            extension: 'md',
-          },
-          {
-            itemId: 'drv_md_upper',
+          }),
+          makeDriveItem({
+            id: 'drv_md_upper',
             kind: 'file',
             name: 'README.MD',
             path: '/README.MD',
-            extension: 'MD',
-          },
-          {
-            itemId: 'drv_no_ext',
+          }),
+          makeDriveItem({
+            id: 'drv_no_ext',
             kind: 'file',
             name: 'Untitled',
             path: '/Untitled',
-            extension: '',
-          },
+          }),
         ]);
 
         const coordinator = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates(),
         });
 
         expect([...(await coordinator.lookupKnownNonNoteDriveIds([]))]).toEqual([]);
@@ -1104,10 +1301,11 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     });
   });
 
-  describe('Slice 5: batch coalescing, reparent-before-delete order, per-App store delegates & legacy bulk delegates', () => {
+  describe('Slice 5: batch coalescing, reparent-before-delete order & per-App store delegates', () => {
     it('coalesces repeated upserts to avoid false ETag evictions while strictly preserving reparent-before-delete ordering and folder-path lookup before delete', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const stores = createRealStoresForCore(h.core, h.ctx);
         // Pure coalescing checks
         const coalesced = coalesceSyncChanges([
           {
@@ -1148,37 +1346,42 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         // 3. Drive folder `fld_work` upserted with new ETag then deleted in the same batch
         //    -> superseded upsert dropped so folder path `/Work` is still present for nested note cascade!
         // 4. `notes/note_pin` delete-then-upsert preserves final pinned=true state.
-        await upsertTaskSearchItems(h.cache, [
-          {
-            taskId: 'tsk_fresh',
-            columnId: 'col_1',
+        await stores.tasks.upsertCachedTasks([
+          makeTaskResource({
+            id: 'tsk_fresh',
+            task_number: 1,
+            column_id: 'col_1',
             title: 'CoalescedFreshTask',
             etag: '"v3"',
-          },
-          {
-            taskId: 'tsk_old_parent',
-            columnId: 'col_1',
+          }),
+          makeTaskResource({
+            id: 'tsk_old_parent',
+            task_number: 2,
+            column_id: 'col_1',
             title: 'OldParentTask',
             etag: '"op-1"',
-          },
-          {
-            taskId: 'tsk_promoted',
-            parentId: 'tsk_old_parent',
-            columnId: 'col_1',
-            title: 'PromotedSubtask',
-            etag: '"p-1"',
-          },
+            subtasks: [
+              makeTaskResource({
+                id: 'tsk_promoted',
+                task_number: 3,
+                parent_id: 'tsk_old_parent',
+                column_id: 'col_1',
+                title: 'PromotedSubtask',
+                etag: '"p-1"',
+              }),
+            ],
+          }),
         ]);
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'fld_work',
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_work',
             kind: 'folder',
             name: 'Work',
             path: '/Work',
-            etag: '"fw-1"',
-          },
+            write_etag: '"fw-1"',
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_work_deep',
             title: 'WorkDeepNote',
@@ -1213,6 +1416,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: stores.storeDelegates,
         });
 
         const res = await coordinator.reconcileSyncChanges([
@@ -1300,45 +1504,41 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
 
         expect(res.ok).toBe(true);
         // `tsk_fresh` survived with zero false eviction.
-        expect(await searchTasksOffline(h.cache, 'CoalescedFreshTask')).toHaveLength(1);
+        expect(await stores.search.searchTasks('CoalescedFreshTask')).toHaveLength(1);
         // `tsk_promoted`'s recent item survived while `tsk_old_parent` was deleted.
         const recents = await listRecentOpenedItems(h.cache);
         expect(recents.map((r) => `${r.pillar}:${r.itemId}`)).toEqual(['tasks:tsk_promoted']);
         // `nt_work_deep` was evicted because `fld_work`'s path was preserved for subtree lookup.
-        expect(await getOfflineNoteText(h.cache, 'nt_work_deep')).toBeNull();
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_work_deep')).toBeNull();
         // `nt_pin_seq` ended pinned.
-        expect((await getOfflineNoteText(h.cache, 'nt_pin_seq'))?.pinned).toBe(true);
+        expect((await readNoteFromStore({ cache: h.cache }, 'nt_pin_seq'))?.pinned).toBe(true);
       } finally {
         await h.cleanup();
       }
     });
 
-    it('runs pre-wired per-App storeDelegates atomically inside tx and runs injected legacy bulk delegates cleanly (returning mailAffectedThreadIds without FTS-lane deadlock)', async () => {
+    it('runs per-App storeDelegates atomically inside tx, deduplicates mailAffectedThreadIds, contains disk-full errors, and propagates non-disk-full errors', async () => {
       const h = await createStoreCoreTestContext();
       try {
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'drv_legacy_del',
+        const stores = createRealStoresForCore(h.core, h.ctx);
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'drv_delegate_del',
             kind: 'file',
-            name: 'LegacyDrive.pdf',
-            path: '/LegacyDrive.pdf',
-          },
+            name: 'DelegateDrive.pdf',
+            path: '/DelegateDrive.pdf',
+          }),
         ]);
 
         const storeDelegateCalls: string[] = [];
-        const legacyCalls: {
-          readonly pillar: string;
-          readonly changes: readonly LegacySyncChangeItem[];
-        }[] = [];
 
         const coordinator = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             tasks: async (change, ctx) => {
-              storeDelegateCalls.push(`${change.resource_id}:${change.op}`);
+              storeDelegateCalls.push(`${change.pillar}:${change.resource_id}:${change.op}`);
               // Verify we are running inside a real SQLite transaction.
               await ctx.tx.run(
                 'INSERT OR REPLACE INTO cache_values (key, value_json, updated_at) VALUES (?, ?, ?)',
@@ -1346,32 +1546,23 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
               );
               return { evicted: 2, recentItemsRemoved: 1 };
             },
-          },
-          legacyBulkReconcilers: {
-            // Must be skipped automatically because `storeDelegates.tasks` is registered!
-            tasks: async (_cache, changes) => {
-              legacyCalls.push({ pillar: 'tasks', changes });
+            mail: async (change) => {
+              storeDelegateCalls.push(`${change.pillar}:${change.resource_id}:${change.op}`);
+              return {
+                evicted: 1,
+                mailAffectedThreadIds: ['thr_shared_1', 'thr_shared_2', 'thr_shared_1'],
+              };
             },
-            mail: async (_cache, changes) => {
-              legacyCalls.push({ pillar: 'mail', changes });
-              return { affectedThreadIds: ['thr_shared_1', 'thr_shared_2', 'thr_shared_1'] };
+            calendar: async (change) => {
+              storeDelegateCalls.push(`${change.pillar}:${change.resource_id}:${change.op}`);
+              return { evicted: 0 };
             },
-            calendar: async (_cache, changes) => {
-              legacyCalls.push({ pillar: 'calendar', changes });
+            contacts: async (change) => {
+              storeDelegateCalls.push(`${change.pillar}:${change.resource_id}:${change.op}`);
+              return { evicted: 0 };
             },
-            contacts: async (_cache, changes) => {
-              legacyCalls.push({ pillar: 'contacts', changes });
-            },
-            // Simulates a legacy Phase 2 bulk reconciler that internally calls a flat
-            // FTS eviction helper (acquiring `serializeCacheFtsWrite`) — must NOT deadlock!
-            drive: async (cache, changes) => {
-              legacyCalls.push({ pillar: 'drive', changes });
-              await evictDriveSearchItems(
-                cache,
-                changes.map((c) => c.resource_id),
-              );
-            },
-          },
+            drive: stores.drive.reconcileSyncChanges,
+          }),
         });
 
         const res = await coordinator.reconcileSyncChanges([
@@ -1382,7 +1573,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           {
             pillar: 'drive',
             resource_type: 'item',
-            resource_id: 'drv_legacy_del',
+            resource_id: 'drv_delegate_del',
             op: 'delete',
           },
         ]);
@@ -1393,7 +1584,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           stoppedReason: null,
           processedCount: 5,
           chunksCommitted: 1,
-          mailEvicted: 0,
+          mailEvicted: 1,
           contactsEvicted: 0,
           calendarEvicted: 0,
           tasksEvicted: 2,
@@ -1403,13 +1594,16 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           mailAffectedThreadIds: ['thr_shared_1', 'thr_shared_2'],
         });
 
-        expect(storeDelegateCalls).toEqual(['tsk_delegate_1:delete']);
-        // Legacy tasks reconciler was skipped because `storeDelegates.tasks` took ownership.
-        expect(legacyCalls.map((c) => c.pillar)).toEqual(['mail', 'calendar', 'contacts', 'drive']);
-        // Every legacy change has numeric `seq` defaulted to 0 when omitted.
-        expect(legacyCalls[0]?.changes[0]?.seq).toBe(0);
+        expect(storeDelegateCalls).toEqual([
+          'tasks:tsk_delegate_1:delete',
+          'mail:msg_1:delete',
+          'calendar:evt_1:delete',
+          'contacts:cnt_1:delete',
+        ]);
+        expect(await h.cache.getValue<string>('tasks:delegate:ran')).toBe('tsk_delegate_1');
+        expect(await stores.search.searchDrive('DelegateDrive')).toEqual([]);
 
-        // Disk-full error thrown by a legacy bulk delegate is contained cleanly;
+        // Disk-full error thrown by a store delegate is contained cleanly;
         // non-disk-full errors propagate so `sync_cursor` does not advance.
         const diskFullErr = Object.assign(new Error('ENOSPC: no space left on device'), {
           code: 'ENOSPC',
@@ -1419,24 +1613,24 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          legacyBulkReconcilers: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: async () => {
               throw diskFullErr;
             },
             calendar: async () => {
               throw new Error('non-disk-full database error');
             },
-          },
+          }),
         });
 
-        const dfLegacyRes = await failingCoordinator.reconcileSyncChanges(
+        const dfRes = await failingCoordinator.reconcileSyncChanges(
           [{ pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_df', op: 'delete' }],
           { diskFullGuard: perRunGuard },
         );
-        expect(dfLegacyRes.ok).toBe(false);
-        expect(dfLegacyRes.skipped).toBe(true);
-        expect(dfLegacyRes.stoppedReason).toBe('disk_full');
-        expect(dfLegacyRes.error).toBe(diskFullErr);
+        expect(dfRes.ok).toBe(false);
+        expect(dfRes.skipped).toBe(true);
+        expect(dfRes.stoppedReason).toBe('disk_full');
+        expect(dfRes.error).toBe(diskFullErr);
         expect(perRunGuard.isDiskFull()).toBe(true);
 
         await expect(
@@ -1452,26 +1646,27 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('fences discovered descendants at markEpoch (preserving post-fence refetches), skips fencing restored/later-upserted children, and honors tombstoneMark on copied change arrays (M1 & m1)', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const stores = createRealStoresForCore(h.core, h.ctx);
         // Case A: Move subfolder out of folder A, then move folder A to Trash in one batch.
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'fld_A',
-            parentId: null,
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_A',
+            parent_id: null,
             kind: 'folder',
             name: 'FolderA',
             path: '/FolderA',
-            etag: '"a-1"',
-          },
-          {
-            itemId: 'fld_sub',
-            parentId: 'fld_A',
+            write_etag: '"a-1"',
+          }),
+          makeDriveItem({
+            id: 'fld_sub',
+            parent_id: 'fld_A',
             kind: 'folder',
             name: 'Sub',
             path: '/FolderA/Sub',
-            etag: '"sub-1"',
-          },
+            write_etag: '"sub-1"',
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_moved_desc',
             title: 'MovedDescendantNote',
@@ -1488,6 +1683,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: stores.storeDelegates,
           onDriveTombstones: (ids) => {
             driveHookCalls.push(ids);
           },
@@ -1530,8 +1726,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         // pre-fence stale fetch is blocked, while post-fence refetch is NEVER falsely dropped!
         expect(h.core.fences.isIdFenced('notes', 'nt_moved_desc', staleToken)).toBe(true);
         expect(h.core.fences.isIdFenced('notes', 'nt_moved_desc', postFenceToken)).toBe(false);
-        // `fld_A` was NOT double-notified to the Drive tombstone hook!
-        expect(driveHookCalls).toEqual([['fld_A']]);
+        // `fld_A` was NOT double-notified to the Drive tombstone hook (only newly discovered `nt_moved_desc` was added).
+        expect(driveHookCalls).toEqual([['fld_A'], ['nt_moved_desc']]);
 
         // Also verify `tombstonesAlreadyMarked: true` without `tombstoneMark` does not double-fire Drive hooks.
         const prevCalls = driveHookCalls.length;
@@ -1542,26 +1738,25 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(driveHookCalls).toHaveLength(prevCalls);
 
         // Case B: Trash folder B then Restore folder B + its children in the SAME batch!
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'fld_B',
-            parentId: null,
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_B',
+            parent_id: null,
             kind: 'folder',
             name: 'FolderB',
             path: '/FolderB',
-            etag: '"b-1"',
-          },
-          {
-            itemId: 'drv_b_child',
-            parentId: 'fld_B',
+            write_etag: '"b-1"',
+          }),
+          makeDriveItem({
+            id: 'drv_b_child',
+            parent_id: 'fld_B',
             kind: 'file',
             name: 'Restored.pdf',
             path: '/FolderB/Restored.pdf',
-            extension: 'pdf',
-            etag: '"bc-1"',
-          },
+            write_etag: '"bc-1"',
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_b_child',
             title: 'RestoredNote',
@@ -1570,6 +1765,15 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             parentId: 'fld_B',
             content: 'Restored in same batch.',
             etag: '"bn-1"',
+          },
+          {
+            noteId: 'nt_b_notes_only',
+            title: 'RestoredNotesOnly',
+            name: 'RestoredNotesOnly.md',
+            path: '/FolderB/RestoredNotesOnly.md',
+            parentId: 'fld_B',
+            content: 'Restored via notes upsert only.',
+            etag: '"bn-only-1"',
           },
         ]);
 
@@ -1601,10 +1805,27 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           },
           {
             seq: 13,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'nt_b_child',
+            parent_id: 'fld_B',
+            etag: '"bn-2"',
+            op: 'upsert',
+          },
+          {
+            seq: 14,
             pillar: 'notes',
             resource_type: 'note',
             resource_id: 'nt_b_child',
             etag: '"bn-2"',
+            op: 'upsert',
+          },
+          {
+            seq: 15,
+            pillar: 'notes',
+            resource_type: 'note',
+            resource_id: 'nt_b_notes_only',
+            etag: '"bn-only-2"',
             op: 'upsert',
           },
         ];
@@ -1616,81 +1837,130 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         });
         expect(resB.ok).toBe(true);
 
-        // Neither restored folder nor its restored children were fenced or sent to Drive tombstone hooks!
+        // Neither restored folder nor its Drive-restored children were fenced or sent to Drive tombstone hooks.
+        // A notes-only upsert without a matching `drive/item` restore keeps `'notes'` unfenced, while
+        // `reconcileDriveSyncChangeInTx` intentionally still fences `'drive'` and notifies Drive tombstones
+        // because every Drive restore of a Markdown Note emits a `drive/item` upsert.
         expect(h.core.fences.isIdFenced('drive', 'fld_B', beforeRestoreToken)).toBe(false);
         expect(h.core.fences.isIdFenced('drive', 'drv_b_child', beforeRestoreToken)).toBe(false);
+        expect(h.core.fences.isIdFenced('drive', 'nt_b_child', beforeRestoreToken)).toBe(false);
         expect(h.core.fences.isIdFenced('notes', 'nt_b_child', beforeRestoreToken)).toBe(false);
-        expect(driveHookCalls).toHaveLength(hookLenBeforeRestore);
+        expect(h.core.fences.isIdFenced('notes', 'nt_b_notes_only', beforeRestoreToken)).toBe(
+          false,
+        );
+        expect(h.core.fences.isIdFenced('drive', 'nt_b_notes_only', beforeRestoreToken)).toBe(true);
+        expect(driveHookCalls.slice(hookLenBeforeRestore)).toEqual([['nt_b_notes_only']]);
       } finally {
         await h.cleanup();
       }
     });
 
-    it('re-checks rebuild generation, abort signal, and disk-full guard AFTER the final legacy bulk step (m3)', async () => {
+    it('re-checks abort signal, rebuild generation, and disk-full guard between Phase 1 chunks (m3)', async () => {
       const h = await createStoreCoreTestContext();
       try {
-        // 1. Signal aborted during the final legacy bulk step.
+        // 1. Signal aborted during chunk 1 prevents chunk 2 from running.
         const abortController = new AbortController();
+        const abortCalls: string[] = [];
         const abortCoord = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          legacyBulkReconcilers: {
-            mail: async () => {
+          defaultChunkSize: 1,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: async (change) => {
+              abortCalls.push(change.resource_id);
               abortController.abort();
-              return { affectedThreadIds: ['thr_1'] };
+              return { evicted: 1, mailAffectedThreadIds: ['thr_1'] };
             },
-          },
+          }),
         });
         const abortRes = await abortCoord.reconcileSyncChanges(
-          [{ pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_a', op: 'delete' }],
+          [
+            { pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_a', op: 'delete' },
+            { pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_b', op: 'delete' },
+          ],
           { signal: abortController.signal },
         );
         expect(abortRes.ok).toBe(false);
         expect(abortRes.skipped).toBe(true);
         expect(abortRes.stoppedReason).toBe('aborted');
+        expect(abortRes.chunksCommitted).toBe(1);
+        expect(abortCalls).toEqual(['msg_a']);
 
-        // 2. Cache rebuild triggered during the final legacy bulk step.
+        // 2. Cache rebuild triggered between chunk 1 and chunk 2 stops chunk 2 with `stale_generation`.
+        const rebuildCalls: string[] = [];
         const rebuildCoord = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          legacyBulkReconcilers: {
-            calendar: async (cache) => {
-              await cache.rebuild();
+          defaultChunkSize: 1,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            calendar: async (change) => {
+              rebuildCalls.push(change.resource_id);
+              return { evicted: 1 };
             },
-          },
+          }),
         });
-        const rebuildRes = await rebuildCoord.reconcileSyncChanges([
-          { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_r', op: 'delete' },
-        ]);
-        expect(rebuildRes.ok).toBe(false);
-        expect(rebuildRes.skipped).toBe(true);
-        expect(rebuildRes.stoppedReason).toBe('stale_generation');
 
-        // 3. Per-run diskFullGuard tripped internally by the final legacy step without rethrowing.
+        const origWithTx = h.cache.withTransaction.bind(h.cache);
+        let txSeen = 0;
+        const withTxSpy = jest
+          .spyOn(h.cache, 'withTransaction')
+          .mockImplementation(async (fn, opts) => {
+            txSeen += 1;
+            const txRes = await origWithTx(fn, opts);
+            if (txSeen === 1) {
+              await h.cache.rebuild();
+            }
+            return txRes;
+          });
+
+        try {
+          const rebuildRes = await rebuildCoord.reconcileSyncChanges([
+            { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_r1', op: 'delete' },
+            { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_r2', op: 'delete' },
+          ]);
+          expect(rebuildRes.ok).toBe(false);
+          expect(rebuildRes.skipped).toBe(true);
+          expect(rebuildRes.stoppedReason).toBe('stale_generation');
+          expect(rebuildRes.chunksCommitted).toBe(1);
+          expect(rebuildCalls).toEqual(['evt_r1']);
+        } finally {
+          withTxSpy.mockRestore();
+        }
+
+        // 3. Per-run diskFullGuard tripped before or during chunk 1 prevents chunk 2 cleanly.
         const diskFullErr = Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
         const guard = createDiskFullGuard();
+        const dfCalls: string[] = [];
         const dfCoord = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          legacyBulkReconcilers: {
-            contacts: async (_cache, _changes, opts) => {
-              await opts?.diskFullGuard?.run(async () => {
+          defaultChunkSize: 1,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            contacts: async (change) => {
+              dfCalls.push(change.resource_id);
+              if (change.resource_id === 'cnt_df_1') {
                 throw diskFullErr;
-              });
+              }
+              return { evicted: 1 };
             },
-          },
+          }),
         });
         const dfRes = await dfCoord.reconcileSyncChanges(
-          [{ pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_df', op: 'delete' }],
+          [
+            { pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_df_1', op: 'delete' },
+            { pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_df_2', op: 'delete' },
+          ],
           { diskFullGuard: guard },
         );
         expect(dfRes.ok).toBe(false);
         expect(dfRes.skipped).toBe(true);
         expect(dfRes.stoppedReason).toBe('disk_full');
         expect(dfRes.error).toBe(diskFullErr);
+        expect(guard.isDiskFull()).toBe(true);
+        expect(dfCalls).toEqual(['cnt_df_1']);
       } finally {
         await h.cleanup();
       }
@@ -1699,6 +1969,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('notifies Drive tombstone hooks consistently when storeDelegates.drive is registered and preserves trash_item upsert followed by trash_item delete (m4 & m5)', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const stores = createRealStoresForCore(h.core, h.ctx);
         // m4: Custom storeDelegates.drive — coordinator still notifies direct Drive tombstone ID
         // and deduplicates when the delegate notifies `[resourceId, ...descendants]`.
         const hookCalls: (readonly string[])[] = [];
@@ -1711,13 +1982,13 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           onDriveTombstones: (ids) => {
             hookCalls.push(ids);
           },
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             drive: async (change, ctx) => {
               receivedMarkEpoch = ctx.markEpoch;
               ctx.notifyDriveTombstones([change.resource_id, 'drv_desc_1']);
               return { driveEvicted: 2, notesEvicted: 1, recentItemsRemoved: 1 };
             },
-          },
+          }),
         });
 
         const delegateRes = await driveDelegateCoord.reconcileSyncChanges([
@@ -1732,25 +2003,24 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
 
         // m5: `drive/trash_item` upsert followed by `drive/trash_item` delete (purge) in the same batch
         // must NOT cancel the earlier upsert, so the Drive folder and its Notes subtree are still evicted!
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'fld_purged',
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_purged',
             kind: 'folder',
             name: 'Purged',
             path: '/Purged',
-            etag: '"p-1"',
-          },
-          {
-            itemId: 'drv_purged_file',
-            parentId: 'fld_purged',
+            write_etag: '"p-1"',
+          }),
+          makeDriveItem({
+            id: 'drv_purged_file',
+            parent_id: 'fld_purged',
             kind: 'file',
             name: 'PurgedDoc.pdf',
             path: '/Purged/PurgedDoc.pdf',
-            extension: 'pdf',
-            etag: '"pf-1"',
-          },
+            write_etag: '"pf-1"',
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_purged_sub',
             title: 'PurgedNote',
@@ -1783,31 +2053,33 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           'trash_item:delete',
         ]);
 
-        const builtInCoord = createSyncReconcileCoordinator({
+        const realDriveCoord = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            drive: stores.drive.reconcileSyncChanges,
+          }),
         });
-        const purgeRes = await builtInCoord.reconcileSyncChanges(purgeBatch);
+        const purgeRes = await realDriveCoord.reconcileSyncChanges(purgeBatch);
         expect(purgeRes.ok).toBe(true);
         expect(purgeRes.driveEvicted).toBe(2);
         expect(purgeRes.notesEvicted).toBe(1);
-        expect(await searchDriveOffline(h.cache, 'PurgedDoc')).toEqual([]);
-        expect(await getOfflineNoteText(h.cache, 'nt_purged_sub')).toBeNull();
+        expect(await stores.search.searchDrive('PurgedDoc')).toEqual([]);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_purged_sub')).toBeNull();
       } finally {
         await h.cleanup();
       }
     });
 
-    it('forwards combined caller + teardownSignal into legacy bulk reconcilers so teardown aborts in-flight legacy steps before storage.close(), and preserves partial mailAffectedThreadIds on stateless disk-full (#1695 critic fixes)', async () => {
-      // 1. Hold a legacy bulk reconciler step open, start session teardown (aborting teardownSignal),
-      //    and prove legacyOptions.signal aborts immediately, subsequent legacy steps never run,
-      //    and storage.close() runs strictly after the in-flight legacy step exits.
+    it('stops cleanly on session teardown and stateless disk-full between chunks while preserving partial mailAffectedThreadIds from committed chunks (#1695 critic fixes)', async () => {
+      // 1. Hold chunk 1 open, start session teardown (aborting teardownSignal), and prove
+      //    chunk 2 never runs, storage.close() waits strictly until chunk 1 exits, and
+      //    partial mailAffectedThreadIds from committed chunk 1 are preserved.
       const h1 = await createStoreCoreTestContext();
-      const enteredMailLegacy = createDeferred<void>();
-      const releaseMailLegacy = createDeferred<void>();
-      let calendarLegacyCalled = false;
-      let observedSignal: AbortSignal | undefined;
+      const enteredChunk1 = createDeferred<void>();
+      const releaseChunk1 = createDeferred<void>();
+      let chunk2CalendarCalled = false;
 
       try {
         const callerController = new AbortController();
@@ -1815,31 +2087,20 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h1.core.cache,
           queue: h1.core.queue,
           fences: h1.core.fences,
-          onDiskFull: h1.core.onDiskFull,
-          teardownSignal: h1.core.teardownSignal,
-          legacyBulkReconcilers: {
-            mail: async (_cache, _changes, opts) => {
-              observedSignal = opts?.signal;
-              h1.events.push('legacy:mail:entered');
-              expect(opts?.signal).toBeDefined();
-              expect(opts?.signal?.aborted).toBe(false);
-              opts?.signal?.addEventListener(
-                'abort',
-                () => {
-                  h1.events.push('legacy:mail:signal_aborted');
-                  releaseMailLegacy.resolve();
-                },
-                { once: true },
-              );
-              enteredMailLegacy.resolve();
-              await releaseMailLegacy.promise;
-              h1.events.push('legacy:mail:exited');
-              return { affectedThreadIds: ['thr_partial_teardown'] };
+          defaultChunkSize: 1,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: async () => {
+              h1.events.push('chunk1:mail:entered');
+              enteredChunk1.resolve();
+              await releaseChunk1.promise;
+              h1.events.push('chunk1:mail:exited');
+              return { evicted: 1, mailAffectedThreadIds: ['thr_partial_teardown'] };
             },
             calendar: async () => {
-              calendarLegacyCalled = true;
+              chunk2CalendarCalled = true;
+              return { evicted: 1 };
             },
-          },
+          }),
         });
 
         const reconcilePromise = coordinator.reconcileSyncChanges(
@@ -1855,94 +2116,99 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           { signal: callerController.signal },
         );
 
-        await enteredMailLegacy.promise;
-        expect(observedSignal?.aborted).toBe(false);
+        await enteredChunk1.promise;
 
         const teardownPromise = h1.runSessionTeardown();
+        await flushMicrotasks();
+        expect(h1.events).not.toContain('storage:close');
+
+        releaseChunk1.resolve();
         const [reconcileRes] = await Promise.all([reconcilePromise, teardownPromise]);
 
-        expect(observedSignal?.aborted).toBe(true);
         expect(callerController.signal.aborted).toBe(false);
-        expect(calendarLegacyCalled).toBe(false);
+        expect(chunk2CalendarCalled).toBe(false);
         expect(reconcileRes.ok).toBe(false);
         expect(reconcileRes.skipped).toBe(true);
         expect(reconcileRes.stoppedReason).toBe('teardown');
+        expect(reconcileRes.chunksCommitted).toBe(1);
         expect(reconcileRes.mailAffectedThreadIds).toEqual(['thr_partial_teardown']);
 
-        // Strict ordering: legacy step saw abort and exited strictly BEFORE teardown completed & storage closed.
-        const abortIdx = h1.events.indexOf('legacy:mail:signal_aborted');
-        const exitIdx = h1.events.indexOf('legacy:mail:exited');
+        // Strict ordering: chunk 1 exited strictly BEFORE teardown completed & storage closed.
+        const exitIdx = h1.events.indexOf('chunk1:mail:exited');
         const teardownDoneIdx = h1.events.indexOf('teardown:done');
         const closeIdx = h1.events.indexOf('storage:close');
-        expect(abortIdx).toBeGreaterThan(-1);
-        expect(exitIdx).toBeGreaterThan(abortIdx);
+        expect(exitIdx).toBeGreaterThan(-1);
         expect(teardownDoneIdx).toBeGreaterThan(exitIdx);
         expect(closeIdx).toBeGreaterThan(teardownDoneIdx);
       } finally {
-        releaseMailLegacy.resolve();
+        releaseChunk1.resolve();
         await h1.cleanup();
       }
 
-      // 2. Stateless Phase 2 creates a per-run diskFullGuard forwarding onDiskFull so a legacy
-      //    Mail reconciler hitting disk-full after collecting affectedThreadIds preserves those
-      //    affectedThreadIds while still reporting stoppedReason: 'disk_full' and firing onDiskFull once.
+      // 2. Stateless disk-full on chunk 2 preserves partial mailAffectedThreadIds from committed
+      //    chunk 1, reports stoppedReason: 'disk_full', stops subsequent chunks, and fires onDiskFull once.
       const h2 = await createStoreCoreTestContext();
       try {
         const diskFullErr = Object.assign(new Error('SQLITE_FULL: disk full'), {
           code: 'SQLITE_FULL',
           errcode: 13,
         });
-        let calendarRanAfterDiskFull = false;
+        let contactsRanAfterDiskFull = false;
 
         const coordinator = createSyncReconcileCoordinator({
           cache: h2.core.cache,
           queue: h2.core.queue,
           fences: h2.core.fences,
-          onDiskFull: h2.core.onDiskFull,
-          teardownSignal: h2.core.teardownSignal,
-          legacyBulkReconcilers: {
-            mail: async (_cache, _changes, opts) => {
-              expect(opts?.diskFullGuard).toBeDefined();
-              await opts?.diskFullGuard?.run(async () => {
-                throw diskFullErr;
-              });
-              return { affectedThreadIds: ['thr_partial_diskfull'] };
-            },
+          defaultChunkSize: 1,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: async () => ({
+              evicted: 1,
+              mailAffectedThreadIds: ['thr_partial_diskfull'],
+            }),
             calendar: async () => {
-              calendarRanAfterDiskFull = true;
+              throw diskFullErr;
             },
-          },
+            contacts: async () => {
+              contactsRanAfterDiskFull = true;
+              return { evicted: 1 };
+            },
+          }),
         });
 
         const res = await coordinator.reconcileSyncChanges([
           { pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_df_1', op: 'delete' },
           { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_df_1', op: 'delete' },
+          { pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_df_1', op: 'delete' },
         ]);
 
         expect(res.ok).toBe(false);
         expect(res.skipped).toBe(true);
         expect(res.stoppedReason).toBe('disk_full');
         expect(res.error).toBe(diskFullErr);
+        expect(res.chunksCommitted).toBe(1);
         expect(res.mailAffectedThreadIds).toEqual(['thr_partial_diskfull']);
-        expect(calendarRanAfterDiskFull).toBe(false);
+        expect(contactsRanAfterDiskFull).toBe(false);
         expect(h2.diskFullErrors).toEqual([diskFullErr]);
       } finally {
         await h2.cleanup();
       }
     });
 
-    it('runs storeDelegates.calendar atomically inside tx and skips any injected legacyBulkReconcilers.calendar fallback (#1717)', async () => {
+    it('runs storeDelegates.calendar atomically inside tx and rolls back cleanly on delegate failure (#1717)', async () => {
       const h = await createStoreCoreTestContext();
       try {
-        await upsertCalendarSearchItems(h.cache, [
-          {
-            eventId: 'evt_delegate_atomic',
-            calendarId: 'cal_1',
-            summary: 'CalendarDelegateAtomicTarget',
-            start: '2026-12-21T10:00:00Z',
-            etag: '"e-atomic-1"',
-          },
-        ]);
+        const stores = createRealStoresForCore(h.core, h.ctx);
+        await stores.calendar.ingestSearchHits(
+          [
+            {
+              eventId: 'evt_delegate_atomic',
+              calendarId: 'cal_1',
+              summary: 'CalendarDelegateAtomicTarget',
+              start: '2026-12-21T10:00:00Z',
+            },
+          ],
+          { fenceToken: stores.calendar.captureFenceToken() },
+        );
         await recordRecentOpenedItem(h.cache, {
           pillar: 'calendar',
           itemId: 'evt_delegate_atomic',
@@ -1950,14 +2216,13 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         });
 
         const calendarDelegateCalls: string[] = [];
-        const legacyCalls: string[] = [];
+        const contactsDelegateCalls: string[] = [];
 
         const coordinator = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             calendar: async (change, ctx) => {
               calendarDelegateCalls.push(`${change.resource_id}:${change.op}`);
               const rec = await ctx.tx.run(
@@ -1977,16 +2242,11 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
               );
               return { evicted: del.changes, recentItemsRemoved: rec.changes };
             },
-          },
-          legacyBulkReconcilers: {
-            // Must be skipped automatically because `storeDelegates.calendar` owns Calendar reconciliation.
-            calendar: async (_cache, changes) => {
-              legacyCalls.push(...changes.map((c) => `calendar:${c.resource_id}`));
+            contacts: async (change) => {
+              contactsDelegateCalls.push(`${change.resource_id}:${change.op}`);
+              return { evicted: 0 };
             },
-            contacts: async (_cache, changes) => {
-              legacyCalls.push(...changes.map((c) => `contacts:${c.resource_id}`));
-            },
-          },
+          }),
         });
 
         const res = await coordinator.reconcileSyncChanges([
@@ -1999,7 +2259,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           {
             pillar: 'contacts',
             resource_type: 'contact',
-            resource_id: 'cnt_legacy_still_runs',
+            resource_id: 'cnt_peer_delegate_runs',
             op: 'delete',
           },
         ]);
@@ -2021,22 +2281,24 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         });
 
         expect(calendarDelegateCalls).toEqual(['evt_delegate_atomic:delete']);
-        expect(legacyCalls).toEqual(['contacts:cnt_legacy_still_runs']);
-        expect(await searchCalendarOffline(h.cache, 'CalendarDelegateAtomicTarget')).toEqual([]);
+        expect(contactsDelegateCalls).toEqual(['cnt_peer_delegate_runs:delete']);
+        expect(await stores.search.searchCalendar('CalendarDelegateAtomicTarget')).toEqual([]);
         expect(await listRecentOpenedItems(h.cache)).toEqual([]);
         expect(await h.cache.getValue<string>('calendar:delegate:ran')).toBe('evt_delegate_atomic');
 
         // Rollback proof: if `storeDelegates.calendar` deletes recents/bulk/search rows via
         // `ctx.tx` and then throws, the chunk transaction rolls back so every row remains intact.
-        await upsertCalendarSearchItems(h.cache, [
-          {
-            eventId: 'evt_delegate_rollback',
-            calendarId: 'cal_1',
-            summary: 'CalendarDelegateRollbackTarget',
-            start: '2026-12-22T10:00:00Z',
-            etag: '"e-rb-1"',
-          },
-        ]);
+        await stores.calendar.ingestSearchHits(
+          [
+            {
+              eventId: 'evt_delegate_rollback',
+              calendarId: 'cal_1',
+              summary: 'CalendarDelegateRollbackTarget',
+              start: '2026-12-22T10:00:00Z',
+            },
+          ],
+          { fenceToken: stores.calendar.captureFenceToken() },
+        );
         await h.cache.withTransaction(async (tx) => {
           await tx.run(
             `INSERT INTO calendar_cached_events (event_id, calendar_id, payload_json, etag, cached_at)
@@ -2063,8 +2325,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             calendar: async (change, ctx) => {
               await ctx.tx.run(
                 `DELETE FROM recent_opened_items WHERE pillar = 'calendar' AND item_id = ?`,
@@ -2078,7 +2339,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
               ]);
               throw new Error('simulated calendar delegate failure');
             },
-          },
+          }),
         });
 
         await expect(
@@ -2094,7 +2355,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
 
         // Every Calendar search, bulk event, and recent row survived the rolled-back transaction.
         expect(
-          (await searchCalendarOffline(h.cache, 'CalendarDelegateRollbackTarget')).map(
+          (await stores.search.searchCalendar('CalendarDelegateRollbackTarget')).map(
             (r) => r.eventId,
           ),
         ).toEqual(['evt_delegate_rollback']);
@@ -2118,97 +2379,67 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('resolves folder paths from drive_cached_items and direct bulk children, unions both Drive tables for affectedDriveIds and recents-before-delete, and preserves LIKE-escaped siblings', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const search = createOfflineSearchStore({ cache: h.cache });
         // 1. Folder exists ONLY in `drive_cached_items` (absent from `drive_search_items`),
         //    with SQL LIKE metacharacters (`%`, `_`, `\`) in its path.
         // 2. Unindexed folder (`fld_bulk_child_parent`) is absent from BOTH Drive tables,
         //    with only a direct child in `drive_cached_items` providing the folder path.
-        await upsertCachedDriveItems(h.cache, [
-          {
-            itemId: 'fld_bulk_only',
-            parentId: null,
+        await seedDriveBulkItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_bulk_only',
+            parent_id: null,
             kind: 'folder',
             name: '100%_Bulk\\Alpha',
             path: '/100%_Bulk\\Alpha',
-            item: {
-              id: 'fld_bulk_only',
-              parent_id: null,
-              kind: 'folder',
-              name: '100%_Bulk\\Alpha',
-              path: '/100%_Bulk\\Alpha',
-            },
-          },
-          {
-            itemId: 'drv_bulk_only_child',
-            parentId: 'fld_bulk_only',
+          }),
+          makeDriveItem({
+            id: 'drv_bulk_only_child',
+            parent_id: 'fld_bulk_only',
             kind: 'file',
             name: 'BulkOnlyChild.pdf',
             path: '/100%_Bulk\\Alpha/BulkOnlyChild.pdf',
-            item: {
-              id: 'drv_bulk_only_child',
-              parent_id: 'fld_bulk_only',
-              kind: 'file',
-              name: 'BulkOnlyChild.pdf',
-              path: '/100%_Bulk\\Alpha/BulkOnlyChild.pdf',
-            },
-          },
-          {
-            itemId: 'drv_bulk_like_sibling',
-            parentId: 'fld_safe_sibling',
+          }),
+          makeDriveItem({
+            id: 'drv_bulk_like_sibling',
+            parent_id: 'fld_safe_sibling',
             kind: 'file',
             name: 'LikeSiblingSafe.pdf',
             path: '/100XXBulk\\Alpha/LikeSiblingSafe.pdf',
-            item: {
-              id: 'drv_bulk_like_sibling',
-              parent_id: 'fld_safe_sibling',
-              kind: 'file',
-              name: 'LikeSiblingSafe.pdf',
-              path: '/100XXBulk\\Alpha/LikeSiblingSafe.pdf',
-            },
-          },
-          {
-            itemId: 'drv_direct_bulk_child',
-            parentId: 'fld_bulk_child_parent',
+          }),
+          makeDriveItem({
+            id: 'drv_direct_bulk_child',
+            parent_id: 'fld_bulk_child_parent',
             kind: 'file',
             name: 'DirectBulkChild.pdf',
             path: '/BulkChildOnly/DirectBulkChild.pdf',
-            item: {
-              id: 'drv_direct_bulk_child',
-              parent_id: 'fld_bulk_child_parent',
-              kind: 'file',
-              name: 'DirectBulkChild.pdf',
-              path: '/BulkChildOnly/DirectBulkChild.pdf',
-            },
-          },
+          }),
         ]);
 
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'drv_search_deep_under_bulk',
-            parentId: 'fld_uncached_sub',
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'drv_search_deep_under_bulk',
+            parent_id: 'fld_uncached_sub',
             kind: 'file',
             name: 'DeepUnderBulk.pdf',
             path: '/100%_Bulk\\Alpha/Sub/DeepUnderBulk.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'drv_search_like_sibling',
-            parentId: 'fld_safe_sibling',
+          }),
+          makeDriveItem({
+            id: 'drv_search_like_sibling',
+            parent_id: 'fld_safe_sibling',
             kind: 'file',
             name: 'SearchLikeSiblingSafe.pdf',
             path: '/100XXBulk\\Alpha/SearchLikeSiblingSafe.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'drv_search_deep_under_child_parent',
-            parentId: 'fld_uncached_deep_2',
+          }),
+          makeDriveItem({
+            id: 'drv_search_deep_under_child_parent',
+            parent_id: 'fld_uncached_deep_2',
             kind: 'file',
             name: 'DeepUnderChildParent.pdf',
             path: '/BulkChildOnly/Sub/DeepUnderChildParent.pdf',
-            extension: 'pdf',
-          },
+          }),
         ]);
 
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_under_bulk_folder',
             title: 'NoteUnderBulkFolder',
@@ -2300,8 +2531,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(firstRowDeleteIdx).toBeGreaterThan(lastRecentDeleteIdx);
 
         // LIKE-escaped siblings survived untouched.
-        expect(await searchDriveOffline(h.cache, 'SearchLikeSiblingSafe')).toHaveLength(1);
-        expect(await getOfflineNoteText(h.cache, 'nt_like_sibling_safe')).not.toBeNull();
+        expect(await search.searchDrive('SearchLikeSiblingSafe')).toHaveLength(1);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_like_sibling_safe')).not.toBeNull();
 
         // Direct-child fallback via `drive_cached_items` resolves `/BulkChildOnly` and cascades deep descendants.
         const staleToken = h.core.fences.captureFetchToken();
@@ -2310,6 +2541,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            drive: createDriveSyncReconcileDelegate(),
+          }),
           onDriveTombstones: (ids) => hookCalls.push(ids),
         });
 
@@ -2323,11 +2557,13 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ]);
 
         expect(res.ok).toBe(true);
-        expect(res.driveEvicted).toBe(1);
+        expect(res.driveEvicted).toBe(2);
         expect(res.notesEvicted).toBe(1);
         expect(res.recentItemsRemoved).toBe(2);
-        expect(await searchDriveOffline(h.cache, 'DeepUnderChildParent')).toEqual([]);
-        expect(await getOfflineNoteText(h.cache, 'nt_under_bulk_child_parent')).toBeNull();
+        expect(await search.searchDrive('DeepUnderChildParent')).toEqual([]);
+        expect(
+          await readNoteFromStore({ cache: h.cache }, 'nt_under_bulk_child_parent'),
+        ).toBeNull();
 
         // Bulk-only direct child and search deep descendant are both fenced and sent to tombstone hook.
         expect(h.core.fences.isIdFenced('drive', 'drv_direct_bulk_child', staleToken)).toBe(true);
@@ -2341,6 +2577,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           'drv_direct_bulk_child',
           'drv_search_deep_under_child_parent',
           'fld_bulk_child_parent',
+          'nt_under_bulk_child_parent',
         ]);
 
         // Surviving LIKE-sibling recent remained intact.
@@ -2355,6 +2592,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('runs multi-level parent_id BFS across both drive_cached_items and drive_search_items when no folder path exists (including cycle safety and bulk-parent precedence)', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const search = createOfflineSearchStore({ cache: h.cache });
         // Hierarchy with NO paths (`path = ''`), alternating across bulk and search tables:
         //   fld_bfs_root (deleted, not cached)
         //     ├── fld_bfs_l1 (bulk only)
@@ -2365,100 +2603,78 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         //     │     ├── nt_bfs_note_folder (notes_offline_text via note_folder_id = fld_bfs_l1)
         //     │     └── fld_bfs_cycle (bulk, points back to fld_bfs_l1 via fld_bfs_cycle_b)
         //     └── drv_bfs_moved_away (stale search parent_id = fld_bfs_root, bulk parent_id = fld_safe)
-        await upsertCachedDriveItems(h.cache, [
-          {
-            itemId: 'fld_bfs_l1',
-            parentId: 'fld_bfs_root',
+        await seedDriveBulkItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_bfs_l1',
+            parent_id: 'fld_bfs_root',
             kind: 'folder',
             name: 'Level1',
             path: '',
-            item: { id: 'fld_bfs_l1', parent_id: 'fld_bfs_root', kind: 'folder', name: 'Level1' },
-          },
-          {
-            itemId: 'drv_bfs_l3_bulk',
-            parentId: 'fld_bfs_l2',
+          }),
+          makeDriveItem({
+            id: 'drv_bfs_l3_bulk',
+            parent_id: 'fld_bfs_l2',
             kind: 'file',
             name: 'LeafBulk.pdf',
             path: '',
-            item: {
-              id: 'drv_bfs_l3_bulk',
-              parent_id: 'fld_bfs_l2',
-              kind: 'file',
-              name: 'LeafBulk.pdf',
-            },
-          },
-          {
-            itemId: 'fld_bfs_cycle',
-            parentId: 'fld_bfs_l1',
+          }),
+          makeDriveItem({
+            id: 'fld_bfs_cycle',
+            parent_id: 'fld_bfs_l1',
             kind: 'folder',
             name: 'CycleA',
             path: '',
-            item: { id: 'fld_bfs_cycle', parent_id: 'fld_bfs_l1', kind: 'folder', name: 'CycleA' },
-          },
-          {
-            itemId: 'drv_bfs_moved_away',
-            parentId: 'fld_safe_other',
+          }),
+          makeDriveItem({
+            id: 'drv_bfs_moved_away',
+            parent_id: 'fld_safe_other',
             kind: 'file',
             name: 'MovedAwayBfs.pdf',
             path: '',
-            item: {
-              id: 'drv_bfs_moved_away',
-              parent_id: 'fld_safe_other',
-              kind: 'file',
-              name: 'MovedAwayBfs.pdf',
-            },
-          },
-          {
-            itemId: 'drv_bfs_unrelated',
-            parentId: 'fld_safe_other',
+          }),
+          makeDriveItem({
+            id: 'drv_bfs_unrelated',
+            parent_id: 'fld_safe_other',
             kind: 'file',
             name: 'UnrelatedBfs.pdf',
             path: '',
-            item: {
-              id: 'drv_bfs_unrelated',
-              parent_id: 'fld_safe_other',
-              kind: 'file',
-              name: 'UnrelatedBfs.pdf',
-            },
-          },
+          }),
         ]);
 
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'fld_bfs_l2',
-            parentId: 'fld_bfs_l1',
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_bfs_l2',
+            parent_id: 'fld_bfs_l1',
             kind: 'folder',
             name: 'Level2',
             path: '',
-          },
-          {
-            itemId: 'drv_bfs_l3_search',
-            parentId: 'fld_bfs_l2',
+          }),
+          makeDriveItem({
+            id: 'drv_bfs_l3_search',
+            parent_id: 'fld_bfs_l2',
             kind: 'file',
             name: 'LeafSearchToken.pdf',
             path: '',
-            extension: 'pdf',
-          },
+          }),
           // Introduce a search-table cycle edge back to `fld_bfs_l1`
-          {
-            itemId: 'fld_bfs_l1',
-            parentId: 'fld_bfs_cycle',
+          makeDriveItem({
+            id: 'fld_bfs_l1',
+            parent_id: 'fld_bfs_cycle',
             kind: 'folder',
             name: 'Level1',
             path: '',
-          },
+          }),
           // Stale search row pointing to deleted root while bulk says it moved to `fld_safe_other`
-          {
-            itemId: 'drv_bfs_moved_away',
-            parentId: 'fld_bfs_root',
+          makeDriveItem({
+            id: 'drv_bfs_moved_away',
+            parent_id: 'fld_bfs_root',
             kind: 'file',
             name: 'MovedAwayBfsToken.pdf',
             path: '',
-            extension: 'pdf',
-          },
+          }),
         ]);
 
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_bfs_l3',
             title: 'BfsLeafNote',
@@ -2495,6 +2711,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            drive: createDriveSyncReconcileDelegate(),
+          }),
           onDriveTombstones: (ids) => hookCalls.push(ids),
         });
 
@@ -2508,15 +2727,15 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ]);
 
         expect(res.ok).toBe(true);
-        // `fld_bfs_l2`, `drv_bfs_l3_search`, and `fld_bfs_l1` evicted from `drive_search_items`
-        expect(res.driveEvicted).toBe(3);
+        // 3 search rows (`fld_bfs_l2`, `drv_bfs_l3_search`, `fld_bfs_l1`) + 3 bulk rows (`fld_bfs_l1`, `drv_bfs_l3_bulk`, `fld_bfs_cycle`) evicted
+        expect(res.driveEvicted).toBe(6);
         expect(res.notesEvicted).toBe(2);
         expect(res.recentItemsRemoved).toBe(3);
 
         // Multi-level descendants across both tables are evicted, fenced, and notified.
-        expect(await searchDriveOffline(h.cache, 'LeafSearchToken')).toEqual([]);
-        expect(await getOfflineNoteText(h.cache, 'nt_bfs_l3')).toBeNull();
-        expect(await getOfflineNoteText(h.cache, 'nt_bfs_note_folder')).toBeNull();
+        expect(await search.searchDrive('LeafSearchToken')).toEqual([]);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_bfs_l3')).toBeNull();
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_bfs_note_folder')).toBeNull();
         expect(h.core.fences.isIdFenced('drive', 'drv_bfs_l3_bulk', staleToken)).toBe(true);
         expect(h.core.fences.isIdFenced('drive', 'drv_bfs_l3_search', staleToken)).toBe(true);
         expect(h.core.fences.isIdFenced('notes', 'nt_bfs_l3', staleToken)).toBe(true);
@@ -2527,10 +2746,12 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           'fld_bfs_l1',
           'fld_bfs_l2',
           'fld_bfs_root',
+          'nt_bfs_l3',
+          'nt_bfs_note_folder',
         ]);
 
         // Moved-away item (bulk `parent_id = fld_safe_other`) survived untouched!
-        expect(await searchDriveOffline(h.cache, 'MovedAwayBfsToken')).toHaveLength(1);
+        expect(await search.searchDrive('MovedAwayBfsToken')).toHaveLength(1);
         expect(h.core.fences.isIdFenced('drive', 'drv_bfs_moved_away', staleToken)).toBe(false);
         expect(
           (await listRecentOpenedItems(h.cache)).map((r) => `${r.pillar}:${r.itemId}`),
@@ -2543,145 +2764,99 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('excludes path-prefix matches whose known parent_id chain no longer passes through the deleted folder across both cross-batch and same-batch old-parent deletes', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const search = createOfflineSearchStore({ cache: h.cache });
         // --- Cross-batch old-parent delete ---
-        await upsertCachedDriveItems(h.cache, [
-          {
-            itemId: 'fld_old',
-            parentId: null,
+        await seedDriveBulkItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_old',
+            parent_id: null,
             kind: 'folder',
             name: 'Old',
             path: '/Old',
-            item: { id: 'fld_old', parent_id: null, kind: 'folder', name: 'Old', path: '/Old' },
-          },
-          {
-            itemId: 'fld_dest',
-            parentId: null,
+          }),
+          makeDriveItem({
+            id: 'fld_dest',
+            parent_id: null,
             kind: 'folder',
             name: 'Dest',
             path: '/Dest',
-            item: { id: 'fld_dest', parent_id: null, kind: 'folder', name: 'Dest', path: '/Dest' },
-          },
-          {
-            itemId: 'drv_moved_to_dest',
-            parentId: 'fld_dest',
+          }),
+          makeDriveItem({
+            id: 'drv_moved_to_dest',
+            parent_id: 'fld_dest',
             kind: 'file',
             name: 'MovedToDest.pdf',
             path: '/Old/MovedToDest.pdf',
-            item: {
-              id: 'drv_moved_to_dest',
-              parent_id: 'fld_dest',
-              kind: 'file',
-              name: 'MovedToDest.pdf',
-              path: '/Old/MovedToDest.pdf',
-            },
-          },
-          {
-            itemId: 'drv_moved_to_root',
-            parentId: null,
+          }),
+          makeDriveItem({
+            id: 'drv_moved_to_root',
+            parent_id: null,
             kind: 'file',
             name: 'MovedToRoot.pdf',
             path: '/Old/MovedToRoot.pdf',
-            item: {
-              id: 'drv_moved_to_root',
-              parent_id: null,
-              kind: 'file',
-              name: 'MovedToRoot.pdf',
-              path: '/Old/MovedToRoot.pdf',
-            },
-          },
-          {
-            itemId: 'drv_moved_to_uncached',
-            parentId: 'fld_uncached_dest',
+          }),
+          makeDriveItem({
+            id: 'drv_moved_to_uncached',
+            parent_id: 'fld_uncached_dest',
             kind: 'file',
             name: 'MovedToUncached.pdf',
             path: '/Old/MovedToUncached.pdf',
-            item: {
-              id: 'drv_moved_to_uncached',
-              parent_id: 'fld_uncached_dest',
-              kind: 'file',
-              name: 'MovedToUncached.pdf',
-              path: '/Old/MovedToUncached.pdf',
-            },
-          },
-          {
-            itemId: 'fld_moved_sub',
-            parentId: 'fld_dest',
+          }),
+          makeDriveItem({
+            id: 'fld_moved_sub',
+            parent_id: 'fld_dest',
             kind: 'folder',
             name: 'Sub',
             path: '/Old/Sub',
-            item: {
-              id: 'fld_moved_sub',
-              parent_id: 'fld_dest',
-              kind: 'folder',
-              name: 'Sub',
-              path: '/Old/Sub',
-            },
-          },
-          {
-            itemId: 'drv_inside_moved_sub',
-            parentId: 'fld_moved_sub',
+          }),
+          makeDriveItem({
+            id: 'drv_inside_moved_sub',
+            parent_id: 'fld_moved_sub',
             kind: 'file',
             name: 'InsideMovedSub.pdf',
             path: '/Old/Sub/InsideMovedSub.pdf',
-            item: {
-              id: 'drv_inside_moved_sub',
-              parent_id: 'fld_moved_sub',
-              kind: 'file',
-              name: 'InsideMovedSub.pdf',
-              path: '/Old/Sub/InsideMovedSub.pdf',
-            },
-          },
-          {
-            itemId: 'drv_still_direct',
-            parentId: 'fld_old',
+          }),
+          makeDriveItem({
+            id: 'drv_still_direct',
+            parent_id: 'fld_old',
             kind: 'file',
             name: 'StayDirect.pdf',
             path: '/Old/StayDirect.pdf',
-            item: {
-              id: 'drv_still_direct',
-              parent_id: 'fld_old',
-              kind: 'file',
-              name: 'StayDirect.pdf',
-              path: '/Old/StayDirect.pdf',
-            },
-          },
+          }),
         ]);
 
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'fld_old',
-            parentId: null,
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_old',
+            parent_id: null,
             kind: 'folder',
             name: 'Old',
             path: '/Old',
-          },
-          {
-            itemId: 'drv_inside_moved_sub',
-            parentId: 'fld_moved_sub',
+          }),
+          makeDriveItem({
+            id: 'drv_inside_moved_sub',
+            parent_id: 'fld_moved_sub',
             kind: 'file',
             name: 'InsideMovedSubToken.pdf',
             path: '/Old/Sub/InsideMovedSub.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'drv_still_direct',
-            parentId: 'fld_old',
+          }),
+          makeDriveItem({
+            id: 'drv_still_direct',
+            parent_id: 'fld_old',
             kind: 'file',
             name: 'StayDirectToken.pdf',
             path: '/Old/StayDirect.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'drv_still_uncached_sub',
-            parentId: 'fld_uncached_real_sub',
+          }),
+          makeDriveItem({
+            id: 'drv_still_uncached_sub',
+            parent_id: 'fld_uncached_real_sub',
             kind: 'file',
             name: 'StayUncachedSubToken.pdf',
             path: '/Old/RealSub/StayUncachedSub.pdf',
-            extension: 'pdf',
-          },
+          }),
         ]);
 
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_inside_moved_sub',
             title: 'NoteInsideMovedSub',
@@ -2723,6 +2898,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            drive: createDriveSyncReconcileDelegate(),
+          }),
           onDriveTombstones: (ids) => hookCalls.push(ids),
         });
 
@@ -2736,22 +2914,23 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ]);
 
         expect(resCross.ok).toBe(true);
-        // Only `fld_old`, `drv_still_direct`, and `drv_still_uncached_sub` evicted from search;
+        // 3 search rows (`fld_old`, `drv_still_direct`, `drv_still_uncached_sub`) + 2 bulk rows (`fld_old`, `drv_still_direct`) evicted;
         // `drv_inside_moved_sub` survived!
-        expect(resCross.driveEvicted).toBe(3);
+        expect(resCross.driveEvicted).toBe(5);
         expect(resCross.notesEvicted).toBe(1);
         expect(resCross.recentItemsRemoved).toBe(2);
 
-        expect(await searchDriveOffline(h.cache, 'InsideMovedSubToken')).toHaveLength(1);
-        expect(await getOfflineNoteText(h.cache, 'nt_inside_moved_sub')).not.toBeNull();
-        expect(await searchDriveOffline(h.cache, 'StayDirectToken')).toEqual([]);
-        expect(await searchDriveOffline(h.cache, 'StayUncachedSubToken')).toEqual([]);
-        expect(await getOfflineNoteText(h.cache, 'nt_still_uncached_sub')).toBeNull();
+        expect(await search.searchDrive('InsideMovedSubToken')).toHaveLength(1);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_inside_moved_sub')).not.toBeNull();
+        expect(await search.searchDrive('StayDirectToken')).toEqual([]);
+        expect(await search.searchDrive('StayUncachedSubToken')).toEqual([]);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_still_uncached_sub')).toBeNull();
 
         expect(hookCalls.flat().sort()).toEqual([
           'drv_still_direct',
           'drv_still_uncached_sub',
           'fld_old',
+          'nt_still_uncached_sub',
         ]);
         for (const survivedId of [
           'drv_moved_to_dest',
@@ -2769,75 +2948,53 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ).toEqual(['drive:drv_inside_moved_sub', 'notes:nt_inside_moved_sub']);
 
         // --- Same-batch move-to-root followed by old-parent delete via Phase 1 delegate ---
-        await upsertCachedDriveItems(h.cache, [
-          {
-            itemId: 'fld_batch_old',
-            parentId: null,
+        await seedDriveBulkItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_batch_old',
+            parent_id: null,
             kind: 'folder',
             name: 'BatchOld',
             path: '/BatchOld',
-            item: {
-              id: 'fld_batch_old',
-              parent_id: null,
-              kind: 'folder',
-              name: 'BatchOld',
-              path: '/BatchOld',
-            },
-          },
-          {
-            itemId: 'fld_batch_sub',
-            parentId: 'fld_batch_old',
+          }),
+          makeDriveItem({
+            id: 'fld_batch_sub',
+            parent_id: 'fld_batch_old',
             kind: 'folder',
             name: 'Sub',
             path: '/BatchOld/Sub',
-            item: {
-              id: 'fld_batch_sub',
-              parent_id: 'fld_batch_old',
-              kind: 'folder',
-              name: 'Sub',
-              path: '/BatchOld/Sub',
-            },
-          },
-          {
-            itemId: 'drv_batch_grandchild',
-            parentId: 'fld_batch_sub',
+          }),
+          makeDriveItem({
+            id: 'drv_batch_grandchild',
+            parent_id: 'fld_batch_sub',
             kind: 'file',
             name: 'BatchLive.pdf',
             path: '/BatchOld/Sub/BatchLive.pdf',
-            item: {
-              id: 'drv_batch_grandchild',
-              parent_id: 'fld_batch_sub',
-              kind: 'file',
-              name: 'BatchLive.pdf',
-              path: '/BatchOld/Sub/BatchLive.pdf',
-            },
-          },
+          }),
         ]);
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'fld_batch_old',
-            parentId: null,
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_batch_old',
+            parent_id: null,
             kind: 'folder',
             name: 'BatchOld',
             path: '/BatchOld',
-          },
-          {
-            itemId: 'fld_batch_sub',
-            parentId: 'fld_batch_old',
+          }),
+          makeDriveItem({
+            id: 'fld_batch_sub',
+            parent_id: 'fld_batch_old',
             kind: 'folder',
             name: 'Sub',
             path: '/BatchOld/Sub',
-          },
-          {
-            itemId: 'drv_batch_grandchild',
-            parentId: 'fld_batch_sub',
+          }),
+          makeDriveItem({
+            id: 'drv_batch_grandchild',
+            parent_id: 'fld_batch_sub',
             kind: 'file',
             name: 'BatchLiveToken.pdf',
             path: '/BatchOld/Sub/BatchLive.pdf',
-            extension: 'pdf',
-          },
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_batch_grandchild',
             title: 'BatchLiveNote',
@@ -2860,7 +3017,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             drive: async (change, ctx) => {
               if (change.op === 'upsert') {
                 const nextParent = (change.parent_id ?? '').trim();
@@ -2885,7 +3042,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
                 };
               }
             },
-          },
+          }),
         });
 
         const resSameBatch = await sameBatchCoord.reconcileSyncChanges([
@@ -2909,8 +3066,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(resSameBatch.ok).toBe(true);
         expect(delegateAffectedDrive).toEqual(['fld_batch_old']);
         expect(delegateAffectedNotes).toEqual([]);
-        expect(await searchDriveOffline(h.cache, 'BatchLiveToken')).toHaveLength(1);
-        expect(await getOfflineNoteText(h.cache, 'nt_batch_grandchild')).not.toBeNull();
+        expect(await search.searchDrive('BatchLiveToken')).toHaveLength(1);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_batch_grandchild')).not.toBeNull();
         expect(
           (await listRecentOpenedItems(h.cache)).some(
             (r) => r.pillar === 'drive' && r.itemId === 'drv_batch_grandchild',
@@ -2924,145 +3081,129 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('checks both drive_cached_items and drive_search_items in lookupKnownNonNoteDriveIds with bulk taking precedence on conflict and empty extensions excluded', async () => {
       const h = await createStoreCoreTestContext();
       try {
-        await upsertCachedDriveItems(h.cache, [
+        await seedDriveBulkItems(h.cache, [
           // Bulk-only rows
-          {
-            itemId: 'bulk_folder',
+          makeDriveItem({
+            id: 'bulk_folder',
             kind: 'folder',
             name: 'notes.md',
             path: '/notes.md',
-            item: { id: 'bulk_folder', kind: 'folder', name: 'notes.md' },
-          },
-          {
-            itemId: 'bulk_pdf',
+          }),
+          makeDriveItem({
+            id: 'bulk_pdf',
             kind: 'file',
             name: 'Contract.PDF',
             path: '/Contract.PDF',
-            item: { id: 'bulk_pdf', kind: 'file', name: 'Contract.PDF' },
-          },
-          {
-            itemId: 'bulk_md',
+          }),
+          makeDriveItem({
+            id: 'bulk_md',
             kind: 'file',
             name: 'Journal.MD',
             path: '/Journal.MD',
-            item: { id: 'bulk_md', kind: 'file', name: 'Journal.MD' },
-          },
-          {
-            itemId: 'bulk_no_ext',
+          }),
+          makeDriveItem({
+            id: 'bulk_no_ext',
             kind: 'file',
             name: 'Makefile',
             path: '/Makefile',
-            item: { id: 'bulk_no_ext', kind: 'file', name: 'Makefile' },
-          },
-          {
-            itemId: 'bulk_dotfile',
+          }),
+          makeDriveItem({
+            id: 'bulk_dotfile',
             kind: 'file',
             name: '.gitignore',
             path: '/.gitignore',
-            item: { id: 'bulk_dotfile', kind: 'file', name: '.gitignore' },
-          },
-          {
-            itemId: 'bulk_trailing_dot',
+          }),
+          makeDriveItem({
+            id: 'bulk_trailing_dot',
             kind: 'file',
             name: 'draft.',
             path: '/draft.',
-            item: { id: 'bulk_trailing_dot', kind: 'file', name: 'draft.' },
-          },
+          }),
           // Conflict rows (bulk takes precedence over stale search rows)
-          {
-            itemId: 'conflict_bulk_md_search_pdf',
+          makeDriveItem({
+            id: 'conflict_bulk_md_search_pdf',
             kind: 'file',
             name: 'RenamedToNote.md',
             path: '/RenamedToNote.md',
-            item: { id: 'conflict_bulk_md_search_pdf', kind: 'file', name: 'RenamedToNote.md' },
-          },
-          {
-            itemId: 'conflict_bulk_pdf_search_md',
+          }),
+          makeDriveItem({
+            id: 'conflict_bulk_pdf_search_md',
             kind: 'file',
             name: 'Exported.pdf',
             path: '/Exported.pdf',
-            item: { id: 'conflict_bulk_pdf_search_md', kind: 'file', name: 'Exported.pdf' },
-          },
-          {
-            itemId: 'conflict_bulk_empty_ext_search_pdf',
+          }),
+          makeDriveItem({
+            id: 'conflict_bulk_empty_ext_search_pdf',
             kind: 'file',
             name: 'Untitled',
             path: '/Untitled',
-            item: { id: 'conflict_bulk_empty_ext_search_pdf', kind: 'file', name: 'Untitled' },
-          },
-          {
-            itemId: 'conflict_bulk_folder_search_md',
+          }),
+          makeDriveItem({
+            id: 'conflict_bulk_folder_search_md',
             kind: 'folder',
             name: 'ConvertedFolder',
             path: '/ConvertedFolder',
-            item: { id: 'conflict_bulk_folder_search_md', kind: 'folder', name: 'ConvertedFolder' },
-          },
+          }),
         ]);
 
-        await upsertDriveSearchItems(h.cache, [
+        await seedDriveSearchItems(h.cache, [
           // Search-only rows
-          {
-            itemId: 'search_folder',
+          makeDriveItem({
+            id: 'search_folder',
             kind: 'folder',
             name: 'Archive',
             path: '/Archive',
-          },
-          {
-            itemId: 'search_png',
+          }),
+          makeDriveItem({
+            id: 'search_png',
             kind: 'file',
             name: 'Photo.png',
             path: '/Photo.png',
-            extension: 'png',
-          },
-          {
-            itemId: 'search_md',
+          }),
+          makeDriveItem({
+            id: 'search_md',
             kind: 'file',
             name: 'Notes.md',
             path: '/Notes.md',
-            extension: 'md',
-          },
-          {
-            itemId: 'search_no_ext',
+          }),
+          makeDriveItem({
+            id: 'search_no_ext',
             kind: 'file',
             name: 'README',
             path: '/README',
-            extension: '',
-          },
+          }),
           // Stale search rows conflicting with bulk
-          {
-            itemId: 'conflict_bulk_md_search_pdf',
+          makeDriveItem({
+            id: 'conflict_bulk_md_search_pdf',
             kind: 'file',
             name: 'Old.pdf',
             path: '/Old.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'conflict_bulk_pdf_search_md',
+          }),
+          makeDriveItem({
+            id: 'conflict_bulk_pdf_search_md',
             kind: 'file',
             name: 'Old.md',
             path: '/Old.md',
-            extension: 'md',
-          },
-          {
-            itemId: 'conflict_bulk_empty_ext_search_pdf',
+          }),
+          makeDriveItem({
+            id: 'conflict_bulk_empty_ext_search_pdf',
             kind: 'file',
             name: 'Old.pdf',
             path: '/Old.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'conflict_bulk_folder_search_md',
+          }),
+          makeDriveItem({
+            id: 'conflict_bulk_folder_search_md',
             kind: 'file',
             name: 'Old.md',
             path: '/Old.md',
-            extension: 'md',
-          },
+          }),
         ]);
 
         const coordinator = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates(),
         });
 
         const nonNotes = await coordinator.lookupKnownNonNoteDriveIds([
@@ -3113,14 +3254,14 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             hookCalls.push(ids);
             events.push(`hook:${ids.join(',')}`);
           },
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             drive: async (change, ctx) => {
               events.push(`tx:enter:${change.resource_id}`);
               ctx.notifyDriveTombstones([change.resource_id, `${change.resource_id}_desc`]);
               events.push(`tx:after_notify:${change.resource_id}`);
               return { driveEvicted: 1 };
             },
-          },
+          }),
         });
 
         const timingRes = await timingCoord.reconcileSyncChanges(
@@ -3152,7 +3293,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           queue: h.core.queue,
           fences: h.core.fences,
           onDriveTombstones: (ids) => throwHookCalls.push(ids),
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             drive: async (change, ctx) => {
               if (change.resource_id === 'fld_rb_1') {
                 ctx.notifyDriveTombstones(['fld_rb_1', 'drv_rb_desc']);
@@ -3161,7 +3302,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
               }
               return { driveEvicted: 1 };
             },
-          },
+          }),
         });
 
         await expect(
@@ -3226,22 +3367,22 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           driver: commitFailDriver,
         });
         try {
-          await upsertDriveSearchItems(commitCache, [
-            {
-              itemId: 'fld_commit_fail',
-              parentId: null,
+          const commitSearch = createOfflineSearchStore({ cache: commitCache });
+          await seedDriveSearchItems(commitCache, [
+            makeDriveItem({
+              id: 'fld_commit_fail',
+              parent_id: null,
               kind: 'folder',
               name: 'CommitFail',
               path: '/CommitFail',
-            },
-            {
-              itemId: 'drv_commit_fail_child',
-              parentId: 'fld_commit_fail',
+            }),
+            makeDriveItem({
+              id: 'drv_commit_fail_child',
+              parent_id: 'fld_commit_fail',
               kind: 'file',
               name: 'CommitFailChild.pdf',
               path: '/CommitFail/CommitFailChild.pdf',
-              extension: 'pdf',
-            },
+            }),
           ]);
 
           const commitCore = createStoreCoreBundle({
@@ -3253,6 +3394,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             cache: commitCore.cache,
             queue: commitCore.queue,
             fences: commitCore.fences,
+            storeDelegates: createStrictSyncReconcileStoreDelegates({
+              drive: createDriveSyncReconcileDelegate(),
+            }),
             onDriveTombstones: (ids) => commitHookCalls.push(ids),
           });
 
@@ -3271,7 +3415,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           expect(failedCommitRes.chunksCommitted).toBe(0);
           expect(commitHookCalls).toEqual([]);
           // Rows were rolled back cleanly in SQLite too!
-          expect(await searchDriveOffline(commitCache, 'CommitFailChild')).toHaveLength(1);
+          expect(await commitSearch.searchDrive('CommitFailChild')).toHaveLength(1);
 
           // Second attempt succeeds -> commits and fires tombstone hooks for folder + child!
           const retryCommitRes = await commitCoord.reconcileSyncChanges([
@@ -3304,6 +3448,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         const staticUpserts: (readonly string[])[] = [];
         const dynamicUpserts: (readonly string[])[] = [];
 
+        const observedTasksChanges: string[] = [];
         let failRollbackChunk = false;
 
         const coordinator = createSyncReconcileCoordinator({
@@ -3320,14 +3465,17 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             staticUpserts.push(ids);
             events.push(`static_upsert:${ids.join(',')}`);
           },
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             drive: async (change) => {
               events.push(`tx:${change.op}:${change.resource_type}:${change.resource_id}`);
               if (failRollbackChunk && change.resource_id === 'drv_rollback_restore') {
                 throw new Error('simulated live-upsert chunk rollback');
               }
             },
-          },
+            tasks: async (change) => {
+              observedTasksChanges.push(change.resource_id);
+            },
+          }),
         });
 
         const unsubscribeUpsert = coordinator.registerDriveLiveUpsertHook((ids) => {
@@ -3353,6 +3501,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert' },
         ]);
         expect(b1.ok).toBe(true);
+        expect(observedTasksChanges).toEqual(['tsk_1']);
         expect([...deletedDuringRun].sort()).toEqual(['drv_midrun', 'drv_still_deleted']);
         expect(staticUpserts).toEqual([]);
         expect(dynamicUpserts).toEqual([]);
@@ -3438,143 +3587,116 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(dynamicUpserts).toHaveLength(prevDynamicLen);
         expect(staticUpserts[staticUpserts.length - 1]).toEqual(['drv_after_unsub']);
 
-        // Built-in Drive path (no `storeDelegates.drive`) also fires live-upsert hooks post-commit.
-        const builtInUpserts: (readonly string[])[] = [];
-        const builtInCoord = createSyncReconcileCoordinator({
+        // Real Drive delegate path also fires live-upsert hooks post-commit.
+        const realDriveUpserts: (readonly string[])[] = [];
+        const realDriveCoord = createSyncReconcileCoordinator({
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            drive: createDriveSyncReconcileDelegate(),
+          }),
         });
-        const unsubBuiltIn = builtInCoord.registerDriveLiveUpsertHook((ids) => {
-          builtInUpserts.push(ids);
+        const unsubRealDrive = realDriveCoord.registerDriveLiveUpsertHook((ids) => {
+          realDriveUpserts.push(ids);
         });
-        const b6 = await builtInCoord.reconcileSyncChanges([
-          { pillar: 'drive', resource_type: 'item', resource_id: 'drv_builtin_1', op: 'upsert' },
+        const b6 = await realDriveCoord.reconcileSyncChanges([
+          { pillar: 'drive', resource_type: 'item', resource_id: 'drv_real_1', op: 'upsert' },
           {
             pillar: 'drive',
             resource_type: 'drive_item',
-            resource_id: 'drv_builtin_2',
+            resource_id: 'drv_real_2',
             op: 'upsert',
           },
         ]);
         expect(b6.ok).toBe(true);
-        expect(builtInUpserts).toEqual([['drv_builtin_1', 'drv_builtin_2']]);
-        unsubBuiltIn();
+        expect(realDriveUpserts).toEqual([['drv_real_1', 'drv_real_2']]);
+        unsubRealDrive();
       } finally {
         await h.cleanup();
       }
     });
 
-    it('updates drive_cached_items.parent_id and item_json.parent_id in place on built-in Drive upsert so same-batch and separate-batch moves survive old-parent delete without a Drive delegate (#1737 critic #1)', async () => {
+    it('updates drive_cached_items.parent_id and item_json.parent_id in place on Drive upsert so same-batch and separate-batch moves survive old-parent delete (#1737 critic #1)', async () => {
       const h = await createStoreCoreTestContext();
       try {
-        // --- Same-batch move + delete with NO storeDelegates.drive ---
-        await upsertCachedDriveItems(h.cache, [
-          {
-            itemId: 'fld_bi_old',
-            parentId: null,
+        const search = createOfflineSearchStore({ cache: h.cache });
+        // --- Same-batch move + delete with real Drive delegate ---
+        await seedDriveBulkItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_bi_old',
+            parent_id: null,
             kind: 'folder',
             name: 'BiOld',
             path: '/BiOld',
-            item: {
-              id: 'fld_bi_old',
-              parent_id: null,
-              kind: 'folder',
-              name: 'BiOld',
-              path: '/BiOld',
-            },
-          },
-          {
-            itemId: 'fld_bi_dest',
-            parentId: null,
+          }),
+          makeDriveItem({
+            id: 'fld_bi_dest',
+            parent_id: null,
             kind: 'folder',
             name: 'BiDest',
             path: '/BiDest',
-            item: {
-              id: 'fld_bi_dest',
-              parent_id: null,
-              kind: 'folder',
-              name: 'BiDest',
-              path: '/BiDest',
-            },
-          },
-          {
-            itemId: 'fld_bi_sub',
-            parentId: 'fld_bi_old',
+          }),
+          makeDriveItem({
+            id: 'fld_bi_sub',
+            parent_id: 'fld_bi_old',
             kind: 'folder',
             name: 'Sub',
             path: '/BiOld/Sub',
-            item: {
-              id: 'fld_bi_sub',
-              parent_id: 'fld_bi_old',
-              kind: 'folder',
-              name: 'Sub',
-              path: '/BiOld/Sub',
-            },
-          },
-          {
-            itemId: 'drv_bi_child',
-            parentId: 'fld_bi_sub',
+          }),
+          makeDriveItem({
+            id: 'drv_bi_child',
+            parent_id: 'fld_bi_sub',
             kind: 'file',
             name: 'Child.pdf',
             path: '/BiOld/Sub/Child.pdf',
-            item: {
-              id: 'drv_bi_child',
-              parent_id: 'fld_bi_sub',
-              kind: 'file',
-              name: 'Child.pdf',
-              path: '/BiOld/Sub/Child.pdf',
-            },
-          },
-          {
-            itemId: 'drv_bi_stay',
-            parentId: 'fld_bi_old',
+          }),
+          makeDriveItem({
+            id: 'drv_bi_stay',
+            parent_id: 'fld_bi_old',
             kind: 'file',
             name: 'Stay.pdf',
             path: '/BiOld/Stay.pdf',
-            item: {
-              id: 'drv_bi_stay',
-              parent_id: 'fld_bi_old',
-              kind: 'file',
-              name: 'Stay.pdf',
-              path: '/BiOld/Stay.pdf',
-            },
-          },
+          }),
         ]);
-        await upsertDriveSearchItems(h.cache, [
-          { itemId: 'fld_bi_old', parentId: null, kind: 'folder', name: 'BiOld', path: '/BiOld' },
-          {
-            itemId: 'fld_bi_sub',
-            parentId: 'fld_bi_old',
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_bi_old',
+            parent_id: null,
+            kind: 'folder',
+            name: 'BiOld',
+            path: '/BiOld',
+          }),
+          makeDriveItem({
+            id: 'fld_bi_sub',
+            parent_id: 'fld_bi_old',
             kind: 'folder',
             name: 'Sub',
             path: '/BiOld/Sub',
-          },
-          {
-            itemId: 'drv_bi_child',
-            parentId: 'fld_bi_sub',
+          }),
+          makeDriveItem({
+            id: 'drv_bi_child',
+            parent_id: 'fld_bi_sub',
             kind: 'file',
             name: 'BiMovedChildToken.pdf',
             path: '/BiOld/Sub/Child.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'drv_bi_stay',
-            parentId: 'fld_bi_old',
+          }),
+          makeDriveItem({
+            id: 'drv_bi_stay',
+            parent_id: 'fld_bi_old',
             kind: 'file',
             name: 'BiStayToken.pdf',
             path: '/BiOld/Stay.pdf',
-            extension: 'pdf',
-          },
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_bi_child',
             title: 'BiMovedChildNote',
             name: 'BiMovedChildNote.md',
             path: '/BiOld/Sub/BiMovedChildNote.md',
             parentId: 'fld_bi_sub',
-            content: 'Moved with subfolder in built-in coordinator.',
+            content: 'Moved with subfolder in Drive delegate.',
             etag: '"nbi-1"',
           },
         ]);
@@ -3589,6 +3711,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            drive: createDriveSyncReconcileDelegate(),
+          }),
           onDriveTombstones: (ids) => hookCalls.push(ids),
         });
 
@@ -3628,9 +3753,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         });
 
         // Moved subfolder descendants survived; unmoved sibling was evicted.
-        expect(await searchDriveOffline(h.cache, 'BiMovedChildToken')).toHaveLength(1);
-        expect(await getOfflineNoteText(h.cache, 'nt_bi_child')).not.toBeNull();
-        expect(await searchDriveOffline(h.cache, 'BiStayToken')).toEqual([]);
+        expect(await search.searchDrive('BiMovedChildToken')).toHaveLength(1);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_bi_child')).not.toBeNull();
+        expect(await search.searchDrive('BiStayToken')).toEqual([]);
         expect(h.core.fences.isIdFenced('drive', 'drv_bi_child', staleToken)).toBe(false);
         expect(h.core.fences.isIdFenced('notes', 'nt_bi_child', staleToken)).toBe(false);
         expect(hookCalls.flat().sort()).toEqual(['drv_bi_stay', 'fld_bi_old']);
@@ -3641,49 +3766,28 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ).toBe(true);
 
         // --- Separate-batch move (both to another folder and to root) + later old-parent delete ---
-        await upsertCachedDriveItems(h.cache, [
-          {
-            itemId: 'fld_sep_old',
-            parentId: null,
+        await seedDriveBulkItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_sep_old',
+            parent_id: null,
             kind: 'folder',
             name: 'SepOld',
             path: '/SepOld',
-            item: {
-              id: 'fld_sep_old',
-              parent_id: null,
-              kind: 'folder',
-              name: 'SepOld',
-              path: '/SepOld',
-            },
-          },
-          {
-            itemId: 'drv_sep_to_dest',
-            parentId: 'fld_sep_old',
+          }),
+          makeDriveItem({
+            id: 'drv_sep_to_dest',
+            parent_id: 'fld_sep_old',
             kind: 'file',
             name: 'SepDest.pdf',
             path: '/SepOld/SepDest.pdf',
-            item: {
-              id: 'drv_sep_to_dest',
-              parent_id: 'fld_sep_old',
-              kind: 'file',
-              name: 'SepDest.pdf',
-              path: '/SepOld/SepDest.pdf',
-            },
-          },
-          {
-            itemId: 'drv_sep_to_root',
-            parentId: 'fld_sep_old',
+          }),
+          makeDriveItem({
+            id: 'drv_sep_to_root',
+            parent_id: 'fld_sep_old',
             kind: 'file',
             name: 'SepRoot.pdf',
             path: '/SepOld/SepRoot.pdf',
-            item: {
-              id: 'drv_sep_to_root',
-              parent_id: 'fld_sep_old',
-              kind: 'file',
-              name: 'SepRoot.pdf',
-              path: '/SepOld/SepRoot.pdf',
-            },
-          },
+          }),
         ]);
 
         hookCalls.length = 0;
@@ -3740,46 +3844,34 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
     it('treats bulk Drive root parent_id as authoritative over stale search/Note parent_id, rejects child-derived paths owned by other folders, and evicts parentless Notes under verified deleted folders (#1737 critic #2, #3, #4)', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        const search = createOfflineSearchStore({ cache: h.cache });
         // --- Critic #2: Bulk root (`parent_id = ''`) takes precedence over stale search/Note parent_id ---
-        await upsertCachedDriveItems(h.cache, [
-          {
-            itemId: 'drv_bulk_root_file',
-            parentId: null,
+        await seedDriveBulkItems(h.cache, [
+          makeDriveItem({
+            id: 'drv_bulk_root_file',
+            parent_id: null,
             kind: 'file',
             name: 'BulkRootFile.pdf',
             path: '',
-            item: {
-              id: 'drv_bulk_root_file',
-              parent_id: null,
-              kind: 'file',
-              name: 'BulkRootFile.pdf',
-            },
-          },
-          {
-            itemId: 'nt_bulk_root_note',
-            parentId: null,
+          }),
+          makeDriveItem({
+            id: 'nt_bulk_root_note',
+            parent_id: null,
             kind: 'file',
             name: 'BulkRootNote.md',
             path: '',
-            item: {
-              id: 'nt_bulk_root_note',
-              parent_id: null,
-              kind: 'file',
-              name: 'BulkRootNote.md',
-            },
-          },
+          }),
         ]);
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'drv_bulk_root_file',
-            parentId: 'fld_root_override_del',
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'drv_bulk_root_file',
+            parent_id: 'fld_root_override_del',
             kind: 'file',
             name: 'BulkRootFileToken.pdf',
             path: '',
-            extension: 'pdf',
-          },
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_bulk_root_note',
             title: 'BulkRootNote',
@@ -3797,89 +3889,59 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         );
         expect(rootEvict.affectedDriveIds).toEqual(['fld_root_override_del']);
         expect(rootEvict.affectedNoteIds).toEqual([]);
-        expect(await searchDriveOffline(h.cache, 'BulkRootFileToken')).toHaveLength(1);
-        expect(await getOfflineNoteText(h.cache, 'nt_bulk_root_note')).not.toBeNull();
+        expect(await search.searchDrive('BulkRootFileToken')).toHaveLength(1);
+        expect(await readNoteFromStore({ cache: h.cache }, 'nt_bulk_root_note')).not.toBeNull();
 
         // --- Critic #3: Child-derived folder path rejected when owned by another cached folder or sibling directory ---
-        await upsertCachedDriveItems(h.cache, [
+        await seedDriveBulkItems(h.cache, [
           // Case 3a: `/OwnedOld` belongs to cached folder `fld_owned_old`
-          {
-            itemId: 'fld_owned_old',
-            parentId: null,
+          makeDriveItem({
+            id: 'fld_owned_old',
+            parent_id: null,
             kind: 'folder',
             name: 'OwnedOld',
             path: '/OwnedOld',
-            item: {
-              id: 'fld_owned_old',
-              parent_id: null,
-              kind: 'folder',
-              name: 'OwnedOld',
-              path: '/OwnedOld',
-            },
-          },
-          {
-            itemId: 'drv_moved_into_uncached',
-            parentId: 'fld_uncached_target',
+          }),
+          makeDriveItem({
+            id: 'drv_moved_into_uncached',
+            parent_id: 'fld_uncached_target',
             kind: 'file',
             name: 'moved.pdf',
             path: '/OwnedOld/moved.pdf',
-            item: {
-              id: 'drv_moved_into_uncached',
-              parent_id: 'fld_uncached_target',
-              kind: 'file',
-              name: 'moved.pdf',
-              path: '/OwnedOld/moved.pdf',
-            },
-          },
+          }),
           // Case 3b: `/SiblingOwned` has no cached folder row, only a direct sibling under `fld_other_owner`
-          {
-            itemId: 'drv_sibling_owner_proof',
-            parentId: 'fld_other_owner',
+          makeDriveItem({
+            id: 'drv_sibling_owner_proof',
+            parent_id: 'fld_other_owner',
             kind: 'file',
             name: 'keep.pdf',
             path: '/SiblingOwned/keep.pdf',
-            item: {
-              id: 'drv_sibling_owner_proof',
-              parent_id: 'fld_other_owner',
-              kind: 'file',
-              name: 'keep.pdf',
-              path: '/SiblingOwned/keep.pdf',
-            },
-          },
-          {
-            itemId: 'drv_moved_into_uncached_b',
-            parentId: 'fld_uncached_target_b',
+          }),
+          makeDriveItem({
+            id: 'drv_moved_into_uncached_b',
+            parent_id: 'fld_uncached_target_b',
             kind: 'file',
             name: 'movedB.pdf',
             path: '/SiblingOwned/movedB.pdf',
-            item: {
-              id: 'drv_moved_into_uncached_b',
-              parent_id: 'fld_uncached_target_b',
-              kind: 'file',
-              name: 'movedB.pdf',
-              path: '/SiblingOwned/movedB.pdf',
-            },
-          },
+          }),
         ]);
-        await upsertDriveSearchItems(h.cache, [
-          {
-            itemId: 'drv_live_under_owned_sub',
-            parentId: 'fld_uncached_live_sub',
+        await seedDriveSearchItems(h.cache, [
+          makeDriveItem({
+            id: 'drv_live_under_owned_sub',
+            parent_id: 'fld_uncached_live_sub',
             kind: 'file',
             name: 'LiveUnderOwnedSubToken.pdf',
             path: '/OwnedOld/Sub/live.pdf',
-            extension: 'pdf',
-          },
-          {
-            itemId: 'drv_live_under_sibling_sub',
-            parentId: 'fld_uncached_live_sub_b',
+          }),
+          makeDriveItem({
+            id: 'drv_live_under_sibling_sub',
+            parent_id: 'fld_uncached_live_sub_b',
             kind: 'file',
             name: 'LiveUnderSiblingSubToken.pdf',
             path: '/SiblingOwned/Sub/liveB.pdf',
-            extension: 'pdf',
-          },
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_live_under_owned_sub',
             title: 'LiveOwnedSubNote',
@@ -3900,8 +3962,10 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           'fld_uncached_target',
         ]);
         expect(evict3a.affectedNoteIds).toEqual([]);
-        expect(await searchDriveOffline(h.cache, 'LiveUnderOwnedSubToken')).toHaveLength(1);
-        expect(await getOfflineNoteText(h.cache, 'nt_live_under_owned_sub')).not.toBeNull();
+        expect(await search.searchDrive('LiveUnderOwnedSubToken')).toHaveLength(1);
+        expect(
+          await readNoteFromStore({ cache: h.cache }, 'nt_live_under_owned_sub'),
+        ).not.toBeNull();
 
         const evict3b = await h.cache.withTransaction((tx) =>
           evictDriveAndNoteSubtreeInTx(tx, 'fld_uncached_target_b'),
@@ -3911,26 +3975,19 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           'drv_moved_into_uncached_b',
           'fld_uncached_target_b',
         ]);
-        expect(await searchDriveOffline(h.cache, 'LiveUnderSiblingSubToken')).toHaveLength(1);
+        expect(await search.searchDrive('LiveUnderSiblingSubToken')).toHaveLength(1);
 
         // --- Critic #4: Note with no parent info anywhere under verified deleted folder IS evicted ---
-        await upsertCachedDriveItems(h.cache, [
-          {
-            itemId: 'fld_verified_notes',
-            parentId: null,
+        await seedDriveBulkItems(h.cache, [
+          makeDriveItem({
+            id: 'fld_verified_notes',
+            parent_id: null,
             kind: 'folder',
             name: 'VerifiedNotes',
             path: '/VerifiedNotes',
-            item: {
-              id: 'fld_verified_notes',
-              parent_id: null,
-              kind: 'folder',
-              name: 'VerifiedNotes',
-              path: '/VerifiedNotes',
-            },
-          },
+          }),
         ]);
-        await upsertNotesOfflineText(h.cache, [
+        await seedNotesOffline(h.cache, [
           {
             noteId: 'nt_parentless_under_verified',
             title: 'ParentlessNote',
@@ -3955,7 +4012,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(evict4.affectedNoteIds).toEqual(['nt_parentless_under_verified']);
         expect(evict4.notesEvicted).toBe(1);
         expect(evict4.recentItemsRemoved).toBe(1);
-        expect(await getOfflineNoteText(h.cache, 'nt_parentless_under_verified')).toBeNull();
+        expect(
+          await readNoteFromStore({ cache: h.cache }, 'nt_parentless_under_verified'),
+        ).toBeNull();
       } finally {
         await h.cleanup();
       }
@@ -3983,12 +4042,13 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
               deletedDuringRun.delete(id);
             }
           },
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             contacts: async () => {
               blockerEntered.resolve();
               await releaseBlocker.promise;
             },
-          },
+            drive: createDriveSyncReconcileDelegate(),
+          }),
         });
 
         // Hold `SYNC_RECONCILE_LANE_KEY` busy with Batch 0.
@@ -4031,6 +4091,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            drive: createDriveSyncReconcileDelegate(),
+          }),
           onDriveTombstones: () => {
             throw new Error('throwing tombstone observer');
           },
@@ -4073,7 +4136,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             notes: async (change, ctx) => {
               events.push(`tx:enter:${change.resource_id}`);
               if (change.resource_id === 'nt_c0_a') {
@@ -4098,7 +4161,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
               });
               events.push(`tx:exit:${change.resource_id}`);
             },
-          },
+          }),
         });
 
         const timingRes = await timingCoord.reconcileSyncChanges(
@@ -4134,7 +4197,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           queue: h.core.queue,
           fences: h.core.fences,
           onDriveLiveUpserts: (ids) => survivingDriveUpserts.push(ids),
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             notes: async (change, ctx) => {
               ctx.onChunkCommitted(() => {
                 throw new Error(`boom:${change.resource_id}`);
@@ -4143,7 +4206,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
                 survivingCallbacks.push(`after_throw:${change.resource_id}`);
               });
             },
-          },
+            drive: createDriveSyncReconcileDelegate(),
+          }),
         });
 
         const isolatedRes = await isolatedCoord.reconcileSyncChanges(
@@ -4167,7 +4231,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             notes: async (change, ctx) => {
               ctx.onChunkCommitted(() => {
                 midRollbackCalls.push(change.resource_id);
@@ -4176,7 +4240,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
                 throw new Error('simulated mid-chunk failure');
               }
             },
-          },
+          }),
         });
 
         await expect(
@@ -4240,7 +4304,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           driver: commitFailDriver,
         });
         try {
-          await upsertNotesOfflineText(commitCache, [
+          await seedNotesOffline(commitCache, [
             {
               noteId: 'nt_commit_rb',
               title: 'CommitRB',
@@ -4260,7 +4324,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             cache: commitCore.cache,
             queue: commitCore.queue,
             fences: commitCore.fences,
-            storeDelegates: {
+            storeDelegates: createStrictSyncReconcileStoreDelegates({
               notes: async (change, ctx) => {
                 await ctx.tx.run('UPDATE notes_offline_text SET pinned = 1 WHERE note_id = ?', [
                   change.resource_id,
@@ -4269,7 +4333,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
                   committedEpochs.push({ noteId: change.resource_id, epoch: ctx.markEpoch });
                 });
               },
-            },
+            }),
           });
 
           failNextCommit = true;
@@ -4317,6 +4381,646 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           expect(afterCommit?.pinned).toBe(1);
         } finally {
           await commitCache.close();
+        }
+      } finally {
+        await h.cleanup();
+      }
+    });
+  });
+
+  describe('Slice 8: cross-chunk mailAffectedThreadIds subtraction (#1781)', () => {
+    it('subtracts mail_conversation thread IDs deleted in chunk 2 (across the default 25-change chunk boundary) from mailAffectedThreadIds returned in chunk 1', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: async (change) => {
+              if (change.op === 'delete' && change.resource_id === 'msg_in_doomed') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_doomed'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_in_surviving') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_surviving'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_in_aliases') {
+                return {
+                  evicted: 1,
+                  mailAffectedThreadIds: ['thr_alias_thread', 'thr_alias_empty'],
+                };
+              }
+              if (change.op === 'delete') {
+                return { evicted: 1 };
+              }
+              return { evicted: 0 };
+            },
+          }),
+        });
+
+        const fillerChanges: StoreSyncChange[] = Array.from({ length: 22 }, (_, i) => ({
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: `msg_filler_${i}`,
+          op: 'upsert',
+        }));
+
+        // 25 changes in chunk 1 (indices 0..24) + 3 conversation deletes in chunk 2 (indices 25..27).
+        const batch: readonly StoreSyncChange[] = [
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_in_doomed',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_in_surviving',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_in_aliases',
+            op: 'delete',
+          },
+          ...fillerChanges,
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_doomed',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'thread',
+            resource_id: 'thr_alias_thread',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: '',
+            resource_id: 'thr_alias_empty',
+            op: 'delete',
+          },
+        ];
+
+        const res = await coordinator.reconcileSyncChanges(batch);
+        expect(res.ok).toBe(true);
+        expect(res.skipped).toBe(false);
+        expect(res.chunksCommitted).toBe(2);
+        expect(res.processedCount).toBe(28);
+        expect(res.mailAffectedThreadIds).toEqual(['thr_surviving']);
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('handles reverse chunk order, preserves restored threads (delete followed by live upsert), and still subtracts deleted threads when chunk 2 stops on disk_full', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          defaultChunkSize: 2,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: async (change) => {
+              if (change.op === 'delete' && change.resource_id === 'msg_rev') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_rev_deleted', 'thr_rev_keep'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_restored') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_restored'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_df') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_df_deleted', 'thr_df_keep'] };
+              }
+              return { evicted: 0 };
+            },
+          }),
+        });
+
+        // 1. Reverse order (conversation delete in chunk 1, message delete in chunk 2) +
+        //    restored thread (delete in chunk 1 followed by live upsert in chunk 2).
+        const reverseAndRestore = await coordinator.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_rev_deleted',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_restored',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_rev',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_restored',
+            op: 'upsert',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_restored',
+            op: 'delete',
+          },
+        ]);
+        expect(reverseAndRestore.ok).toBe(true);
+        expect(reverseAndRestore.chunksCommitted).toBe(3);
+        expect(reverseAndRestore.mailAffectedThreadIds).toEqual(['thr_rev_keep', 'thr_restored']);
+
+        // 2. Partial batch disk_full on chunk 2: chunk 1 commits `thr_df_deleted` + `thr_df_keep`,
+        //    chunk 2 contains `mail_conversation` delete for `thr_df_deleted` and fails with SQLITE_FULL.
+        const diskFullErr = Object.assign(new Error('SQLITE_FULL: disk full on chunk 2'), {
+          code: 'SQLITE_FULL',
+          errcode: 13,
+        });
+        h.sqlite.resetCounts();
+        h.sqlite.failOnTransactionNumber(2, diskFullErr);
+
+        const dfRes = await coordinator.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_df',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_df_filler',
+            op: 'upsert',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_df_deleted',
+            op: 'delete',
+          },
+        ]);
+        expect(dfRes.ok).toBe(false);
+        expect(dfRes.skipped).toBe(true);
+        expect(dfRes.stoppedReason).toBe('disk_full');
+        expect(dfRes.chunksCommitted).toBe(1);
+        expect(dfRes.mailAffectedThreadIds).toEqual(['thr_df_keep']);
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('subtracts delegate-reported mailEvictedThreadIds across the 25-change boundary (final message/folder/account eviction) while ignoring rolled-back chunks and preserving restored threads (#1781 critic #1 & #2)', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // 1. Real server case: msg A delete in chunk 1 leaves thread alive (`mailAffectedThreadIds`),
+        //    then msg B delete (or folder/account delete) in chunk 2 empties and evicts the thread
+        //    (`mailEvictedThreadIds`) with zero explicit `mail_conversation` deletes in the batch.
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: async (change) => {
+              if (change.op === 'delete' && change.resource_id === 'msg_a_in_thr_emptied') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_emptied'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_in_thr_folder_evicted') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_folder_evicted'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_in_thr_survives') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_survives'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_b_in_thr_emptied') {
+                return { evicted: 1, mailEvictedThreadIds: ['thr_emptied'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'fld_evicted') {
+                return { evicted: 2, mailEvictedThreadIds: ['thr_folder_evicted'] };
+              }
+              return { evicted: 0 };
+            },
+          }),
+        });
+
+        const filler: StoreSyncChange[] = Array.from({ length: 22 }, (_, i) => ({
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: `msg_evict_filler_${i}`,
+          op: 'upsert',
+        }));
+
+        const res = await coordinator.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_a_in_thr_emptied',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_in_thr_folder_evicted',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_in_thr_survives',
+            op: 'delete',
+          },
+          ...filler,
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_b_in_thr_emptied',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_folder',
+            resource_id: 'fld_evicted',
+            op: 'delete',
+          },
+        ]);
+
+        expect(res.ok).toBe(true);
+        expect(res.chunksCommitted).toBe(2);
+        expect(res.mailAffectedThreadIds).toEqual(['thr_survives']);
+
+        // 2. Rolled-back chunk 2 does NOT apply uncommitted `mailEvictedThreadIds`, and a later
+        //    live `mail_conversation` upsert preserves a thread evicted earlier in the same batch.
+        const smallChunkCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          defaultChunkSize: 2,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: async (change) => {
+              if (change.op === 'delete' && change.resource_id === 'msg_rb_a') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_rb_uncommitted'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_rb_b') {
+                return { evicted: 1, mailEvictedThreadIds: ['thr_rb_uncommitted'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_restored_evict') {
+                return { evicted: 1, mailEvictedThreadIds: ['thr_evict_then_restore'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_restored_affect') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_evict_then_restore'] };
+              }
+              return { evicted: 0 };
+            },
+          }),
+        });
+
+        const restoreRes = await smallChunkCoord.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_restored_evict',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_evict_then_restore',
+            op: 'upsert',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_restored_affect',
+            op: 'delete',
+          },
+        ]);
+        expect(restoreRes.ok).toBe(true);
+        expect(restoreRes.mailAffectedThreadIds).toEqual(['thr_evict_then_restore']);
+
+        const diskFullErr = Object.assign(new Error('SQLITE_FULL: chunk 2 rollback'), {
+          code: 'SQLITE_FULL',
+          errcode: 13,
+        });
+        h.sqlite.resetCounts();
+        h.sqlite.failOnTransactionNumber(2, diskFullErr);
+
+        const rbRes = await smallChunkCoord.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_rb_a',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_rb_filler',
+            op: 'upsert',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_rb_b',
+            op: 'delete',
+          },
+        ]);
+        expect(rbRes.ok).toBe(false);
+        expect(rbRes.stoppedReason).toBe('disk_full');
+        expect(rbRes.chunksCommitted).toBe(1);
+        expect(rbRes.mailAffectedThreadIds).toEqual(['thr_rb_uncommitted']);
+
+        // 3. Real `stores.mail.reconcileSyncChanges` delegate subtracts deleted conversation IDs
+        //    across chunks (both on clean completion and on disk-full early exit).
+        const stores = createRealStoresForCore(h.core, h.ctx);
+        await stores.mail.upsertSearchItems([
+          {
+            messageId: 'msg_real_del_1',
+            threadId: 'thr_real_deleted',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            subject: 'RealDeletedOne',
+            date: '2026-12-20T10:00:00Z',
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+          },
+          {
+            messageId: 'msg_real_del_2',
+            threadId: 'thr_real_deleted',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            subject: 'RealDeletedTwo',
+            date: '2026-12-20T10:01:00Z',
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+          },
+          {
+            messageId: 'msg_real_keep_1',
+            threadId: 'thr_real_keep',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            subject: 'RealKeepOne',
+            date: '2026-12-20T10:02:00Z',
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+          },
+          {
+            messageId: 'msg_real_keep_2',
+            threadId: 'thr_real_keep',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            subject: 'RealKeepTwo',
+            date: '2026-12-20T10:03:00Z',
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+          },
+        ]);
+
+        const realMailCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          defaultChunkSize: 2,
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
+            mail: stores.mail.reconcileSyncChanges,
+          }),
+        });
+
+        const realOk = await realMailCoord.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_real_del_1',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_real_keep_1',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_real_deleted',
+            op: 'delete',
+          },
+        ]);
+        expect(realOk.ok).toBe(true);
+        expect(realOk.chunksCommitted).toBe(2);
+        expect(realOk.mailAffectedThreadIds).toEqual(['thr_real_keep']);
+
+        // Disk-full on chunk 2 with real Mail delegate still subtracts the batch-deleted thread.
+        await stores.mail.upsertSearchItems([
+          {
+            messageId: 'msg_real_df_del_1',
+            threadId: 'thr_real_df_deleted',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            subject: 'RealDfDelOne',
+            date: '2026-12-20T10:04:00Z',
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+          },
+          {
+            messageId: 'msg_real_df_del_2',
+            threadId: 'thr_real_df_deleted',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            subject: 'RealDfDelTwo',
+            date: '2026-12-20T10:05:00Z',
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+          },
+          {
+            messageId: 'msg_real_df_keep_1',
+            threadId: 'thr_real_df_keep',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            subject: 'RealDfKeepOne',
+            date: '2026-12-20T10:06:00Z',
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+          },
+          {
+            messageId: 'msg_real_df_keep_2',
+            threadId: 'thr_real_df_keep',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            subject: 'RealDfKeepTwo',
+            date: '2026-12-20T10:07:00Z',
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+          },
+        ]);
+
+        const realDfErr = Object.assign(new Error('SQLITE_FULL: real mail chunk 2'), {
+          code: 'SQLITE_FULL',
+          errcode: 13,
+        });
+        h.sqlite.resetCounts();
+        h.sqlite.failOnTransactionNumber(2, realDfErr);
+
+        const realDf = await realMailCoord.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_real_df_del_1',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_real_df_keep_1',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_real_df_deleted',
+            op: 'delete',
+          },
+        ]);
+        expect(realDf.ok).toBe(false);
+        expect(realDf.stoppedReason).toBe('disk_full');
+        expect(realDf.chunksCommitted).toBe(1);
+        expect(realDf.mailAffectedThreadIds).toEqual(['thr_real_df_keep']);
+      } finally {
+        await h.cleanup();
+      }
+    });
+  });
+
+  describe('required all-6 storeDelegates & deleted legacy fallbacks (#1801)', () => {
+    it('enforces required storeDelegates and all six per-App delegates at compile time and construction time', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const base = {
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+        };
+        const fullDelegates = createStrictSyncReconcileStoreDelegates();
+
+        // Compile-time proofs: omitting `storeDelegates` or omitting any of the six
+        // per-App delegates must fail `tsc`.
+        const _compileTimeChecks = () => {
+          // @ts-expect-error storeDelegates is required
+          createSyncReconcileCoordinator({ ...base });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error mail delegate is required
+            storeDelegates: {
+              calendar: fullDelegates.calendar,
+              contacts: fullDelegates.contacts,
+              tasks: fullDelegates.tasks,
+              drive: fullDelegates.drive,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error calendar delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              contacts: fullDelegates.contacts,
+              tasks: fullDelegates.tasks,
+              drive: fullDelegates.drive,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error contacts delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              calendar: fullDelegates.calendar,
+              tasks: fullDelegates.tasks,
+              drive: fullDelegates.drive,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error tasks delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              calendar: fullDelegates.calendar,
+              contacts: fullDelegates.contacts,
+              drive: fullDelegates.drive,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error drive delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              calendar: fullDelegates.calendar,
+              contacts: fullDelegates.contacts,
+              tasks: fullDelegates.tasks,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error notes delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              calendar: fullDelegates.calendar,
+              contacts: fullDelegates.contacts,
+              tasks: fullDelegates.tasks,
+              drive: fullDelegates.drive,
+            },
+          });
+        };
+        expect(typeof _compileTimeChecks).toBe('function');
+
+        // Runtime fail-fast proof if a caller bypasses TypeScript.
+        expect(() =>
+          createSyncReconcileCoordinator(
+            base as unknown as Parameters<typeof createSyncReconcileCoordinator>[0],
+          ),
+        ).toThrow('createSyncReconcileCoordinator requires a "mail" delegate in storeDelegates');
+
+        for (const omitted of [
+          'mail',
+          'calendar',
+          'contacts',
+          'tasks',
+          'drive',
+          'notes',
+        ] as const) {
+          const partial = { ...fullDelegates } as Record<string, unknown>;
+          delete partial[omitted];
+          expect(() =>
+            createSyncReconcileCoordinator({
+              ...base,
+              storeDelegates: partial as unknown as typeof fullDelegates,
+            }),
+          ).toThrow(
+            `createSyncReconcileCoordinator requires a "${omitted}" delegate in storeDelegates`,
+          );
         }
       } finally {
         await h.cleanup();

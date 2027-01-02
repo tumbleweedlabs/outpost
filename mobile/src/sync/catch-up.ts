@@ -34,12 +34,12 @@ export interface RunDeltaCatchUpOptions {
   readonly instanceUrl: string;
   readonly cacheStore: CacheStore;
   /**
-   * Read-through store reconciliation coordinator (`MobileAppStores`). When
-   * provided, each non-empty page marks tombstones synchronously before
-   * flushing invalidations, invokes `stores.reconcileSyncChanges` once, and
-   * advances `sync_cursor` strictly after every reconciliation chunk succeeds.
+   * Read-through store reconciliation coordinator (`MobileAppStores`).
+   * Each non-empty page marks tombstones synchronously before flushing
+   * invalidations, invokes `stores.reconcileSyncChanges` once, and advances
+   * `sync_cursor` strictly after every reconciliation chunk succeeds.
    */
-  readonly stores?: SyncReconcileStores;
+  readonly stores: SyncReconcileStores;
   readonly queryClient: QueryClient;
   readonly authSession: SyncAuthSession;
   readonly fetchImpl?: typeof fetch;
@@ -697,13 +697,11 @@ export async function runDeltaCatchUp(
             queryClient,
             items,
             invalidationRegistry,
-            stores
-              ? {
-                  stores,
-                  ...(pageGeneration !== undefined ? { expectedGeneration: pageGeneration } : {}),
-                  ...(signal ? { signal } : {}),
-                }
-              : { cacheStore },
+            {
+              stores,
+              ...(pageGeneration !== undefined ? { expectedGeneration: pageGeneration } : {}),
+              ...(signal ? { signal } : {}),
+            },
           );
         } catch (error) {
           hasReconcileError = true;

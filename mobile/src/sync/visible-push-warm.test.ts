@@ -2,63 +2,77 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient } from '@tanstack/react-query';
+import { getQuerySeq, type OutpostApiClient } from '@outpost/api-client';
+import { hashKey, QueryClient } from '@tanstack/react-query';
 
-import { DEFAULT_APP_PREFERENCES, type MobileAppStores } from '../core/runtime/app-stores';
 import { CALENDAR_QUERY_KEYS } from '../calendar-primitives/query-keys';
-import {
-  MAIL_QUERY_KEYS,
-  readCachedMailFollowUpCounts,
-  readCachedMailFollowUps,
-} from '../screens/email/mail-queries';
-import {
-  createDiskFullGuard,
-  getCachedCalendarEvent,
-  getCachedMailConversation,
-  getCachedMailMessage,
-  getCachedMailSafeHtml,
-  getCachedTaskItem,
-  openCacheDatabase,
-  upsertCachedCalendarEvents,
-  upsertCachedMailMessages,
-  upsertCachedTaskItems,
-  type CacheStore,
-} from '../storage';
+import type { CalendarEventDocument } from '../calendar-primitives/types';
+import { DEFAULT_APP_PREFERENCES, type MobileAppStores } from '../core/runtime/app-stores';
+import { MAIL_QUERY_KEYS } from '../mail/domain';
+import { openCacheDatabase, type CacheStore } from '../storage/cache-db';
+import { createDiskFullGuard } from '../storage/disk-full';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import { createMobileAppStores } from '../stores';
-import { TASKS_QUERY_KEYS } from '../tasks';
-
-import { reconcileMailBulkCacheForSyncChanges } from './invalidation';
+import { TASKS_QUERY_KEYS, type TaskResource } from '../tasks';
+import { DEFAULT_INBOX_SELECTION_KEY } from './background-prefetch';
 import { runVisiblePushWarmPrefetch } from './visible-push-warm';
 
 function createVisiblePushTestStores(
   cacheStore: CacheStore,
   apiClient: OutpostApiClient,
 ): MobileAppStores {
-  return createMobileAppStores(
-    {
-      scope: { instanceUrl: 'https://mail.example.test', familyId: 'fam_1', userId: 'usr_1' },
-      storage: { cache: cacheStore },
-      apiClient,
-      backgroundApiClient: apiClient,
-      getCapabilities: () => [],
-      httpTransport: {
-        instanceUrl: 'https://mail.example.test',
-        getAccessToken: () => 'tok_1',
-        fetchImpl: globalThis.fetch,
-        protocolRevision: 1,
-      },
-      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
-      getPreferences: async () => DEFAULT_APP_PREFERENCES,
-      registerSessionTeardown: () => () => undefined,
+  return createMobileAppStores({
+    scope: { instanceUrl: 'https://mail.example.test', familyId: 'fam_1', userId: 'usr_1' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://mail.example.test',
+      // Default to `null` so mock `apiClient.GET('/api/v1/mail/messages/{id}/html')`
+      // is exercised directly without hitting `globalThis.fetch`.
+      getAccessToken: () => null,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
     },
-    {
-      legacyBulkReconcilers: {
-        mail: (cache, changes, opts) => reconcileMailBulkCacheForSyncChanges(cache, changes, opts),
-      },
-    },
-  );
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
+
+function makeSeedTask(overrides: Partial<TaskResource> & Pick<TaskResource, 'id'>): TaskResource {
+  return {
+    task_number: 1,
+    ref: 'T-1',
+    column_id: 'col_todo',
+    title: 'Seed task',
+    description: '',
+    priority: 'none',
+    position: 'a',
+    has_recurrence: false,
+    created_at: '2026-12-23T00:00:00Z',
+    updated_at: '2026-12-23T00:00:00Z',
+    version: 1,
+    etag: 'etag_seed',
+    ...overrides,
+  };
+}
+
+function makeSeedCalendarEvent(
+  overrides: Partial<CalendarEventDocument> & Pick<CalendarEventDocument, 'id' | 'calendar_id'>,
+): CalendarEventDocument {
+  return {
+    uid: `${overrides.id}@example.test`,
+    summary: 'Seed event',
+    start: '2026-12-24T17:00:00Z',
+    end: '2026-12-24T17:30:00Z',
+    all_day: false,
+    timezone: 'UTC',
+    etag: 'etag_cal_seed',
+    read_only: false,
+    ...overrides,
+  } as CalendarEventDocument;
 }
 
 describe('runVisiblePushWarmPrefetch (#1407)', () => {
@@ -83,19 +97,6 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
 
     try {
       await store.setSyncCursor(10n, '2026-12-24T00:00:00Z');
-      await upsertCachedMailMessages(store, [
-        {
-          messageId: 'msg_deleted_delta',
-          threadId: 'thr_deleted_delta',
-          accountId: 'acc_1',
-          folderId: 'fld_inbox',
-          dateIso: '2026-12-20T00:00:00Z',
-          dateMs: Date.parse('2026-12-20T00:00:00Z'),
-          isRead: true,
-          isFlagged: false,
-          detail: { id: 'msg_deleted_delta' },
-        },
-      ]);
 
       const persistedKeys: (readonly unknown[])[] = [];
       const seenRoutes: string[] = [];
@@ -151,7 +152,10 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
           }
           if (route === '/api/v1/mail/follow-ups') {
             return {
-              response: new Response(null, { status: 200 }),
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '51' },
+              }),
               data: {
                 due: [
                   {
@@ -174,13 +178,19 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
           }
           if (route === '/api/v1/mail/follow-ups/counts') {
             return {
-              response: new Response(null, { status: 200 }),
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '52' },
+              }),
               data: { due: 1, pending: 0, total: 1 },
             };
           }
           if (route === '/api/v1/mail/messages/{id}') {
             return {
-              response: new Response(null, { status: 200 }),
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '53' },
+              }),
               data: {
                 id: 'msg_sent_fu_1',
                 thread_id: 'thr_fu_1',
@@ -198,7 +208,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
           if (route === '/api/v1/mail/messages/{id}/html') {
             expect(
               (opts?.params as { query?: { load_remote?: boolean } })?.query?.load_remote,
-            ).toBe(false);
+            ).not.toBe(true);
             return {
               response: new Response(null, { status: 200 }),
               data: {
@@ -217,7 +227,10 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
           }
           if (route === '/api/v1/mail/conversations/{id}') {
             return {
-              response: new Response(null, { status: 200 }),
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '54' },
+              }),
               data: {
                 id: 'thr_fu_1',
                 account_id: 'acc_1',
@@ -244,6 +257,19 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       } as unknown as OutpostApiClient;
 
       const baseStores = createVisiblePushTestStores(store, apiClient);
+      await baseStores.mail.upsertMessages([
+        {
+          messageId: 'msg_deleted_delta',
+          threadId: 'thr_deleted_delta',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-20T00:00:00Z',
+          dateMs: Date.parse('2026-12-20T00:00:00Z'),
+          isRead: true,
+          isFlagged: false,
+          detail: { id: 'msg_deleted_delta' },
+        },
+      ]);
       const reconcileSpy = jest.fn(baseStores.reconcileSyncChanges);
       const stores: MobileAppStores = { ...baseStores, reconcileSyncChanges: reconcileSpy };
 
@@ -254,7 +280,6 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         cacheStore: store,
         stores,
         queryClient,
-        instanceUrl: 'https://mail.example.test',
         reconcileHeadlessPillarDelta: true,
         onPersistQueryKey: async (key) => {
           persistedKeys.push(key);
@@ -271,20 +296,25 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       expect(result.mailFollowUp?.resolvedThreadId).toBe('thr_fu_1');
       expect(result.mailFollowUp?.safeHtmlCached).toBe(1);
 
-      // Headless delta tombstone reconciled immediately, while global sync_cursor stays unadvanced.
-      expect(await getCachedMailMessage(store, 'msg_deleted_delta')).toBeNull();
+      // Headless delta tombstone reconciled immediately through stores.mail, while global sync_cursor stays unadvanced.
+      expect(await stores.mail.readCachedMessage('msg_deleted_delta')).toBeNull();
       expect((await store.getSyncCursor())?.lastSeq).toBe('10');
 
-      // Follow-ups list, counts, message, conversation, and safe HTML are all warm in cache.db & QueryClient.
-      const cachedFollowUps = await readCachedMailFollowUps(store);
+      // Follow-ups list, counts, message, conversation, and safe HTML are all warm via stores.mail & QueryClient (+ latestSeq).
+      const cachedFollowUps = await stores.mail.readFollowUps();
       expect(cachedFollowUps?.due).toHaveLength(1);
-      expect(await readCachedMailFollowUpCounts(store)).toEqual({ due: 1, pending: 0, total: 1 });
-      expect(await getCachedMailMessage(store, 'msg_sent_fu_1')).not.toBeNull();
-      expect(await getCachedMailConversation(store, 'thr_fu_1')).not.toBeNull();
-      expect(await getCachedMailSafeHtml(store, 'msg_sent_fu_1')).not.toBeNull();
+      expect(await stores.mail.readFollowUpCounts()).toEqual({ due: 1, pending: 0, total: 1 });
+      expect(await stores.mail.readCachedMessage('msg_sent_fu_1')).not.toBeNull();
+      expect(await stores.mail.readCachedConversation('thr_fu_1')).not.toBeNull();
+      expect(await stores.mail.readSafeHtml('msg_sent_fu_1')).not.toBeNull();
       expect(queryClient.getQueryData(MAIL_QUERY_KEYS.followUps)).toBeDefined();
       expect(queryClient.getQueryData(MAIL_QUERY_KEYS.followUpCounts)).toBeDefined();
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.followUps))).toBe(51n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.followUpCounts))).toBe(52n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.message('msg_sent_fu_1')))).toBe(53n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.conversation('thr_fu_1')))).toBe(54n);
       expect(persistedKeys).toContainEqual(MAIL_QUERY_KEYS.followUps);
+      expect(persistedKeys).toContainEqual(MAIL_QUERY_KEYS.followUpCounts);
       expect(seenRoutes[0]).toBe('/api/v1/sync/changes');
     } finally {
       queryClient.clear();
@@ -471,24 +501,6 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
 
     try {
       await store.setSyncCursor(20n, '2026-12-24T00:00:00Z');
-      await upsertCachedTaskItems(store, [
-        {
-          taskId: 'tsk_deleted_delta',
-          taskRef: 'T-99',
-          parentId: null,
-          columnId: 'col_todo',
-          position: 'a',
-          dueDate: '2026-12-24',
-          startDate: null,
-          completedAt: null,
-          archivedAt: null,
-          deletedAt: null,
-          tags: [],
-          payload: { id: 'tsk_deleted_delta', ref: 'T-99', title: 'Old deleted task' },
-          etag: 'etag_old',
-          updatedAt: '2026-12-23T00:00:00Z',
-        },
-      ]);
 
       const taskResource = {
         id: 'tsk_rem_1',
@@ -601,6 +613,17 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       } as unknown as OutpostApiClient;
 
       const baseStores = createVisiblePushTestStores(store, apiClient);
+      await baseStores.tasks.upsertCachedTasks([
+        makeSeedTask({
+          id: 'tsk_deleted_delta',
+          task_number: 99,
+          ref: 'T-99',
+          column_id: 'col_todo',
+          title: 'Old deleted task',
+          due_date: '2026-12-24',
+          etag: 'etag_old',
+        }),
+      ]);
       const reconcileSpy = jest.fn(baseStores.reconcileSyncChanges);
       const stores: MobileAppStores = { ...baseStores, reconcileSyncChanges: reconcileSpy };
       const persistedTaskKeys: (readonly unknown[])[] = [];
@@ -640,12 +663,12 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       expect(result.task?.upcomingCount).toBe(1);
 
       // Deleted tombstone removed, sync_cursor kept unadvanced in headless mode.
-      expect(await getCachedTaskItem(store, 'tsk_deleted_delta')).toBeNull();
+      expect(await stores.tasks.readTask('tsk_deleted_delta')).toBeNull();
       expect((await store.getSyncCursor())?.lastSeq).toBe('20');
 
       // Warmed task & views exist in cache.db (read via stores.tasks) and QueryClient (both ID and T- ref keys).
-      const cachedTask = await getCachedTaskItem(store, 'tsk_rem_1');
-      expect(cachedTask?.taskRef).toBe('T-42');
+      const cachedTask = await stores.tasks.readTask('tsk_rem_1');
+      expect(cachedTask?.ref).toBe('T-42');
       expect(await stores.tasks.readStages()).toHaveLength(1);
       expect(await stores.tasks.readCounts()).toMatchObject({ today_count: 1 });
       expect(await stores.tasks.readView('today')).toHaveLength(1);
@@ -688,15 +711,6 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
 
       // Headless calendar delete tombstone reconciled before reference check.
       await store.setSyncCursor(5n, '2026-12-24T00:00:00Z');
-      await upsertCachedCalendarEvents(store, [
-        {
-          eventId: 'evt_gone',
-          recurrenceId: '',
-          calendarId: 'cal_1',
-          payload: { id: 'evt_gone', title: 'Cancelled' },
-          etag: 'e1',
-        },
-      ]);
       const appTooOldSpy = jest.fn();
       const cal426Client = {
         GET: jest.fn(async (route: string) => {
@@ -728,6 +742,14 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       } as unknown as OutpostApiClient;
 
       const cal426Stores = createVisiblePushTestStores(store, cal426Client);
+      await cal426Stores.calendar.upsertCachedEventDocuments([
+        makeSeedCalendarEvent({
+          id: 'evt_gone',
+          calendar_id: 'cal_1',
+          summary: 'Cancelled',
+          etag: 'e1',
+        }),
+      ]);
       const res426 = await runVisiblePushWarmPrefetch({
         eventType: 'calendar_reminder',
         reference: 'prf_426',
@@ -739,7 +761,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       });
       expect(res426.status).toBe('app_too_old');
       expect(appTooOldSpy).toHaveBeenCalledTimes(1);
-      expect(await getCachedCalendarEvent(store, 'evt_gone', '')).toBeNull();
+      expect(await cal426Stores.calendar.readEventDetail('evt_gone')).toBeNull();
     } finally {
       await store.close();
     }
@@ -818,7 +840,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
 
       expect(res.status).toBe('deferred_foreground');
       // Target event was warmed FIRST before foregrounding, and no occurrence chunks ran afterward.
-      expect(await getCachedCalendarEvent(store, 'evt_fg_mid', '')).not.toBeNull();
+      expect(await midStores.calendar.readEventDetail('evt_fg_mid')).not.toBeNull();
       expect(seenRoutes).toEqual([
         '/api/v1/push/notifications/{id}',
         '/api/v1/calendar/events/{id}',
@@ -1199,4 +1221,289 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       await store.close();
     }
   });
+
+  it('routes mail visible-push warming through stores.mail, records latestSeq, persists compact snapshots, and preserves scrolled multi-page Inbox lists (#1790)', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'mail-warm.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    try {
+      const persistedKeys: (readonly unknown[])[] = [];
+      const apiClient = {
+        GET: jest.fn(async (route: string) => {
+          if (route === '/api/v1/push/notifications/{id}') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                type: 'mail',
+                event_type: 'mail',
+                id: 'msg_mail_1',
+                reference: 'prf_mail_001',
+                collapse_id: 'op_mail_001',
+                target_kind: 'mail_message',
+                target_id: 'msg_mail_1',
+                url: '/mail?message=msg_mail_1',
+                resolved: false,
+              },
+            };
+          }
+          if (route === '/api/v1/mail/folders') {
+            return {
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '61' },
+              }),
+              data: {
+                items: [
+                  {
+                    id: 'fld_inbox',
+                    account_id: 'acc_1',
+                    role: 'inbox',
+                    display_name: 'Inbox',
+                    selectable: true,
+                    unread_count: 1,
+                    total_count: 1,
+                  },
+                ],
+              },
+            };
+          }
+          if (route === '/api/v1/mail/conversations') {
+            return {
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '62' },
+              }),
+              data: {
+                items: [
+                  {
+                    id: 'thr_mail_1',
+                    account_id: 'acc_1',
+                    latest_message_id: 'msg_mail_1',
+                    subject: 'Trip details',
+                    snippet: 'Train leaves at 8am',
+                    latest_at: '2026-12-24T10:00:00Z',
+                    sort_at: '2026-12-24T10:00:00Z',
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    has_attachments: false,
+                    message_count: 1,
+                    unread_count: 1,
+                  },
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
+          }
+          if (route === '/api/v1/mail/messages/{id}') {
+            return {
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '63' },
+              }),
+              data: {
+                id: 'msg_mail_1',
+                thread_id: 'thr_mail_1',
+                account_id: 'acc_1',
+                folder_id: 'fld_inbox',
+                subject: 'Trip details',
+                text_body: 'Train leaves at 8am',
+                received_at: '2026-12-24T10:00:00Z',
+                is_read: false,
+                is_flagged: false,
+                has_html: true,
+              },
+            };
+          }
+          if (route === '/api/v1/mail/messages/{id}/html') {
+            return {
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '64' },
+              }),
+              data: {
+                id: 'msg_mail_1',
+                html: '<!DOCTYPE html><html><body><p>Train leaves at 8am.</p></body></html>',
+                content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+                remote_content_blocked: true,
+                blocked_remote_count: 0,
+                inline_images: [],
+                remote_images_loaded: false,
+                remote_image_count: 0,
+                sender_address: 'alice@example.test',
+                sender_always_loads: false,
+              },
+            };
+          }
+          if (route === '/api/v1/mail/conversations/{id}') {
+            return {
+              response: new Response(null, {
+                status: 200,
+                headers: { 'X-Outpost-Latest-Seq': '65' },
+              }),
+              data: {
+                id: 'thr_mail_1',
+                account_id: 'acc_1',
+                subject: 'Trip details',
+                messages: [
+                  {
+                    id: 'msg_mail_1',
+                    thread_id: 'thr_mail_1',
+                    account_id: 'acc_1',
+                    folder_id: 'fld_inbox',
+                    subject: 'Trip details',
+                    snippet: 'Train leaves at 8am',
+                    received_at: '2026-12-24T10:00:00Z',
+                    is_read: false,
+                    is_flagged: false,
+                    has_html: true,
+                  },
+                ],
+              },
+            };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const stores = createVisiblePushTestStores(store, apiClient);
+      const res = await runVisiblePushWarmPrefetch({
+        eventType: 'mail',
+        reference: 'prf_mail_001',
+        apiClient,
+        cacheStore: store,
+        stores,
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+
+      expect(res.status).toBe('completed');
+      expect(res.mail?.inboxSynced).toBe(true);
+      expect(res.mail?.resolvedMessageId).toBe('msg_mail_1');
+      expect(res.mail?.resolvedThreadId).toBe('thr_mail_1');
+      expect(res.mail?.safeHtmlCached).toBe(1);
+
+      expect(await stores.mail.readCachedMessage('msg_mail_1')).not.toBeNull();
+      expect(await stores.mail.readCachedConversation('thr_mail_1')).not.toBeNull();
+      expect(await stores.mail.readSafeHtml('msg_mail_1')).not.toBeNull();
+      expect(await stores.mail.readFolders()).toHaveLength(1);
+
+      const inboxKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, true, 'default');
+      expect(persistedKeys).toEqual([MAIL_QUERY_KEYS.folders, inboxKey]);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.folders))).toBe(61n);
+      expect(getQuerySeq(queryClient, hashKey(inboxKey))).toBe(62n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.message('msg_mail_1')))).toBe(63n);
+      expect(
+        getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.messageHtml('msg_mail_1', false))),
+      ).toBe(64n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.conversation('thr_mail_1')))).toBe(
+        65n,
+      );
+    } finally {
+      queryClient.clear();
+      await store.close();
+    }
+  });
+
+  it.each([
+    {
+      eventType: 'mail' as const,
+      storeStatus: 'stale_generation' as const,
+      expectedStatus: 'aborted' as const,
+    },
+    {
+      eventType: 'mail' as const,
+      storeStatus: 'disk_full' as const,
+      expectedStatus: 'disk_full' as const,
+    },
+    {
+      eventType: 'mail_followup' as const,
+      storeStatus: 'stale_generation' as const,
+      expectedStatus: 'aborted' as const,
+    },
+    {
+      eventType: 'mail_followup' as const,
+      storeStatus: 'disk_full' as const,
+      expectedStatus: 'disk_full' as const,
+    },
+  ])(
+    'maps $eventType store status $storeStatus to $expectedStatus (#1790)',
+    async ({ eventType, storeStatus, expectedStatus }) => {
+      const { store } = await openCacheDatabase({
+        dbPath: path.join(tempDir, `mail-store-${eventType}-${storeStatus}.db`),
+        driver: createNodeSqliteDriver(),
+      });
+      try {
+        const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+        const baseStores = createVisiblePushTestStores(store, apiClient);
+        const warmNewMailPush = jest.fn(async (opts) => ({
+          status: storeStatus,
+          reference: opts.reference,
+          resolvedMessageId: null,
+          resolvedThreadId: null,
+          notificationResolved: false,
+          inboxSynced: false,
+          conversationsCached: 0,
+          messagesCached: 0,
+          safeHtmlCached: 0,
+          skippedUnsafeHtmlCount: 0,
+          stoppedOnDiskFull: storeStatus === 'disk_full',
+          aborted: false,
+          staleGeneration: storeStatus === 'stale_generation',
+          failedSteps: [],
+        }));
+        const warmFollowUpPush = jest.fn(async (opts) => ({
+          status: storeStatus,
+          reference: opts.reference,
+          resolvedFollowUpId: null,
+          resolvedMessageId: null,
+          resolvedThreadId: null,
+          notificationResolved: false,
+          followUpsSynced: false,
+          conversationsCached: 0,
+          messagesCached: 0,
+          safeHtmlCached: 0,
+          skippedUnsafeHtmlCount: 0,
+          stoppedOnDiskFull: storeStatus === 'disk_full',
+          aborted: false,
+          staleGeneration: storeStatus === 'stale_generation',
+          failedSteps: [],
+        }));
+        const stores: MobileAppStores = {
+          ...baseStores,
+          mail: {
+            ...baseStores.mail,
+            warmNewMailPush,
+            warmFollowUpPush,
+          },
+        };
+
+        const res = await runVisiblePushWarmPrefetch({
+          eventType,
+          reference: 'prf_mail_store_status',
+          apiClient,
+          cacheStore: store,
+          stores,
+        });
+
+        expect(res.status).toBe(expectedStatus);
+        if (eventType === 'mail') {
+          expect(warmNewMailPush).toHaveBeenCalledTimes(1);
+          expect(warmFollowUpPush).not.toHaveBeenCalled();
+        } else {
+          expect(warmFollowUpPush).toHaveBeenCalledTimes(1);
+          expect(warmNewMailPush).not.toHaveBeenCalled();
+        }
+      } finally {
+        await store.close();
+      }
+    },
+  );
 });

@@ -1,5 +1,9 @@
 import type { CacheStore } from '../../storage/cache-db';
 import {
+  compareDistinctCachedSearchCalendars,
+  listDistinctCachedSearchCalendars,
+} from '../core/calendar-fallback';
+import {
   buildFts5MatchQuery,
   DEFAULT_OFFLINE_SEARCH_LIMIT,
   searchCalendarOffline,
@@ -9,28 +13,26 @@ import {
   searchNotesOffline,
   searchOfflineUnified,
   searchTasksOffline,
-  type CalendarSearchHit,
-  type ContactSearchHit,
-  type DriveSearchHit,
-  type MailSearchHit,
-  type NoteHeadingRecord,
-  type NoteSearchHit,
-  type OfflineSearchScope,
-  type OfflineUnifiedSearchOptions,
-  type OfflineUnifiedSearchResult,
-  type SearchCalendarOptions,
-  type SearchContactsOptions,
-  type SearchDriveOptions,
-  type SearchMailOptions,
-  type SearchNotesOptions,
-  type SearchTasksOptions,
-  type TaskSearchHit,
-  type TaskSearchPriority,
-} from '../../storage/search-index';
-import {
-  compareDistinctCachedSearchCalendars,
-  listDistinctCachedSearchCalendars,
-} from '../core/calendar-fallback';
+} from './fts-queries';
+import type {
+  CalendarSearchHit,
+  ContactSearchHit,
+  DriveSearchHit,
+  MailSearchHit,
+  NoteHeadingRecord,
+  NoteSearchHit,
+  OfflineSearchScope,
+  OfflineUnifiedSearchOptions,
+  OfflineUnifiedSearchResult,
+  SearchCalendarOptions,
+  SearchContactsOptions,
+  SearchDriveOptions,
+  SearchMailOptions,
+  SearchNotesOptions,
+  SearchTasksOptions,
+  TaskSearchHit,
+  TaskSearchPriority,
+} from './types';
 
 export {
   buildFts5MatchQuery,
