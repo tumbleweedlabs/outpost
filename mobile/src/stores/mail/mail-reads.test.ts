@@ -415,6 +415,7 @@ describe('stores.mail frame-1 local readers & 10 mail:cached:* metadata helpers 
       viewId: 'vip',
       excludeFolderIds: ['fld_trash', 'fld_spam'],
       limit: 50,
+      listProjectionOnly: true,
     });
     expect(await explainPlan(convViewExcludeQuery.sql, convViewExcludeQuery.params)).toContain(
       'idx_mail_cached_conv_views_lookup',
@@ -745,6 +746,45 @@ describe('stores.mail frame-1 local readers & 10 mail:cached:* metadata helpers 
         latestAt: '2026-12-20T10:00:00.000Z',
         summary: makeConvSummary('thr_vip_trash_and_inbox', 'acc_1', '2026-12-20T10:00:00.000Z'),
       },
+      {
+        // M2 edge case 1: empty `primary_folder_id = ''` with ONLY a Trash link -> MUST be excluded!
+        threadId: 'thr_vip_empty_primary_trash_link',
+        accountId: 'acc_1',
+        primaryFolderId: '',
+        folderIds: ['fld_trash'],
+        viewIds: ['vip'],
+        latestAt: '2026-12-20T14:00:00.000Z',
+        summary: makeConvSummary(
+          'thr_vip_empty_primary_trash_link',
+          'acc_1',
+          '2026-12-20T14:00:00.000Z',
+        ),
+      },
+      {
+        // M2 edge case 2: outdated `primary_folder_id = 'fld_inbox'` later replaced by `folderIds: ['fld_trash']`.
+        threadId: 'thr_vip_stale_inbox_primary_trash_only',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_inbox',
+        folderIds: ['fld_inbox'],
+        viewIds: ['vip'],
+        latestAt: '2026-12-20T15:00:00.000Z',
+        summary: makeConvSummary(
+          'thr_vip_stale_inbox_primary_trash_only',
+          'acc_1',
+          '2026-12-20T15:00:00.000Z',
+        ),
+      },
+    ]);
+
+    // Replace links with Trash-only without sending `primaryFolderId` (leaving `primary_folder_id = 'fld_inbox'`).
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_vip_stale_inbox_primary_trash_only',
+        accountId: 'acc_1',
+        folderIds: ['fld_trash'],
+        mergeFolderIds: false,
+        viewIds: ['vip'],
+      },
     ]);
 
     const groupedVip = await reader.readListPage({
@@ -758,12 +798,42 @@ describe('stores.mail frame-1 local readers & 10 mail:cached:* metadata helpers 
       'thr_vip_trash_and_inbox',
     ]);
 
+    // All Mail (`excludeFolderIds: ['fld_trash', 'fld_spam']`) also excludes both M2 leak shapes.
+    const allMail = await reader.readListPage({
+      selection: { kind: 'unified', id: 'all_mail' },
+      grouping: true,
+      folders,
+    });
+    expect(allMail.items.map((i) => i.id)).toEqual([
+      'thr_vip_folderless',
+      'thr_vip_inbox',
+      'thr_vip_trash_and_inbox',
+    ]);
+
+    // L4: `excludeFolderIds` combined with `folderId` / `folderIds` filters out excluded folders cleanly.
+    const singleFolderExcluded = await reader.listCachedConversations({
+      folderId: 'fld_trash',
+      excludeFolderIds: ['fld_trash'],
+    });
+    expect(singleFolderExcluded).toEqual([]);
+
+    const multiFolderWithExclude = await reader.listCachedConversations({
+      folderIds: ['fld_inbox', 'fld_trash'],
+      excludeFolderIds: ['fld_trash'],
+    });
+    expect(multiFolderWithExclude.map((c) => c.threadId)).toEqual([
+      'thr_vip_inbox',
+      'thr_vip_trash_and_inbox',
+    ]);
+
     // Mail View still renders even when `folders` have not loaded yet.
     const groupedVipNoFolders = await reader.readListPage({
       selection: { kind: 'mail_view', id: 'vip' },
       grouping: true,
     });
     expect(groupedVipNoFolders.items.map((i) => i.id)).toEqual([
+      'thr_vip_stale_inbox_primary_trash_only',
+      'thr_vip_empty_primary_trash_link',
       'thr_vip_trash_only',
       'thr_vip_folderless',
       'thr_vip_inbox',
@@ -1099,5 +1169,97 @@ describe('stores.mail frame-1 local readers & 10 mail:cached:* metadata helpers 
 
     expect(await reader.readSafeHtml('')).toBeNull();
     expect(await reader.readSafeHtml('msg_missing')).toBeNull();
+  });
+
+  it('uses lightweight list projections in readListPage (L5) while preserving detail fallback when summary is null', async () => {
+    const { writer, reader } = await setup();
+
+    const folders = [makeFolder('fld_inbox', 'acc_1', 'inbox')];
+    const convQuery = buildListCachedMailConversationsQuery({
+      folderIds: ['fld_inbox', 'fld_other'],
+      listProjectionOnly: true,
+    });
+    expect(convQuery.sql).not.toContain('SELECT DISTINCT');
+    expect(convQuery.sql).toContain('CASE WHEN c.summary_json IS NULL THEN c.detail_json ELSE NULL END');
+
+    const msgQuery = buildListCachedMailMessagesQuery({
+      folderId: 'fld_inbox',
+      listProjectionOnly: true,
+    });
+    expect(msgQuery.sql).toContain('NULL AS safe_html_json');
+
+    // Detail-only conversation (no summary) and detail-only message (no summary) still normalize properly in `readListPage`.
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_detail_only',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_inbox',
+        folderIds: ['fld_inbox'],
+        subject: 'Detail only thread',
+        latestAt: '2026-12-20T10:00:00.000Z',
+        detail: {
+          id: 'thr_detail_only',
+          account_id: 'acc_1',
+          subject: 'Detail only thread',
+          drafts: [],
+          messages: [
+            {
+              id: 'msg_detail_only',
+              thread_id: 'thr_detail_only',
+              account_id: 'acc_1',
+              folder_id: 'fld_inbox',
+              subject: 'Detail only thread',
+              snippet: 'From detail fallback',
+              received_at: '2026-12-20T10:00:00.000Z',
+              sort_at: '2026-12-20T10:00:00.000Z',
+              is_read: false,
+              is_flagged: false,
+              is_pinned: true,
+              has_attachments: false,
+            },
+          ],
+        },
+      },
+    ]);
+
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_detail_only',
+        threadId: 'thr_detail_only',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: '2026-12-20T10:00:00.000Z',
+        detail: makeMessageDetail(
+          'msg_detail_only',
+          'thr_detail_only',
+          'acc_1',
+          'fld_inbox',
+          '2026-12-20T10:00:00.000Z',
+          { snippet: 'Message detail fallback' },
+        ),
+        safeHtml: makeSafeHtml('msg_detail_only'),
+      },
+    ]);
+
+    const grouped = await reader.readListPage({
+      selection: { kind: 'folder', id: 'fld_inbox' },
+      grouping: true,
+      folders,
+    });
+    expect(grouped.items[0]).toMatchObject({
+      id: 'thr_detail_only',
+      snippet: 'From detail fallback',
+      isPinned: true,
+    });
+
+    const flat = await reader.readListPage({
+      selection: { kind: 'folder', id: 'fld_inbox' },
+      grouping: false,
+      folders,
+    });
+    expect(flat.items[0]).toMatchObject({
+      id: 'msg_detail_only',
+      snippet: 'Message detail fallback',
+    });
   });
 });

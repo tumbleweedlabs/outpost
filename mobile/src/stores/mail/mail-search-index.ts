@@ -325,8 +325,6 @@ export async function upsertMailSearchItemsTx(
 
     if (
       searchEpoch.isStale(messageId, writeToken) ||
-      writeEpoch.isMessageStale(messageId, writeToken) ||
-      (threadId.length > 0 && writeEpoch.isThreadStale(threadId, writeToken)) ||
       (folderId.length > 0 && writeEpoch.isFolderStale(folderId, writeToken)) ||
       (accountId.length > 0 && writeEpoch.isAccountStale(accountId, writeToken))
     ) {
@@ -371,8 +369,14 @@ export async function upsertMailSearchItemsTx(
         sender_name = excluded.sender_name,
         sender_address = excluded.sender_address,
         snippet = excluded.snippet,
-        date_iso = excluded.date_iso,
-        date_ms = excluded.date_ms,
+        date_iso = CASE
+          WHEN excluded.date_iso <> '' THEN excluded.date_iso
+          ELSE mail_search_items.date_iso
+        END,
+        date_ms = CASE
+          WHEN excluded.date_ms > 0 THEN excluded.date_ms
+          ELSE mail_search_items.date_ms
+        END,
         is_read = excluded.is_read,
         is_starred = excluded.is_starred,
         has_attachments = excluded.has_attachments,
@@ -443,6 +447,18 @@ export async function upsertMailSearchItems(
   items: readonly MailSearchItemInput[],
   options?: MailSearchUpsertOptions,
 ): Promise<MailSearchUpsertResult> {
+  if (options?.diskFullGuard?.isDiskFull()) {
+    return {
+      ok: false,
+      writtenCount: 0,
+      skippedFencedCount: 0,
+      skippedStaleCount: 0,
+      evictedByCapCount: 0,
+      chunksCommitted: 0,
+      stoppedReason: 'disk_full',
+      error: options.diskFullGuard.error(),
+    };
+  }
   if (items.length === 0) {
     return {
       ok: true,
@@ -475,24 +491,17 @@ export async function upsertMailSearchItems(
     diskFullGuard: options?.diskFullGuard,
     chunkSize,
     items,
-    writeChunk: async (tx, chunk, meta) => {
+    writeChunk: async (tx, chunk) => {
+      lastChunkResult = null;
       const chunkRes = await upsertMailSearchItemsTx(tx, chunk, {
         fences: ctx.core.fences,
         writeEpoch: ctx.writeEpoch,
         writeToken,
         indexedAt,
-        enforceRetentionCap: false,
+        enforceRetentionCap: true,
+        maxMailItems,
       });
-
-      let evicted = 0;
-      if (meta.isLastChunk && totalWritten + chunkRes.writtenCount > 0) {
-        evicted = await enforceMailSearchRetentionCapTx(tx, maxMailItems);
-      }
-
-      lastChunkResult = {
-        ...chunkRes,
-        evictedByCapCount: evicted,
-      };
+      lastChunkResult = chunkRes;
     },
     onChunkCommitted: () => {
       if (!lastChunkResult) {
@@ -532,17 +541,6 @@ export function upsertMailSearchFromConversations(
   conversations: readonly MailConversationSummaryIndexSource[],
   options?: MailSearchUpsertConversationsOptions,
 ): Promise<MailSearchUpsertResult> {
-  if (conversations.length === 0) {
-    return Promise.resolve({
-      ok: true,
-      writtenCount: 0,
-      skippedFencedCount: 0,
-      skippedStaleCount: 0,
-      evictedByCapCount: 0,
-      chunksCommitted: 0,
-      stoppedReason: null,
-    });
-  }
   const items = mapMailConversationsToSearchItems(conversations, options?.folderId ?? '');
   return upsertMailSearchItems(ctx, items, options);
 }
@@ -556,17 +554,6 @@ export function upsertMailSearchFromMessages(
   messages: readonly MailMessageIndexSource[],
   options?: MailSearchUpsertOptions,
 ): Promise<MailSearchUpsertResult> {
-  if (messages.length === 0) {
-    return Promise.resolve({
-      ok: true,
-      writtenCount: 0,
-      skippedFencedCount: 0,
-      skippedStaleCount: 0,
-      evictedByCapCount: 0,
-      chunksCommitted: 0,
-      stoppedReason: null,
-    });
-  }
   const items = mapMailMessagesToSearchItems(messages);
   return upsertMailSearchItems(ctx, items, options);
 }

@@ -569,19 +569,40 @@ export function writeCachedMailOutbox(
 // SQLite query builders (shared by production readers & EXPLAIN QUERY PLAN tests)
 // -----------------------------------------------------------------------------
 
+export interface BuildListCachedMailConversationsQueryOptions
+  extends ListCachedMailConversationsOptions {
+  /**
+   * When `true` (used by frame-1 `readMailListPage`), only loads `detail_json`
+   * when `summary_json IS NULL` so large thread details are not fetched/parsed
+   * for list rows that already have summaries.
+   */
+  readonly listProjectionOnly?: boolean;
+}
+
+export interface BuildListCachedMailMessagesQueryOptions extends ListCachedMailMessagesOptions {
+  /**
+   * When `true` (used by frame-1 `readMailListPage`), only loads `detail_json`
+   * when `summary_json IS NULL` and skips `safe_html_json` completely.
+   */
+  readonly listProjectionOnly?: boolean;
+}
+
 /**
  * Builds the parameterized SQL query for `listCachedMailConversations`:
  * - Mail View queries use `mail_cached_conversation_views` backed by
  *   `idx_mail_cached_conv_views_lookup` (or `idx_mail_cached_conv_views_account`),
- *   preserving folderless rows (`primary_folder_id = ''`) under `excludeFolderIds`.
+ *   preserving folderless rows (`primary_folder_id = ''` with no folder links)
+ *   under `excludeFolderIds` while excluding threads whose links are all excluded.
  * - Single-folder queries use `mail_cached_conversation_folders` backed by
  *   `idx_mail_cached_conv_folders_lookup`.
- * - Multi-folder OR queries (`folderIds.length > 1`) join with `SELECT DISTINCT`.
- * - Standard/unified queries scan `mail_cached_conversations` with multi-folder
- *   `EXISTS` guard under `excludeFolderIds`.
+ * - Multi-folder OR queries (`folderIds.length > 1`) use an `EXISTS` lookup
+ *   against `mail_cached_conversation_folders` (avoiding `SELECT DISTINCT` over
+ *   large JSON columns).
+ * - Standard/unified queries scan `mail_cached_conversations` with link-aware
+ *   `excludeFolderIds` filtering.
  */
 export function buildListCachedMailConversationsQuery(
-  options?: ListCachedMailConversationsOptions,
+  options?: BuildListCachedMailConversationsQueryOptions,
 ): MailSqliteQueryPlan {
   const includeFolderIds = dedupeMailIds([
     ...(options?.folderId ? [options.folderId] : []),
@@ -597,6 +618,23 @@ export function buildListCachedMailConversationsQuery(
       : null;
   const limit = normalizeLimit(options?.limit, 100);
   const offset = normalizeOffset(options?.offset);
+  const detailColumnSql = options?.listProjectionOnly
+    ? 'CASE WHEN c.summary_json IS NULL THEN c.detail_json ELSE NULL END AS detail_json'
+    : 'c.detail_json';
+
+  const appendConversationExcludeFoldersClause = (
+    whereClauses: string[],
+    params: SqliteBindValue[],
+  ): void => {
+    if (excludeFolderIds.length === 0) {
+      return;
+    }
+    const placeholders = excludeFolderIds.map(() => '?').join(', ');
+    whereClauses.push(
+      `(EXISTS (SELECT 1 FROM mail_cached_conversation_folders ok WHERE ok.thread_id = c.thread_id AND ok.folder_id NOT IN (${placeholders})) OR (NOT EXISTS (SELECT 1 FROM mail_cached_conversation_folders anyf WHERE anyf.thread_id = c.thread_id) AND c.primary_folder_id NOT IN (${placeholders})))`,
+    );
+    params.push(...excludeFolderIds, ...excludeFolderIds);
+  };
 
   if (viewIdFilter) {
     const whereClauses: string[] = ['cv.view_id = ?'];
@@ -616,13 +654,7 @@ export function buildListCachedMailConversationsQuery(
       whereClauses.push('c.is_flagged = ?');
       params.push(isFlaggedFilter ? 1 : 0);
     }
-    if (excludeFolderIds.length > 0) {
-      const placeholders = excludeFolderIds.map(() => '?').join(', ');
-      whereClauses.push(
-        `(c.primary_folder_id NOT IN (${placeholders}) OR EXISTS (SELECT 1 FROM mail_cached_conversation_folders ok WHERE ok.thread_id = c.thread_id AND ok.folder_id NOT IN (${placeholders})))`,
-      );
-      params.push(...excludeFolderIds, ...excludeFolderIds);
-    }
+    appendConversationExcludeFoldersClause(whereClauses, params);
     if (beforeMsFilter !== null) {
       whereClauses.push('cv.latest_at_ms < ?');
       params.push(beforeMsFilter);
@@ -631,7 +663,7 @@ export function buildListCachedMailConversationsQuery(
     return {
       sql: `SELECT c.thread_id, c.account_id, c.primary_folder_id, c.folder_ids_json, c.subject,
                    c.latest_at, c.latest_at_ms, c.is_read, c.is_flagged,
-                   c.summary_json, c.detail_json, c.cached_at
+                   c.summary_json, ${detailColumnSql}, c.cached_at
             FROM mail_cached_conversation_views cv
             JOIN mail_cached_conversations c ON c.thread_id = cv.thread_id
             WHERE ${whereClauses.join(' AND ')}
@@ -648,6 +680,11 @@ export function buildListCachedMailConversationsQuery(
       whereClauses.push('cf.account_id = ?');
       params.push(accountIdFilter);
     }
+    if (excludeFolderIds.length > 0) {
+      const placeholders = excludeFolderIds.map(() => '?').join(', ');
+      whereClauses.push(`cf.folder_id NOT IN (${placeholders})`);
+      params.push(...excludeFolderIds);
+    }
     if (isFlaggedFilter !== undefined) {
       whereClauses.push('c.is_flagged = ?');
       params.push(isFlaggedFilter ? 1 : 0);
@@ -660,7 +697,7 @@ export function buildListCachedMailConversationsQuery(
     return {
       sql: `SELECT c.thread_id, c.account_id, c.primary_folder_id, c.folder_ids_json, c.subject,
                    c.latest_at, c.latest_at_ms, c.is_read, c.is_flagged,
-                   c.summary_json, c.detail_json, c.cached_at
+                   c.summary_json, ${detailColumnSql}, c.cached_at
             FROM mail_cached_conversation_folders cf
             JOIN mail_cached_conversations c ON c.thread_id = cf.thread_id
             WHERE ${whereClauses.join(' AND ')}
@@ -672,10 +709,26 @@ export function buildListCachedMailConversationsQuery(
 
   if (includeFolderIds.length > 1) {
     const placeholders = includeFolderIds.map(() => '?').join(', ');
-    const whereClauses: string[] = [`cf.folder_id IN (${placeholders})`];
+    const existsClauses: string[] = [
+      'cf.thread_id = c.thread_id',
+      `cf.folder_id IN (${placeholders})`,
+    ];
     const params: SqliteBindValue[] = [...includeFolderIds];
     if (accountIdFilter) {
-      whereClauses.push('cf.account_id = ?');
+      existsClauses.push('cf.account_id = ?');
+      params.push(accountIdFilter);
+    }
+    if (excludeFolderIds.length > 0) {
+      const excludePlaceholders = excludeFolderIds.map(() => '?').join(', ');
+      existsClauses.push(`cf.folder_id NOT IN (${excludePlaceholders})`);
+      params.push(...excludeFolderIds);
+    }
+
+    const whereClauses: string[] = [
+      `EXISTS (SELECT 1 FROM mail_cached_conversation_folders cf WHERE ${existsClauses.join(' AND ')})`,
+    ];
+    if (accountIdFilter) {
+      whereClauses.push('c.account_id = ?');
       params.push(accountIdFilter);
     }
     if (isFlaggedFilter !== undefined) {
@@ -688,11 +741,10 @@ export function buildListCachedMailConversationsQuery(
     }
     params.push(limit, offset);
     return {
-      sql: `SELECT DISTINCT c.thread_id, c.account_id, c.primary_folder_id, c.folder_ids_json, c.subject,
+      sql: `SELECT c.thread_id, c.account_id, c.primary_folder_id, c.folder_ids_json, c.subject,
                    c.latest_at, c.latest_at_ms, c.is_read, c.is_flagged,
-                   c.summary_json, c.detail_json, c.cached_at
-            FROM mail_cached_conversation_folders cf
-            JOIN mail_cached_conversations c ON c.thread_id = cf.thread_id
+                   c.summary_json, ${detailColumnSql}, c.cached_at
+            FROM mail_cached_conversations c
             WHERE ${whereClauses.join(' AND ')}
             ORDER BY c.latest_at_ms DESC, c.thread_id ASC
             LIMIT ? OFFSET ?`,
@@ -710,13 +762,7 @@ export function buildListCachedMailConversationsQuery(
     whereClauses.push('c.is_flagged = ?');
     params.push(isFlaggedFilter ? 1 : 0);
   }
-  if (excludeFolderIds.length > 0) {
-    const placeholders = excludeFolderIds.map(() => '?').join(', ');
-    whereClauses.push(
-      `(c.primary_folder_id NOT IN (${placeholders}) OR EXISTS (SELECT 1 FROM mail_cached_conversation_folders ok WHERE ok.thread_id = c.thread_id AND ok.folder_id NOT IN (${placeholders})))`,
-    );
-    params.push(...excludeFolderIds, ...excludeFolderIds);
-  }
+  appendConversationExcludeFoldersClause(whereClauses, params);
   if (beforeMsFilter !== null) {
     whereClauses.push('c.latest_at_ms < ?');
     params.push(beforeMsFilter);
@@ -727,7 +773,7 @@ export function buildListCachedMailConversationsQuery(
   return {
     sql: `SELECT c.thread_id, c.account_id, c.primary_folder_id, c.folder_ids_json, c.subject,
                  c.latest_at, c.latest_at_ms, c.is_read, c.is_flagged,
-                 c.summary_json, c.detail_json, c.cached_at
+                 c.summary_json, ${detailColumnSql}, c.cached_at
           FROM mail_cached_conversations c
           ${whereSql}
           ORDER BY c.latest_at_ms DESC, c.thread_id ASC
@@ -744,7 +790,7 @@ export function buildListCachedMailConversationsQuery(
  * - Standard queries scan `mail_cached_messages` with folder/thread/flag filters.
  */
 export function buildListCachedMailMessagesQuery(
-  options?: ListCachedMailMessagesOptions,
+  options?: BuildListCachedMailMessagesQueryOptions,
 ): MailSqliteQueryPlan {
   const viewIdFilter = options?.viewId?.trim() || null;
   const includeFolderIds = dedupeMailIds([
@@ -755,6 +801,16 @@ export function buildListCachedMailMessagesQuery(
   const direction = options?.order === 'asc' ? 'ASC' : 'DESC';
   const limit = normalizeLimit(options?.limit, 100);
   const offset = normalizeOffset(options?.offset);
+  const viewDetailCol = options?.listProjectionOnly
+    ? 'CASE WHEN m.summary_json IS NULL THEN m.detail_json ELSE NULL END AS detail_json'
+    : 'm.detail_json';
+  const viewHtmlCol = options?.listProjectionOnly
+    ? 'NULL AS safe_html_json'
+    : 'm.safe_html_json';
+  const stdDetailCol = options?.listProjectionOnly
+    ? 'CASE WHEN summary_json IS NULL THEN detail_json ELSE NULL END AS detail_json'
+    : 'detail_json';
+  const stdHtmlCol = options?.listProjectionOnly ? 'NULL AS safe_html_json' : 'safe_html_json';
 
   if (viewIdFilter) {
     const whereClauses: string[] = ['mv.view_id = ?'];
@@ -790,7 +846,7 @@ export function buildListCachedMailMessagesQuery(
 
     return {
       sql: `SELECT m.message_id, m.thread_id, m.account_id, m.folder_id, m.date_iso, m.date_ms,
-                   m.is_read, m.is_flagged, m.summary_json, m.detail_json, m.safe_html_json, m.cached_at
+                   m.is_read, m.is_flagged, m.summary_json, ${viewDetailCol}, ${viewHtmlCol}, m.cached_at
             FROM mail_cached_message_views mv
             JOIN mail_cached_messages m ON m.message_id = mv.message_id
             WHERE ${whereClauses.join(' AND ')}
@@ -835,7 +891,7 @@ export function buildListCachedMailMessagesQuery(
 
   return {
     sql: `SELECT message_id, thread_id, account_id, folder_id, date_iso, date_ms,
-                 is_read, is_flagged, summary_json, detail_json, safe_html_json, cached_at
+                 is_read, is_flagged, summary_json, ${stdDetailCol}, ${stdHtmlCol}, cached_at
           FROM mail_cached_messages
           ${whereSql}
           ORDER BY date_ms ${direction}, message_id ASC
@@ -921,7 +977,7 @@ export async function listCachedMailConversationsTx<
   TDetail = MailConversation,
 >(
   db: SqliteQueryExecutor,
-  options?: ListCachedMailConversationsOptions,
+  options?: BuildListCachedMailConversationsQueryOptions,
 ): Promise<MailCachedConversationRecord<TSummary, TDetail>[]> {
   const query = buildListCachedMailConversationsQuery(options);
   const rows = await db.getAll<RawMailCachedConversationRow>(
@@ -936,7 +992,7 @@ export function listCachedMailConversations<
   TDetail = MailConversation,
 >(
   cache: CacheStore,
-  options?: ListCachedMailConversationsOptions,
+  options?: BuildListCachedMailConversationsQueryOptions,
 ): Promise<MailCachedConversationRecord<TSummary, TDetail>[]> {
   return cache.withDatabase((db) => listCachedMailConversationsTx<TSummary, TDetail>(db, options));
 }
@@ -946,7 +1002,7 @@ export async function listCachedMailMessagesTx<
   TDetail = MailMessageDetail,
 >(
   db: SqliteQueryExecutor,
-  options?: ListCachedMailMessagesOptions,
+  options?: BuildListCachedMailMessagesQueryOptions,
 ): Promise<MailCachedMessageRecord<TSummary, TDetail>[]> {
   const query = buildListCachedMailMessagesQuery(options);
   const rows = await db.getAll<RawMailCachedMessageRow>(
@@ -961,7 +1017,7 @@ export function listCachedMailMessages<
   TDetail = MailMessageDetail,
 >(
   cache: CacheStore,
-  options?: ListCachedMailMessagesOptions,
+  options?: BuildListCachedMailMessagesQueryOptions,
 ): Promise<MailCachedMessageRecord<TSummary, TDetail>[]> {
   return cache.withDatabase((db) => listCachedMailMessagesTx<TSummary, TDetail>(db, options));
 }
@@ -1005,6 +1061,7 @@ export async function readMailListPage(
           excludeFolderIds: filters.excludeFolderIds,
           limit: limit + 1,
           offset,
+          listProjectionOnly: true,
         },
       );
       const hasMore = rows.length > limit;
@@ -1030,6 +1087,7 @@ export async function readMailListPage(
       order: 'desc',
       limit: limit + 1,
       offset,
+      listProjectionOnly: true,
     });
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
@@ -1055,6 +1113,7 @@ export async function readMailListPage(
         isFlagged: filters.isFlagged,
         limit: limit + 1,
         offset,
+        listProjectionOnly: true,
       },
     );
     const hasMore = rows.length > limit;
@@ -1082,6 +1141,7 @@ export async function readMailListPage(
     order: 'desc',
     limit: limit + 1,
     offset,
+    listProjectionOnly: true,
   });
   const hasMore = rows.length > limit;
   const pageRows = hasMore ? rows.slice(0, limit) : rows;

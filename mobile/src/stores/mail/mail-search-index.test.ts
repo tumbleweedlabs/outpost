@@ -151,6 +151,26 @@ describe('stores.mail FTS5 search indexing (mail-search-index, #1783)', () => {
     expect(await search.searchMail('cafe')).toEqual([]);
     expect((await search.searchMail('hiking')).map((h) => h.messageId)).toEqual(['msg_cafe']);
     expect((await search.searchMail('agenda')).map((h) => h.messageId)).toEqual(['msg_cafe']);
+
+    // L1: Updating a row with missing/unparseable date preserves existing `date_iso` and `date_ms`.
+    await indexer.upsertSearchItems([
+      {
+        messageId: 'msg_cafe',
+        threadId: 'thr_cafe',
+        accountId: 'acc_work',
+        folderId: 'fld_inbox',
+        subject: 'Updated agenda again',
+        senderName: 'Renée Müller',
+        senderAddress: 'renee.muller@studio-nord.example',
+        snippet: 'Switched plans to mountain hiking trail.',
+        date: '',
+        isRead: true,
+        isStarred: false,
+        hasAttachments: true,
+      },
+    ]);
+    const preservedDate = await search.searchMail('Updated agenda again');
+    expect(preservedDate[0]?.date).toBe('2026-12-20T12:00:00.000Z');
   });
 
   // ---------------------------------------------------------------------------
@@ -601,6 +621,94 @@ describe('stores.mail FTS5 search indexing (mail-search-index, #1783)', () => {
       writtenCount: 1,
       skippedStaleCount: 0,
     });
+
+    // M1 reverse ordering 1: A newer conversation list commit (T2) must NOT drop search indexing
+    // for an earlier message fetch (T1) in the same thread.
+    const msgFetchT1 = harness.core.fences.captureFetchToken();
+    const convListT2 = harness.core.fences.captureFetchToken();
+
+    await writer.upsertConversations(
+      [
+        {
+          threadId: 'thr_m1',
+          accountId: 'acc_ok',
+          primaryFolderId: 'fld_ok',
+          folderIds: ['fld_ok'],
+          subject: 'M1 thread',
+          latestAt: '2026-12-20T12:00:00.000Z',
+        },
+      ],
+      { writeToken: convListT2 },
+    );
+
+    const earlierMsgSearchRes = await indexer.upsertSearchItems(
+      [
+        {
+          messageId: 'msg_m1_older_in_thread',
+          threadId: 'thr_m1',
+          accountId: 'acc_ok',
+          folderId: 'fld_ok',
+          subject: 'Older reply searchable',
+          date: '2026-12-20T11:00:00.000Z',
+          isRead: true,
+          isStarred: false,
+          hasAttachments: false,
+        },
+      ],
+      { writeToken: msgFetchT1 },
+    );
+    expect(earlierMsgSearchRes).toMatchObject({
+      ok: true,
+      writtenCount: 1,
+      skippedStaleCount: 0,
+    });
+    expect((await search.searchMail('Older reply searchable')).map((h) => h.messageId)).toEqual([
+      'msg_m1_older_in_thread',
+    ]);
+
+    // M1 reverse ordering 2: A newer bulk message detail commit (T2, without indexing search)
+    // must NOT drop an earlier list's search row (T1) for that message.
+    const listT1 = harness.core.fences.captureFetchToken();
+    const detailT2 = harness.core.fences.captureFetchToken();
+
+    await writer.upsertMessages(
+      [
+        {
+          messageId: 'msg_m1_detail_first',
+          threadId: 'thr_m1_b',
+          accountId: 'acc_ok',
+          folderId: 'fld_ok',
+          dateIso: '2026-12-20T12:00:00.000Z',
+          detail: { id: 'msg_m1_detail_first', body_text: 'Detail committed first' },
+        },
+      ],
+      { writeToken: detailT2 },
+    );
+
+    const listSearchAfterDetail = await indexer.upsertSearchItems(
+      [
+        {
+          messageId: 'msg_m1_detail_first',
+          threadId: 'thr_m1_b',
+          accountId: 'acc_ok',
+          folderId: 'fld_ok',
+          subject: 'Indexed after detail commit',
+          date: '2026-12-20T12:00:00.000Z',
+          isRead: false,
+          isStarred: false,
+          hasAttachments: false,
+        },
+      ],
+      { writeToken: listT1 },
+    );
+    expect(listSearchAfterDetail).toMatchObject({
+      ok: true,
+      writtenCount: 1,
+      skippedStaleCount: 0,
+    });
+    expect(
+      (await search.searchMail('Indexed after detail commit')).map((h) => h.messageId),
+    ).toEqual(['msg_m1_detail_first']);
   });
 
   it('contains SQLITE_FULL errors in stateless and per-run DiskFullGuard chunked FTS5 writes', async () => {
@@ -681,12 +789,14 @@ describe('stores.mail FTS5 search indexing (mail-search-index, #1783)', () => {
 
     const chunkedRes = await indexer.upsertSearchItems(chunkedItems, {
       chunkSize: 1,
+      maxMailItems: 1,
       diskFullGuard: guard,
     });
     expect(chunkedRes).toMatchObject({
       ok: false,
       writtenCount: 1,
       chunksCommitted: 1,
+      evictedByCapCount: 1, // L2: retention cap ran on chunk 1 even though chunk 2 halted on disk_full!
       stoppedReason: 'disk_full',
       error: perRunErr,
     });
@@ -695,5 +805,32 @@ describe('stores.mail FTS5 search indexing (mail-search-index, #1783)', () => {
       'msg_c1',
     ]);
     expect(await search.searchMail('Chunk two stopped')).toEqual([]);
+    // L2: Verify table count did not exceed `maxMailItems: 1` after mid-run stop.
+    const countAfterStop = await harness.cache.withDatabase((db) =>
+      db.getFirst<{ readonly count: number }>('SELECT COUNT(*) AS count FROM mail_search_items'),
+    );
+    expect(Number(countAfterStop?.count)).toBe(1);
+
+    // L3: Empty batches still report `disk_full` when `diskFullGuard` has already tripped.
+    expect(await indexer.upsertSearchItems([], { diskFullGuard: guard })).toMatchObject({
+      ok: false,
+      writtenCount: 0,
+      stoppedReason: 'disk_full',
+      error: perRunErr,
+    });
+    expect(
+      await indexer.upsertSearchFromConversations([], { folderId: '', diskFullGuard: guard }),
+    ).toMatchObject({
+      ok: false,
+      writtenCount: 0,
+      stoppedReason: 'disk_full',
+      error: perRunErr,
+    });
+    expect(await indexer.upsertSearchFromMessages([], { diskFullGuard: guard })).toMatchObject({
+      ok: false,
+      writtenCount: 0,
+      stoppedReason: 'disk_full',
+      error: perRunErr,
+    });
   });
 });
