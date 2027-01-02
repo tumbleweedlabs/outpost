@@ -35,6 +35,7 @@ import {
   createNotesReadThroughStore,
   createStoreCoreBundle,
   createTasksReadThroughStore,
+  upsertDriveSearchItemsTx,
   type CalendarReadThroughStore,
   type DriveReadThroughStore,
   type NotesReadThroughStore,
@@ -2883,7 +2884,8 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       fakeApiClient,
     );
 
-    // Seed all 4 items in cache.db via their read-through stores.
+    // Seed all 4 items in cache.db (keeping Event, Task, and Drive search-row-only so this
+    // test preserves online warm-paint coverage for the search-index fallback path).
     await calendarStore.upsertCachedEventDocuments(
       [
         {
@@ -2910,27 +2912,26 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       ],
       { calendarNameById: { cal_work: 'Work' } },
     );
-    await tasksStore.upsertCachedTasks(
+    await opened.store.withDatabase(async (db) => {
+      await db.run('DELETE FROM calendar_cached_events WHERE event_id = ?', ['evt_warm_1']);
+    });
+    await tasksStore.ingestSearchHits(
       [
         {
-          id: 'tsk_warm_1',
-          task_number: 77,
+          taskId: 'tsk_warm_1',
+          taskNumber: 77,
           ref: 'T-77',
-          column_id: 'col_inbox',
+          columnId: 'col_inbox',
+          columnName: 'Inbox',
           title: 'Cached Task Title',
           description: '',
           priority: 'medium',
-          position: '1',
-          has_recurrence: false,
-          is_blocked: false,
           tags: [],
-          created_at: '2026-12-20T00:00:00Z',
-          updated_at: '2026-12-20T09:00:00Z',
-          version: 1,
-          etag: '"t77"',
+          hasRecurrence: false,
+          isBlocked: false,
         },
       ],
-      { stageMetaById: { col_inbox: { name: 'Inbox' } } },
+      { fenceToken: tasksStore.captureFenceToken() },
     );
     await warmNotesStore.upsertOfflineNotes([
       {
@@ -2949,21 +2950,23 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         modifiedAt: '2026-12-20T09:00:00Z',
       },
     ]);
-    await driveStore.upsertCachedItems([
-      {
-        id: 'drv_warm_1',
-        kind: 'file',
-        name: 'Cached Spec.pdf',
-        path: '/Cached Spec.pdf',
-        mime_type: 'application/pdf',
-        size_bytes: 1024,
-        starred: false,
-        hidden: false,
-        tags: [],
-        modified_at: '2026-12-20T09:00:00Z',
-        write_etag: '"d1"',
-      },
-    ]);
+    await opened.store.withTransaction(async (tx) => {
+      await upsertDriveSearchItemsTx(tx, [
+        {
+          id: 'drv_warm_1',
+          kind: 'file',
+          name: 'Cached Spec.pdf',
+          path: '/Cached Spec.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: 1024,
+          starred: false,
+          hidden: false,
+          tags: [],
+          modified_at: '2026-12-20T09:00:00Z',
+          write_etag: '"d1"',
+        },
+      ]);
+    });
     const unregisterWave2 = registerLazyWave2OverlayRenderers({
       loadCalendarEventDetailPane: async () => ({
         default: ({ eventDocument }) => (

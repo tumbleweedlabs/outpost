@@ -79,10 +79,13 @@ function createCacheDbTestStores(cache: CacheStore) {
     driveStore,
     coordinator,
     dispose: async () => {
-      for (const fn of teardowns) {
-        await Promise.resolve(fn()).catch(() => undefined);
+      try {
+        for (const fn of [...teardowns]) {
+          await Promise.resolve(fn());
+        }
+      } finally {
+        await core.queue.drain();
       }
-      await core.queue.drain();
     },
   };
 }
@@ -989,7 +992,9 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       await firstStarted;
 
       // User trashes note_35 (which is in chunk 2!) while chunk 1 is still in progress.
-      const evictPromise = notesStore.evictNotes(['note_35']);
+      // Disable tombstone fencing here so this test strictly proves FTS-lane FIFO serialization
+      // prevents chunk 2 from resurrecting note_35 (rather than relying on the fence alone).
+      const evictPromise = notesStore.evictNotes(['note_35'], { fence: false });
       releaseFirst();
 
       await Promise.all([bulkWrite, evictPromise]);
