@@ -827,6 +827,7 @@ func (s *Service) prefetchWindowBodies(ctx context.Context, run *accountSyncRun)
 		}
 		if run.shouldYield() {
 			res.hasMore = true
+			res.yielded = true
 			return res, nil
 		}
 		_ = run.conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
@@ -851,6 +852,7 @@ func (s *Service) prefetchWindowBodies(ctx context.Context, run *accountSyncRun)
 		for start := 0; start < len(uids); start += syncBatchSize {
 			if run.shouldYield() {
 				res.hasMore = true
+				res.yielded = true
 				return res, nil
 			}
 			if res.progressMade && time.Since(run.start) >= defaultSyncRunBudget {

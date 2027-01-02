@@ -109,8 +109,13 @@ func (s *Service) syncAccountFolders(
 		return res, err
 	}
 
+	// Yield immediately (even before progressMade) whenever an interactive
+	// caller is waiting: interactive bursts are short and human-driven, so
+	// handing off before LIST/SELECT/batch 0 gives sub-second folder/open
+	// responsiveness without waiting for an unnecessary 50-message batch.
 	if run.shouldYield() {
 		res.hasMore = true
+		res.yielded = true
 		return res, nil
 	}
 
@@ -120,6 +125,7 @@ func (s *Service) syncAccountFolders(
 	}
 	if yielded {
 		res.hasMore = true
+		res.yielded = true
 		return res, nil
 	}
 	folders, err := s.storeListedFolders(ctx, acct, before, listed, serverListed)
@@ -143,6 +149,7 @@ func (s *Service) syncAccountFolders(
 		}
 		if run.shouldYield() {
 			res.hasMore = true
+			res.yielded = true
 			break
 		}
 		if res.progressMade && time.Since(run.start) >= defaultSyncRunBudget {
@@ -151,6 +158,7 @@ func (s *Service) syncAccountFolders(
 		}
 		r, err := s.syncFolder(ctx, run, f)
 		res.progressMade = res.progressMade || r.progressMade
+		res.yielded = res.yielded || r.yielded
 		if err != nil {
 			var imapErr *imap.Error
 			if !inbox && errors.As(err, &imapErr) {
@@ -195,6 +203,7 @@ func (s *Service) syncAccountFolders(
 		r, err := s.prefetchWindowBodies(ctx, run)
 		res.progressMade = res.progressMade || r.progressMade
 		res.hasMore = r.hasMore
+		res.yielded = res.yielded || r.yielded
 		if err != nil {
 			if pubErr := s.publishFolderCounts(context.WithoutCancel(ctx), acct, before); pubErr != nil {
 				slog.Warn("mail counts not published", "account_id", acct.ID, "error", pubErr)
@@ -552,6 +561,7 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 
 	if run.shouldYield() {
 		res.hasMore = true
+		res.yielded = true
 		return res, nil
 	}
 
@@ -588,7 +598,7 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 	hasRules := false
 	fetchAllBodies := false
 	if len(delta.newUIDs) > 0 && isAutoApplyEligibleFolderRole(f.Role) {
-		arrivalFloor, err = inboxArrivalFloor(ctx, s.store.Queries(), ws, f.ID)
+		arrivalFloor, err = inboxArrivalFloorThroughUID(ctx, s.store.Reader(), ws, f.ID, uidValidity, f.LastSyncedUid)
 		if err != nil {
 			return res, err
 		}
@@ -630,6 +640,7 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 	for start := 0; start < len(delta.newUIDs); start += syncBatchSize {
 		if run.shouldYield() {
 			res.hasMore = true
+			res.yielded = true
 			break
 		}
 		if start > 0 && time.Since(run.start) >= defaultSyncRunBudget {

@@ -27,9 +27,12 @@ import (
 //  3. Low: search-archive backfill.
 //
 // Callers record themselves as waiting before blocking so lower-priority
-// holders can yield immediately between work slices:
-//   - BackgroundSync holders yield when any Interactive waiter queues.
-//   - Low holders yield when any Interactive or BackgroundSync waiter queues.
+// holders that opt into yield checks can yield between work slices:
+//   - BackgroundSync leases expose yield signaling when any Interactive waiter
+//     queues; runSyncAccountIMAP checks it between batches and folders (short
+//     background write-backs finish their current operation).
+//   - Low leases expose yield signaling when any Interactive or BackgroundSync
+//     waiter queues; search-archive backfill checks it between work slices.
 //
 // Never take the slot while already holding it for the same account, and
 // never wait on work that needs it while you hold it: that work would wait
@@ -312,13 +315,15 @@ func (c *commandSlot) yieldNotify(holderPriority commandSlotPriority) <-chan str
 }
 
 // heldCommandSlot is a held command slot for one Mail Account whose holder
-// can yield to strictly higher-priority callers between work slices.
+// can check for strictly higher-priority waiters between work slices.
 //
 // Release frees the slot (and stops account-removal tracking when acquired
 // through a dial-slot helper); ShouldYield and YieldCh report when a strictly
 // higher-priority waiter is queued for the same account:
-//   - BackgroundSync holders yield to Interactive waiters.
-//   - Low holders yield to both Interactive and BackgroundSync waiters.
+//   - BackgroundSync leases signal when an Interactive waiter queues
+//     (checked by runSyncAccountIMAP between batches and folders).
+//   - Low leases signal when an Interactive or BackgroundSync waiter queues
+//     (checked by search-archive backfill between slices).
 type heldCommandSlot struct {
 	slot     *commandSlot
 	priority commandSlotPriority

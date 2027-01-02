@@ -42,8 +42,9 @@ func (s *Service) acquireInteractiveDialSlot(ctx context.Context, workspaceID, a
 // acquireBackgroundDialSlot is acquireInteractiveDialSlot for background sync
 // and write-backs (account sync, draft sync, Sent copy). It waits behind
 // interactive callers and ahead of low-priority backfill, and returns a
-// heldCommandSlot handle whose ShouldYield and YieldCh methods trigger as soon
-// as any interactive caller queues for the same account.
+// heldCommandSlot handle whose ShouldYield and YieldCh methods signal when an
+// interactive caller queues for the same account (checked by
+// runSyncAccountIMAP between batches and folders).
 func (s *Service) acquireBackgroundDialSlot(ctx context.Context, workspaceID, accountID string) (context.Context, *heldCommandSlot, error) {
 	opCtx, release, err := s.acquireDialSlotWithPriority(ctx, workspaceID, accountID, commandSlotPriorityBackgroundSync)
 	if err != nil {
