@@ -930,9 +930,9 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       expect(res.mailAffectedThreadIds).toEqual(['thr_wired_multi']);
       expect(await stores.mail.readCachedMessage('msg_wired_del')).toBeNull();
       expect(await stores.mail.readCachedMessage('msg_wired_keep')).not.toBeNull();
-      expect((await stores.mail.readConversation('thr_wired_multi'))?.messages?.map((m) => m.id)).toEqual([
-        'msg_wired_keep',
-      ]);
+      expect(
+        (await stores.mail.readConversation('thr_wired_multi'))?.messages?.map((m) => m.id),
+      ).toEqual(['msg_wired_keep']);
       expect(await stores.search.searchMail('WiredMailDeleteTarget')).toEqual([]);
       expect(await stores.calendar.readEventDetail('evt_wired_del')).toBeNull();
       expect(await stores.search.searchCalendar('WiredCalendarDeleteTarget')).toEqual([]);
@@ -2940,7 +2940,9 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       expect(completedHtmlA.ok).toBe(true);
       expect(completedHtmlA.saved).toBe(true);
       expect(completedHtmlA.location).toBe('legacy');
-      expect(await bundleA.env.cache.getValue('mail:html:usr_alpha:msg_legacy_lane')).not.toBeNull();
+      expect(
+        await bundleA.env.cache.getValue('mail:html:usr_alpha:msg_legacy_lane'),
+      ).not.toBeNull();
       expect(await bundleA.env.cache.getValue('mail:html:usr_beta:msg_legacy_lane')).toBeNull();
 
       // 6. CacheStore rebuild-generation isolation across bundles.
@@ -3181,6 +3183,146 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       betaPrefetchGate.resolve(jsonResponse({ items: [] }));
       await bundleA.env.cleanup();
       await bundleB.env.cleanup();
+    }
+  });
+
+  it('wires registerSessionTeardown drain, backgroundApiClient, getPreferences, and onBackgroundError into stores.mail inside createMobileAppStores (#1788)', async () => {
+    const backgroundPaths: string[] = [];
+    const backgroundErrors: unknown[] = [];
+    const slowPrefetchEntered = createDeferred<void>();
+    const releaseSlowPrefetch = createDeferred<Response>();
+    let holdAccountsPrefetch = false;
+
+    const handleMailRequest = (
+      input: RequestInfo | URL,
+      recordPath?: (pathname: string) => void,
+    ): Promise<Response> => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+      );
+      recordPath?.(url.pathname);
+      if (url.pathname === '/api/v1/mail/accounts') {
+        if (holdAccountsPrefetch) {
+          slowPrefetchEntered.resolve();
+          // Deliberately ignore AbortSignal so teardown MUST await `stores.mail`'s
+          // registered `registerSessionTeardown` drain callback before `storage:close`.
+          return releaseSlowPrefetch.promise;
+        }
+        return Promise.resolve(jsonResponse({ items: [] }));
+      }
+      if (url.pathname === '/api/v1/mail/folders') {
+        return Promise.resolve(jsonResponse({ items: [] }));
+      }
+      if (url.pathname === '/api/v1/mail/views') {
+        return Promise.resolve(jsonResponse({ items: [] }));
+      }
+      if (url.pathname === '/api/v1/mail/follow-ups/counts') {
+        return Promise.resolve(jsonResponse({ due_count: 0, waiting_count: 0 }));
+      }
+      if (url.pathname === '/api/v1/mail/snoozes/counts') {
+        return Promise.resolve(jsonResponse({ conversation_count: 0, message_count: 0 }));
+      }
+      if (url.pathname === '/api/v1/mail/vips') {
+        return Promise.resolve(jsonResponse({ items: [], resolved_emails: [] }));
+      }
+      if (url.pathname === '/api/v1/mail/follow-ups') {
+        return Promise.resolve(
+          jsonResponse({ due: [], due_count: 0, waiting: [], waiting_count: 0 }),
+        );
+      }
+      if (url.pathname === '/api/v1/mail/drafts/view') {
+        return Promise.resolve(
+          jsonResponse({ items: [], has_more: false, next_cursor: null, total_count: 0 }),
+        );
+      }
+      if (url.pathname === '/api/v1/mail/scheduled') {
+        return Promise.resolve(
+          jsonResponse({ items: [], has_more: false, next_cursor: null, total_count: 0 }),
+        );
+      }
+      if (url.pathname === '/api/v1/mail/outbox') {
+        return Promise.resolve(jsonResponse({ items: [] }));
+      }
+      if (url.pathname === '/api/v1/mail/messages') {
+        return Promise.resolve(jsonResponse({ items: [], has_more: false, next_cursor: null }));
+      }
+      if (url.pathname === '/api/v1/mail/conversations') {
+        return Promise.resolve(jsonResponse({ items: [], has_more: false, next_cursor: null }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    };
+
+    const env = await createStoreCoreTestContext({
+      scope: {
+        instanceUrl: 'https://alpha.example.test',
+        familyId: 'fam_alpha',
+        userId: 'usr_alpha',
+      },
+      preferences: {
+        mail_conversation_grouping: false,
+      },
+      fetchImpl: (input) => handleMailRequest(input, (pathname) => backgroundPaths.push(pathname)),
+    });
+
+    const fgGetSpy = jest.spyOn(env.ctx.apiClient, 'GET');
+    const bgGetSpy = jest.spyOn(env.ctx.backgroundApiClient, 'GET');
+    const stores = createMobileAppStores(env.ctx, {
+      onBackgroundError: (error) => {
+        backgroundErrors.push(error);
+      },
+    });
+
+    try {
+      // 1. `backgroundApiClient` + `getPreferences` wiring:
+      //    `prefetchBackground` uses `backgroundApiClient` (never foreground `apiClient`) and
+      //    honors `mail_conversation_grouping: false` by querying flat `/api/v1/mail/messages`
+      //    instead of grouped `/api/v1/mail/conversations`.
+      const prefetchRes = await stores.mail.prefetchBackground({ budget: 'short' });
+      expect(prefetchRes.aborted).toBe(false);
+      expect(bgGetSpy).toHaveBeenCalled();
+      expect(fgGetSpy).not.toHaveBeenCalled();
+      expect(backgroundPaths).toContain('/api/v1/mail/messages');
+      expect(backgroundPaths).not.toContain('/api/v1/mail/conversations');
+
+      // 2. `onBackgroundError` wiring: a non-disk-full SQLite cache write error during a
+      //    Mail store fetch is forwarded to `onBackgroundError`.
+      const transientErr = Object.assign(new Error('SQLITE_IOERR: transient disk error'), {
+        code: 'SQLITE_IOERR',
+      });
+      env.sqlite.failNextTransaction(transientErr);
+      const fetchRes = await stores.mail.fetchAccounts();
+      expect(fetchRes.cacheWrite.status).toBe('failed');
+      expect(backgroundErrors).toContain(transientErr);
+
+      // 3. `registerSessionTeardown` drain wiring: `runSessionTeardown()` MUST block before
+      //    `teardown:done` and `storage:close` until an active Mail background run settles,
+      //    even when the underlying fetch ignores `AbortSignal` until later.
+      holdAccountsPrefetch = true;
+      let slowPrefetchSettled = false;
+      const slowPrefetchPromise = stores.mail
+        .prefetchBackground({ budget: 'short' })
+        .then((res) => {
+          slowPrefetchSettled = true;
+          return res;
+        });
+      await slowPrefetchEntered.promise;
+
+      const teardownPromise = env.runSessionTeardown();
+      await flushMicrotasks(20);
+      expect(slowPrefetchSettled).toBe(false);
+      expect(env.events).toEqual(['teardown:start']);
+
+      releaseSlowPrefetch.resolve(jsonResponse({ items: [] }));
+      await teardownPromise;
+      const slowRes = await slowPrefetchPromise;
+      expect(slowPrefetchSettled).toBe(true);
+      expect(slowRes.aborted).toBe(true);
+      expect(env.events).toEqual(['teardown:start', 'teardown:done', 'storage:close']);
+    } finally {
+      fgGetSpy.mockRestore();
+      bgGetSpy.mockRestore();
+      releaseSlowPrefetch.resolve(jsonResponse({ items: [] }));
+      await env.cleanup();
     }
   });
 });

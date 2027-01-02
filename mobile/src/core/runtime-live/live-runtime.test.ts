@@ -1,10 +1,7 @@
 import { createOutpostClient } from '@outpost/api-client';
 
 import { createSessionMetadataStore } from '../../auth/wipe';
-import type {
-  CalendarEventDocument,
-  CalendarEventResource,
-} from '../../calendar-primitives/types';
+import type { CalendarEventDocument, CalendarEventResource } from '../../calendar-primitives/types';
 import type { ContactDetail } from '../../contacts';
 import type { MailConversation, MailMessageDetail } from '../../mail/domain';
 import { BACKGROUND_TASK_RESULT } from '../../queue/background-mail-send';
