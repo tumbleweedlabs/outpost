@@ -812,19 +812,18 @@ function createLiveWarmupRunners(
     mail: async ({ signal }) => {
       const { runMailBackgroundPrefetch } = loadMailBackgroundPrefetch();
       const res = await runMailBackgroundPrefetch({
-        apiClient: ctx.backgroundApiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
-        instanceUrl: ctx.scope.instanceUrl,
-        getAccessToken: ctx.getAccessToken,
-        fetchImpl: ctx.fetchImpl,
-        protocolRevision: ctx.protocolRevision,
         capabilities: ctx.getCapabilities(),
         budget: 'short',
         signal,
       });
       return {
-        ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+        ok:
+          !res.aborted &&
+          !res.staleGeneration &&
+          !res.stoppedOnDiskFull &&
+          res.failedSteps.length === 0,
         stoppedOnDiskFull: res.stoppedOnDiskFull,
       };
     },
@@ -995,19 +994,12 @@ async function createLiveBackgroundReadPrefetchSteps(
           : undefined,
     }),
     prefetchMail: createMailBackgroundPrefetchRunner({
-      apiClient: ctx.apiClient,
-      cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
-      instanceUrl: ctx.instanceUrl,
-      getAccessToken: ctx.getAccessToken,
-      fetchImpl: ctx.fetchImpl,
-      protocolRevision: ctx.protocolRevision,
       capabilities: ctx.capabilities,
       onPersistQueryKey: ctx.onPersistQueryKey,
     }),
     fetcherFor: createBackgroundPrefetchFetchers({
-      apiClient: ctx.apiClient,
-      cacheStore: ctx.cacheStore,
       stores: ctx.stores,
       queryClient: ctx.queryClient,
       capabilities: ctx.capabilities,
@@ -1020,7 +1012,22 @@ async function runLiveVisiblePushWarmPrefetch(
 ): Promise<RuntimeVisiblePushWarmOutcome> {
   const { runVisiblePushWarmPrefetch } = loadVisiblePushWarm();
   return runVisiblePushWarmPrefetch({
-    ...ctx,
+    eventType: ctx.eventType,
+    reference: ctx.reference,
+    apiClient: ctx.apiClient,
+    cacheStore: ctx.cacheStore,
+    stores: ctx.stores,
+    queryClient: ctx.queryClient,
+    capabilities: ctx.capabilities,
+    timezone: ctx.timezone,
+    isGrouped: ctx.isGrouped,
+    signal: ctx.signal,
+    now: ctx.now,
+    diskFullGuard: ctx.diskFullGuard,
+    isForeground: ctx.isForeground,
+    onPersistQueryKey: ctx.onPersistQueryKey,
+    onAppTooOld: ctx.onAppTooOld,
+    reconcileHeadlessPillarDelta: ctx.reconcileHeadlessPillarDelta,
     ...(ctx.runDeltaCatchUp
       ? {
           runDeltaCatchUp: async () => (await ctx.runDeltaCatchUp!()) as DeltaCatchUpResult | void,
@@ -1033,11 +1040,10 @@ async function reconcileLivePillarCacheChange(
   ctx: RuntimePillarCacheReconcileContext,
 ): Promise<boolean | void> {
   // All 6 Apps reconcile local SQLite caches once per delta batch via
-  // `ctx.stores.reconcileSyncChanges` (Phase 1 atomic FTS5 + Drive<->Notes
-  // folder-path lookup + `recent_opened_items` cascade, followed by Phase 2
-  // injected legacy bulk reconcilers under `SYNC_RECONCILE_LANE_KEY`,
-  // `expectedGeneration`, `diskFullGuard`, and `signal`). Running per-change
-  // Calendar/Contacts/Drive bulk reconcilers here would race
+  // `ctx.stores.reconcileSyncChanges` (Phase 1 atomic store delegates + FTS5 +
+  // Drive<->Notes folder-path lookup + `recent_opened_items` cascade under
+  // `SYNC_RECONCILE_LANE_KEY`, `expectedGeneration`, `diskFullGuard`, and
+  // `signal`). Running per-change reconcilers here would race
   // `stores.reconcileSyncChanges` and evict Drive folder rows before
   // `evictDriveAndNoteSubtreeInTx` looks up their folder path.
   //
@@ -1059,6 +1065,9 @@ async function runLiveInactiveTabPillarRefresh(
       const threadIds: string[] = [];
       const messageIds: string[] = [];
       for (const change of ctx.changes) {
+        if (change.op.trim().toLowerCase() === 'delete') {
+          continue;
+        }
         const resourceType = change.resource_type.trim().toLowerCase();
         const resourceId = change.resource_id.trim();
         if (!resourceId) {
@@ -1072,13 +1081,8 @@ async function runLiveInactiveTabPillarRefresh(
       }
       const { runMailBackgroundPrefetch } = loadMailBackgroundPrefetch();
       await runMailBackgroundPrefetch({
-        apiClient: ctx.apiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
-        instanceUrl: ctx.instanceUrl,
-        getAccessToken: ctx.getAccessToken,
-        fetchImpl: ctx.fetchImpl,
-        protocolRevision: ctx.protocolRevision,
         capabilities: ctx.capabilities,
         budget: 'short',
         signal: ctx.signal,

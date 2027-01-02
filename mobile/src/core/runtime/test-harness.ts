@@ -54,6 +54,7 @@ import type { StorageRootPaths } from '../../storage/paths';
 import type { CalendarReadThroughStore } from '../../stores/calendar';
 import type { ContactsReadThroughStore } from '../../stores/contacts';
 import type { DriveReadThroughStore } from '../../stores/drive';
+import type { MailReadThroughStore } from '../../stores/mail';
 import type { NotesReadThroughStore } from '../../stores/notes';
 import { buildFts5MatchQuery, type OfflineSearchStore } from '../../stores/search';
 import type { TasksReadThroughStore } from '../../stores/tasks';
@@ -88,8 +89,8 @@ import type {
 
 /**
  * Partial overrides accepted by `createTestMobileAppStores` so tests can replace
- * individual store methods or attach optional per-App store stubs while keeping
- * every required `MobileAppStores` contract member populated.
+ * individual store methods while keeping every required `MobileAppStores`
+ * contract member populated.
  */
 export interface TestMobileAppStoresOverrides {
   readonly search?: Partial<OfflineSearchStore>;
@@ -98,15 +99,15 @@ export interface TestMobileAppStoresOverrides {
   readonly contacts?: Partial<ContactsReadThroughStore>;
   readonly drive?: Partial<DriveReadThroughStore>;
   readonly notes?: Partial<NotesReadThroughStore>;
+  readonly mail?: Partial<MailReadThroughStore>;
   readonly reconcileSyncChanges?: MobileAppStores['reconcileSyncChanges'];
   readonly markSyncTombstones?: MobileAppStores['markSyncTombstones'];
-  readonly mail?: unknown;
 }
 
 /**
  * Builds a complete, deterministic, React-free `MobileAppStores` test double
  * with safe no-op/empty defaults for `search`, `calendar`, `tasks`, `contacts`,
- * `drive`, `notes`, `reconcileSyncChanges`, and `markSyncTombstones`.
+ * `drive`, `notes`, `mail`, `reconcileSyncChanges`, and `markSyncTombstones`.
  *
  * Returned store objects are frozen (`Object.freeze`); pass `jest.fn()` via
  * `overrides` instead of calling `jest.spyOn(...)` on them.
@@ -894,6 +895,355 @@ export function createTestMobileAppStores(
     ...overrides.notes,
   });
 
+  const makeEmptyMailCacheWrite = () => ({
+    status: 'committed' as const,
+    committed: true,
+    writtenCount: 0,
+    skippedFencedCount: 0,
+    skippedStaleCount: 0,
+  });
+  const makeEmptyMailMetadataWrite = () => ({
+    ok: true,
+    written: false,
+    skippedStale: false,
+    stoppedReason: null,
+  });
+  const defaultMail: MailReadThroughStore = {
+    captureFenceToken: () => {
+      const token = nextFenceToken;
+      nextFenceToken += 1;
+      return token;
+    },
+    captureGeneration: () => 0,
+
+    // 10 metadata readers & writers
+    readAccounts: async () => null,
+    writeAccounts: async () => makeEmptyMailMetadataWrite(),
+    readFolders: async () => null,
+    writeFolders: async () => makeEmptyMailMetadataWrite(),
+    readViews: async () => null,
+    writeViews: async () => makeEmptyMailMetadataWrite(),
+    readFollowUpCounts: async () => null,
+    writeFollowUpCounts: async () => makeEmptyMailMetadataWrite(),
+    readSnoozeCounts: async () => null,
+    writeSnoozeCounts: async () => makeEmptyMailMetadataWrite(),
+    readVips: async () => null,
+    writeVips: async () => makeEmptyMailMetadataWrite(),
+    readFollowUps: async () => null,
+    writeFollowUps: async () => makeEmptyMailMetadataWrite(),
+    readDraftsView: async () => null,
+    writeDraftsView: async () => makeEmptyMailMetadataWrite(),
+    readScheduled: async () => null,
+    writeScheduled: async () => makeEmptyMailMetadataWrite(),
+    readOutbox: async () => null,
+    writeOutbox: async () => makeEmptyMailMetadataWrite(),
+
+    // 10 metadata fetchers
+    fetchAccounts: async () => ({
+      data: [],
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchFolders: async () => ({
+      data: [],
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchViews: async () => ({
+      data: [],
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchFollowUpCounts: async () => ({
+      data: { due_count: 0, waiting_count: 0 },
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchSnoozeCounts: async () => ({
+      data: { conversation_count: 0, message_count: 0 },
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchVips: async () => ({
+      data: { items: [], resolved_emails: [] },
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchFollowUps: async () => ({
+      data: { due: [], due_count: 0, waiting: [], waiting_count: 0 },
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchDraftsView: async () => ({
+      data: { items: [], has_more: false, next_cursor: null, total_count: 0 },
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchScheduled: async () => ({
+      data: { items: [], has_more: false, next_cursor: null, total_count: 0 },
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchOutbox: async () => ({
+      data: [],
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+
+    // Instant frame-1 local readers
+    readListPage: async () => ({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      totalCount: 0,
+    }),
+    listCachedConversations: async () => [],
+    listCachedMessages: async () => [],
+    readCachedConversation: async () => null,
+    readCachedMessage: async () => null,
+    readConversation: async () => null,
+    readMessageDetail: async () => null,
+    readMessagesByThread: async () => [],
+    readSafeHtml: async () => null,
+
+    // Instance fetch-and-cache operations
+    fetchListPage: async () => ({
+      page: {
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+        totalCount: 0,
+      },
+      latestSeq: null,
+      fromCache: false,
+      cacheWrite: makeEmptyMailCacheWrite(),
+    }),
+    fetchConversation: async ({ threadId }) => {
+      throw new Error(
+        `Unexpected mail.fetchConversation(${threadId}) call on createTestMobileAppStores (provide mail.fetchConversation override)`,
+      );
+    },
+    fetchMessageDetail: async ({ messageId }) => {
+      throw new Error(
+        `Unexpected mail.fetchMessageDetail(${messageId}) call on createTestMobileAppStores (provide mail.fetchMessageDetail override)`,
+      );
+    },
+    fetchMessageHtml: async ({ messageId }) => {
+      throw new Error(
+        `Unexpected mail.fetchMessageHtml(${messageId}) call on createTestMobileAppStores (provide mail.fetchMessageHtml override)`,
+      );
+    },
+
+    // Local projections, safe-HTML lifecycle, link reconciliation, pruning & evictions
+    upsertConversations: async () => ({
+      ok: true,
+      writtenCount: 0,
+      skippedFencedCount: 0,
+      skippedStaleCount: 0,
+      chunksCommitted: 0,
+      stoppedReason: null,
+    }),
+    upsertMessages: async () => ({
+      ok: true,
+      writtenCount: 0,
+      skippedFencedCount: 0,
+      skippedStaleCount: 0,
+      chunksCommitted: 0,
+      stoppedReason: null,
+      migratedLegacyHtmlCount: 0,
+      clearedLegacyHtmlCount: 0,
+    }),
+    saveSafeHtml: async () => ({
+      ok: true,
+      saved: false,
+      location: null,
+      rejectedReason: null,
+      stoppedReason: null,
+    }),
+    reconcileFolderLinks: async () => ({
+      ok: true,
+      removedLinks: 0,
+      skippedFenced: false,
+      skippedStale: false,
+      stoppedReason: null,
+    }),
+    reconcileConversationViewLinks: async () => ({
+      ok: true,
+      removedLinks: 0,
+      skippedFenced: false,
+      skippedStale: false,
+      stoppedReason: null,
+    }),
+    reconcileMessageViewLinks: async () => ({
+      ok: true,
+      removedLinks: 0,
+      skippedFenced: false,
+      skippedStale: false,
+      stoppedReason: null,
+    }),
+    pruneBefore: async () => ({
+      ok: true,
+      deletedMessages: 0,
+      deletedConversations: 0,
+      deletedLegacyHtmlKeys: 0,
+      sweptOrphanLegacyHtmlKeys: 0,
+      stoppedReason: null,
+    }),
+    sweepOrphanedLegacyMailHtml: async () => ({
+      ok: true,
+      sweptKeys: 0,
+      stoppedReason: null,
+    }),
+    evictConversations: async () => ({
+      ok: true,
+      deletedConversations: 0,
+      recentItemsRemoved: 0,
+      deletedLegacyHtmlKeys: 0,
+      affectedMessageIds: [],
+      stoppedReason: null,
+    }),
+    evictMessages: async () => ({
+      ok: true,
+      deletedMessages: 0,
+      searchDeleted: 0,
+      recentItemsRemoved: 0,
+      deletedLegacyHtmlKeys: 0,
+      stoppedReason: null,
+    }),
+    evictByThread: async () => ({
+      ok: true,
+      deletedConversations: 0,
+      deletedMessages: 0,
+      searchDeleted: 0,
+      recentItemsRemoved: 0,
+      deletedLegacyHtmlKeys: 0,
+      affectedMessageIds: [],
+      stoppedReason: null,
+    }),
+    evictByFolder: async () => ({
+      ok: true,
+      deletedConversations: 0,
+      survivingConversations: 0,
+      deletedMessages: 0,
+      searchDeleted: 0,
+      recentItemsRemoved: 0,
+      deletedLegacyHtmlKeys: 0,
+      deletedThreadIds: [],
+      survivingThreadIds: [],
+      affectedMessageIds: [],
+      stoppedReason: null,
+    }),
+    evictByAccount: async () => ({
+      ok: true,
+      deletedConversations: 0,
+      deletedMessages: 0,
+      searchDeleted: 0,
+      recentItemsRemoved: 0,
+      deletedLegacyHtmlKeys: 0,
+      affectedThreadIds: [],
+      affectedMessageIds: [],
+      stoppedReason: null,
+    }),
+
+    // FTS5 search indexing
+    upsertSearchItems: async () => ({
+      ok: true,
+      writtenCount: 0,
+      skippedFencedCount: 0,
+      skippedStaleCount: 0,
+      evictedByCapCount: 0,
+      chunksCommitted: 0,
+      stoppedReason: null,
+    }),
+    upsertSearchFromConversations: async () => ({
+      ok: true,
+      writtenCount: 0,
+      skippedFencedCount: 0,
+      skippedStaleCount: 0,
+      evictedByCapCount: 0,
+      chunksCommitted: 0,
+      stoppedReason: null,
+    }),
+    upsertSearchFromMessages: async () => ({
+      ok: true,
+      writtenCount: 0,
+      skippedFencedCount: 0,
+      skippedStaleCount: 0,
+      evictedByCapCount: 0,
+      chunksCommitted: 0,
+      stoppedReason: null,
+    }),
+
+    // Phase 1 sync reconciliation delegate
+    reconcileSyncChanges: async () => undefined,
+
+    // Background prefetch & visible-push warming
+    prefetchBackground: async (options) => ({
+      budget: options?.budget ?? 'full',
+      accountsProcessed: 0,
+      foldersScanned: 0,
+      mailViewsPrefetched: 0,
+      conversationsCached: 0,
+      messagesCached: 0,
+      safeHtmlCached: 0,
+      skippedUnsafeHtmlCount: 0,
+      prunedConversations: 0,
+      prunedMessages: 0,
+      sweptOrphanLegacyHtmlKeys: 0,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      staleGeneration: false,
+      failedSteps: [],
+    }),
+    warmNewMailPush: async (options) => ({
+      status: 'completed',
+      reference: options.reference,
+      resolvedMessageId: null,
+      resolvedThreadId: null,
+      notificationResolved: false,
+      inboxSynced: false,
+      conversationsCached: 0,
+      messagesCached: 0,
+      safeHtmlCached: 0,
+      skippedUnsafeHtmlCount: 0,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      staleGeneration: false,
+      failedSteps: [],
+    }),
+    warmFollowUpPush: async (options) => ({
+      status: 'completed',
+      reference: options.reference,
+      resolvedFollowUpId: null,
+      resolvedMessageId: null,
+      resolvedThreadId: null,
+      notificationResolved: false,
+      followUpsSynced: false,
+      conversationsCached: 0,
+      messagesCached: 0,
+      safeHtmlCached: 0,
+      skippedUnsafeHtmlCount: 0,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      staleGeneration: false,
+      failedSteps: [],
+    }),
+  };
+  const mail: MailReadThroughStore = Object.freeze({
+    ...defaultMail,
+    ...overrides.mail,
+  });
+
   const reconcileSyncChanges: MobileAppStores['reconcileSyncChanges'] =
     overrides.reconcileSyncChanges ??
     (async () => ({
@@ -932,9 +1282,9 @@ export function createTestMobileAppStores(
     contacts,
     drive,
     notes,
+    mail,
     reconcileSyncChanges,
     markSyncTombstones,
-    ...(overrides.mail !== undefined ? { mail: overrides.mail } : {}),
   });
 }
 

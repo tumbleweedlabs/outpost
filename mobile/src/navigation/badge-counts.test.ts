@@ -7,6 +7,7 @@ import { AppState, Text, type AppStateStatus } from 'react-native';
 import {
   invalidateQueriesForChanges,
   invalidateQueriesForOperationalEvent,
+  type SyncReconcileStores,
 } from '../sync/invalidation';
 import {
   SHELL_BADGE_QUERY_KEYS,
@@ -20,6 +21,32 @@ import {
   useShellBadgeCounts,
   type UseShellBadgeCountsOptions,
 } from './badge-counts';
+
+function createNoopReconcileStores(): SyncReconcileStores {
+  return {
+    markSyncTombstones: () => ({
+      markEpoch: 1,
+      markedCount: 0,
+      notifiedDriveIds: new Set<string>(),
+      alreadyMarked: true,
+    }),
+    reconcileSyncChanges: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      processedCount: 0,
+      chunksCommitted: 0,
+      mailEvicted: 0,
+      contactsEvicted: 0,
+      calendarEvicted: 0,
+      tasksEvicted: 0,
+      notesEvicted: 0,
+      driveEvicted: 0,
+      recentItemsRemoved: 0,
+      mailAffectedThreadIds: [],
+    }),
+  };
+}
 
 describe('badge-counts pure helpers', () => {
   describe('resolveShellBadgeMode', () => {
@@ -303,18 +330,24 @@ describe('useShellBadgeCounts hook, sync invalidation & local midnight rollover'
       });
 
       // Delta sync task change refreshes Tasks due count via ['tasks'] invalidation.
+      const reconcileStores = createNoopReconcileStores();
       tasksToday = 7;
       await act(async () => {
-        await invalidateQueriesForChanges(queryClient, [
-          {
-            seq: 10,
-            pillar: 'tasks',
-            resource_type: 'task',
-            resource_id: 'tsk_1',
-            op: 'upsert',
-            changed_at: '2026-12-20T12:01:00Z',
-          },
-        ]);
+        await invalidateQueriesForChanges(
+          queryClient,
+          [
+            {
+              seq: 10,
+              pillar: 'tasks',
+              resource_type: 'task',
+              resource_id: 'tsk_1',
+              op: 'upsert',
+              changed_at: '2026-12-20T12:01:00Z',
+            },
+          ],
+          undefined,
+          { stores: reconcileStores },
+        );
       });
       await waitFor(() => {
         expect(screen.getByTestId('badge-probe').props.children).toBe('count|11|7|2026-12-20');
@@ -323,16 +356,21 @@ describe('useShellBadgeCounts hook, sync invalidation & local midnight rollover'
       // Delta sync preference change updates badge_mode via ['me', 'preferences'] invalidation.
       badgeMode = 'dot';
       await act(async () => {
-        await invalidateQueriesForChanges(queryClient, [
-          {
-            seq: 11,
-            pillar: 'settings',
-            resource_type: 'preferences',
-            resource_id: 'usr_1',
-            op: 'upsert',
-            changed_at: '2026-12-20T12:02:00Z',
-          },
-        ]);
+        await invalidateQueriesForChanges(
+          queryClient,
+          [
+            {
+              seq: 11,
+              pillar: 'settings',
+              resource_type: 'preferences',
+              resource_id: 'usr_1',
+              op: 'upsert',
+              changed_at: '2026-12-20T12:02:00Z',
+            },
+          ],
+          undefined,
+          { stores: reconcileStores },
+        );
       });
       await waitFor(() => {
         expect(screen.getByTestId('badge-probe').props.children).toBe('dot|11|7|2026-12-20');

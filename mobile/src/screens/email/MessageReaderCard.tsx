@@ -17,20 +17,14 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '@/auth/capabilities';
+import type { CapabilitySource } from '@/auth/capabilities';
 import type { CalendarDateTimePreferences, CalendarResource } from '@/calendar-primitives';
-import { useSeedQueryFromCache } from '@/core';
-import {
-  MailHtmlReader,
-  createMailHtmlOfflineCache,
-  fetchAndPrepareMailHtml,
-  prepareMailHtmlDocument,
-  type MailMessageHtmlResource,
-  type PreparedMailHtml,
-} from '@/mail';
+import { useOptionalActiveWorkspace } from '@/core';
+import { MailHtmlReader } from '@/mail';
 import { openComposer, parseMailtoUrl, useOpenExternalLink } from '@/navigation';
 import type { PendingChangesEngine } from '@/queue';
 import type { CacheStore } from '@/storage';
+import type { MailReadThroughStore } from '@/stores';
 import {
   PersonAvatar,
   SwipeDismissSheet,
@@ -43,11 +37,9 @@ import { AttachmentBar } from './AttachmentBar';
 import { InviteCard } from './InviteCard';
 import {
   MAIL_QUERY_KEYS,
-  fetchMailMessageDetail,
   formatEmailTimestamp,
   invalidateMailSenderPhotos,
   normalizeSenderEmail,
-  readCachedMailMessageDetail,
   resolveRowAvatar,
   type MailActiveFollowUp,
   type MailAddress,
@@ -57,6 +49,7 @@ import {
   type MailMessageUnsubscribe,
   type SenderPhotoRecord,
 } from './mail-queries';
+import { useMailMessageDetailQuery, useMailMessageHtmlQuery } from './use-mail-queries';
 
 const UNSUBSCRIBE_UNDO_DELAY_MS = 5000;
 const DAY_MS = 86_400_000;
@@ -148,6 +141,7 @@ export interface MessageReaderCardProps {
   readonly apiClient?: OutpostApiClient | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly cacheStore?: CacheStore | null;
+  readonly mailStore?: MailReadThroughStore | null;
   readonly workspaceId?: string;
   readonly instanceUrl?: string | null;
   readonly getAccessToken?: () => Promise<string | null>;
@@ -194,6 +188,7 @@ export function MessageReaderCard({
   apiClient,
   queueEngine,
   cacheStore,
+  mailStore: explicitMailStore,
   workspaceId = 'default',
   instanceUrl,
   getAccessToken,
@@ -207,6 +202,9 @@ export function MessageReaderCard({
   now,
   testID,
 }: MessageReaderCardProps) {
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const mailStore =
+    explicitMailStore !== undefined ? explicitMailStore : (activeWorkspace?.stores?.mail ?? null);
   const { theme, colorScheme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
   const isDark = colorScheme === 'dark';
@@ -249,49 +247,22 @@ export function MessageReaderCard({
     };
   }, []);
 
-  const offlineHtmlCache = useMemo(
-    () => (cacheStore ? createMailHtmlOfflineCache(cacheStore) : null),
-    [cacheStore],
-  );
-
-  // Seed message detail from `cache.db` immediately even while online (`{ updatedAt: 0 }`)
-  // so expanded messages paint from SQLite without waiting on HTTP and reconcile quietly (#1402).
-  useSeedQueryFromCache<MailMessageDetail | null>({
-    enabled: expanded && !initialDetail && Boolean(messageId) && Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.message(messageId),
+  // Fetch full message detail when expanded (SQLite-first online & offline via stores.mail unless preloaded via initialDetail)
+  const detailQuery = useMailMessageDetailQuery({
+    messageId,
+    apiClient: apiClient ?? null,
+    mailStore,
     queryClient,
-    read: () => readCachedMailMessageDetail(cacheStore, messageId),
-  });
-
-  // Fetch full message detail when expanded (SQLite-first online & offline unless preloaded via initialDetail)
-  const detailQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.message(messageId),
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: expanded && !initialDetail && (Boolean(apiClient) || Boolean(cacheStore)),
+    capabilities,
+    isOffline,
     staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      const result = await fetchMailMessageDetail(apiClient, {
-        messageId,
-        signal,
-        cacheStore,
-        isOffline,
-        capabilities,
-      });
-      if (!result && isOffline) {
-        return (
-          queryClient.getQueryData<MailMessageDetail | null>(MAIL_QUERY_KEYS.message(messageId)) ??
-          null
-        );
-      }
-      return result;
-    },
+    enabled: expanded && !initialDetail && Boolean(messageId),
   });
 
   const detail: MailMessageDetail | null = initialDetail ?? detailQuery.data ?? null;
 
-  // Fetch prepared HTML document: paint cached `load_remote=false` safe HTML on frame 1
-  // online AND offline (preserving ADR-0034 invariants) and upgrade smoothly when remote
+  // Fetch prepared HTML document via stores.mail: paint cached `load_remote=false` safe HTML on
+  // frame 1 online AND offline (preserving ADR-0034 invariants) and upgrade smoothly when remote
   // images are enabled without unmounting `MailHtmlReader` or collapsing its height (#1403).
   const hasHtml = detail?.has_html ?? summary?.has_html ?? false;
   const mayHaveHtml = detail
@@ -299,160 +270,32 @@ export function MessageReaderCard({
     : summary
       ? Boolean(summary.has_html)
       : true;
-  const effectiveLoadRemote = !isOffline && loadRemote;
-  const hasLiveHtmlTransport = Boolean(apiClient) || Boolean(instanceUrl && getAccessToken);
-  const supportsInlineCid = useMemo(
-    () => hasCapability(capabilities, MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID),
-    [capabilities],
-  );
+  const accountId = detail?.account_id ?? summary?.account_id ?? '';
+  const folderId = detail?.folder_id ?? summary?.folder_id ?? '';
+  const threadId = detail?.thread_id ?? summary?.thread_id ?? '';
 
-  useSeedQueryFromCache<PreparedMailHtml | null>({
-    enabled: expanded && mayHaveHtml && Boolean(messageId) && Boolean(offlineHtmlCache),
-    queryKey: MAIL_QUERY_KEYS.messageHtml(messageId, false),
-    queryClient,
-    seedVersion: workspaceId,
-    read: () => offlineHtmlCache!.read(workspaceId, messageId),
-  });
-
-  const fetchLiveMailHtml = useCallback(
-    async (
-      requestLoadRemote: boolean,
-      signal?: AbortSignal,
-    ): Promise<{
-      readonly doc: PreparedMailHtml | null;
-      readonly notFound: boolean;
-      readonly hasUnresolvedInlineImages: boolean;
-    }> => {
-      const resolvedInstanceUrl = instanceUrl || 'https://outpost.local';
-      let prepared: PreparedMailHtml | null = null;
-      let hasUnresolvedInlineImages = false;
-
-      if (instanceUrl && getAccessToken) {
-        const token = await getAccessToken();
-        if (token) {
-          try {
-            prepared = await fetchAndPrepareMailHtml({
-              instanceUrl,
-              messageId,
-              accessToken: token,
-              loadRemote: requestLoadRemote,
-              inlineCid: supportsInlineCid,
-              signal,
-              fetchImpl,
-            });
-          } catch {
-            // Fall through to apiClient below if direct fetch unavailable in test environments.
-            prepared = null;
-          }
-        }
-      }
-
-      if (!prepared && apiClient) {
-        const query: { load_remote?: boolean; inline_cid?: boolean } = {};
-        if (requestLoadRemote) {
-          query.load_remote = true;
-        }
-        if (supportsInlineCid) {
-          query.inline_cid = true;
-        }
-        const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
-          signal,
-          params: {
-            path: { id: messageId },
-            ...(Object.keys(query).length > 0 ? { query } : {}),
-          },
-        });
-        if (res.response.status === 404) {
-          return { doc: null, notFound: true, hasUnresolvedInlineImages: false };
-        }
-        if (res.response.ok && res.data) {
-          const rawDoc = res.data as unknown as MailMessageHtmlResource;
-          const inlineImages = rawDoc.inline_images ?? [];
-          hasUnresolvedInlineImages = inlineImages.length > 0;
-          prepared = prepareMailHtmlDocument(
-            {
-              ...rawDoc,
-              inline_images: inlineImages,
-            },
-            { instanceUrl: resolvedInstanceUrl },
-          );
-        }
-      }
-
-      return { doc: prepared, notFound: false, hasUnresolvedInlineImages };
-    },
-    [apiClient, fetchImpl, getAccessToken, instanceUrl, messageId, supportsInlineCid],
-  );
-
-  const blockedHtmlQuery = useQuery<PreparedMailHtml | null>({
-    queryKey: MAIL_QUERY_KEYS.messageHtml(messageId, false),
-    // Offline it reads the on-device HTML cache, so it must run while TanStack is offline.
-    networkMode: 'always',
-    enabled:
-      expanded &&
-      hasHtml &&
-      !effectiveLoadRemote &&
-      (hasLiveHtmlTransport || Boolean(offlineHtmlCache)),
-    staleTime: 300_000,
-    queryFn: async ({ signal }) => {
-      if (isOffline || !hasLiveHtmlTransport) {
-        if (offlineHtmlCache) {
-          return offlineHtmlCache.read(workspaceId, messageId);
-        }
-        return null;
-      }
-
-      const {
-        doc: prepared,
-        notFound,
-        hasUnresolvedInlineImages,
-      } = await fetchLiveMailHtml(false, signal);
-
-      if (notFound) {
-        return null;
-      }
-      if (!prepared) {
-        // Throw on non-404 failures so any seeded cached safe HTML remains on screen
-        // without caching the failure as a fresh 5-minute success.
-        throw new Error('Failed to load message HTML');
-      }
-
-      // ADR-0034: strictly cache ONLY load_remote=false prepared HTML, and never overwrite
-      // a complete cached document with an apiClient fallback missing inline images.
-      if (offlineHtmlCache && !hasUnresolvedInlineImages) {
-        await offlineHtmlCache.save(workspaceId, prepared, {
-          loadRemoteRequested: false,
-        });
-      }
-
-      return prepared;
-    },
-  });
-
-  const remoteHtmlQuery = useQuery<PreparedMailHtml | null>({
-    queryKey: MAIL_QUERY_KEYS.messageHtml(messageId, true),
-    networkMode: 'always',
-    enabled: expanded && hasHtml && effectiveLoadRemote && hasLiveHtmlTransport,
-    staleTime: 60_000,
-    queryFn: async ({ signal }) => {
-      const { doc: prepared, notFound } = await fetchLiveMailHtml(true, signal);
-      if (notFound) {
-        return null;
-      }
-      if (!prepared) {
-        throw new Error('Failed to load message HTML with remote images');
-      }
-      // ADR-0034: NEVER persist load_remote=true HTML into offlineHtmlCache.
-      return prepared;
-    },
-  });
+  const { blockedHtmlQuery, remoteHtmlQuery, activeHtmlQuery, preparedHtml, effectiveLoadRemote } =
+    useMailMessageHtmlQuery({
+      messageId,
+      hasHtml,
+      mayHaveHtml,
+      loadRemote,
+      threadId: threadId || null,
+      folderId: folderId || null,
+      accountId: accountId || null,
+      workspaceId,
+      apiClient: apiClient ?? null,
+      mailStore,
+      queryClient,
+      capabilities,
+      instanceUrl,
+      getAccessToken,
+      fetchImpl,
+      isOffline,
+      enabled: expanded,
+    });
 
   const refetchRemoteHtml = remoteHtmlQuery.refetch;
-
-  const preparedHtml = effectiveLoadRemote
-    ? (remoteHtmlQuery.data ?? blockedHtmlQuery.data ?? null)
-    : (blockedHtmlQuery.data ?? null);
-  const activeHtmlQuery = effectiveLoadRemote ? remoteHtmlQuery : blockedHtmlQuery;
 
   useEffect(() => {
     onPreparedHtmlChange?.(messageId, preparedHtml?.html ?? null);
@@ -487,8 +330,6 @@ export function MessageReaderCard({
   const subject = detail?.subject ?? summary?.subject ?? '(No subject)';
   const receivedAt = detail?.received_at ?? summary?.received_at ?? '';
   const snippet = detail?.snippet ?? summary?.snippet ?? '';
-  const accountId = detail?.account_id ?? summary?.account_id ?? '';
-  const threadId = detail?.thread_id ?? summary?.thread_id ?? '';
   const hasAttachments = detail?.has_attachments ?? summary?.has_attachments ?? false;
 
   const senderName = fromAddress?.name?.trim() || fromAddress?.address || '(Unknown sender)';

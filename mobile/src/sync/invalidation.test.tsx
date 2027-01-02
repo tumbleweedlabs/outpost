@@ -8,16 +8,15 @@ import { act, render, screen, waitFor } from '@testing-library/react-native';
 import { Text } from 'react-native';
 
 import { AuthorizedImage, clearAuthorizedImageCache } from '@/core';
-import { DEFAULT_APP_PREFERENCES } from '@/core/runtime/app-stores';
-import { MAIL_QUERY_KEYS } from '@/screens/email/mail-queries';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
+import { MAIL_QUERY_KEYS } from '@/mail/domain';
 import { SEARCH_QUERY_KEYS } from '@/screens/search/search-query';
 import {
   createDiskFullGuard,
-  getCachedMailConversation,
-  getCachedMailMessage,
+  listRecentOpenedItems,
   openCacheDatabase,
-  upsertCachedMailConversations,
-  upsertCachedMailMessages,
+  recordRecentOpenedItem,
+  type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { createMobileAppStores, type NotesReadThroughStore } from '@/stores';
@@ -29,6 +28,7 @@ import {
   createInactiveTabInvalidationRegistry,
   createMailCacheInvalidationRegistry,
   createNotesHydratorInvalidationRegistry,
+  createPreferencesInvalidationRegistry,
   createPushDeviceInvalidationRegistry,
   defaultQueryKeysForChange,
   getFocusedTabPillar,
@@ -39,14 +39,77 @@ import {
   invalidateQueriesForOperationalEvent,
   isPushDeviceSyncChange,
   isTabFocused,
-  reconcileMailBulkCacheForSyncChanges,
   refetchInvalidatedQueriesForPillar,
   resetTabFocusState,
   setPillarSurfaceVisible,
   setTabFocused,
   subscribeTabFocusChange,
   type SyncPillarInvalidationRegistry,
+  type SyncReconcileStores,
 } from './invalidation';
+
+function createNoopReconcileStores(): SyncReconcileStores {
+  return {
+    markSyncTombstones: () => ({
+      markEpoch: 1,
+      markedCount: 0,
+      notifiedDriveIds: new Set<string>(),
+      alreadyMarked: true,
+    }),
+    reconcileSyncChanges: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      processedCount: 0,
+      chunksCommitted: 0,
+      mailEvicted: 0,
+      contactsEvicted: 0,
+      calendarEvicted: 0,
+      tasksEvicted: 0,
+      notesEvicted: 0,
+      driveEvicted: 0,
+      recentItemsRemoved: 0,
+      mailAffectedThreadIds: [],
+    }),
+  };
+}
+
+function createManagedStoresForCache(cacheStore: CacheStore) {
+  const apiClient = createOutpostClient({
+    baseUrl: 'https://outpost.example.test',
+    auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+  });
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
+    scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://outpost.example.test',
+      getAccessToken: async () => 'tok',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+  });
+  return {
+    stores,
+    dispose: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn()).catch(() => undefined);
+      }
+    },
+  };
+}
 
 describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', () => {
   beforeEach(() => {
@@ -177,22 +240,27 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       // Contacts SSE arrives for Maya (updated photo) and Ada (newly uploaded photo).
       mayaUpdated = true;
       await act(async () => {
-        await invalidateQueriesForChanges(queryClient, [
-          {
-            seq: 43,
-            pillar: 'contacts',
-            resource_type: 'contact',
-            resource_id: 'cnt_maya',
-            op: 'upsert',
-          },
-          {
-            seq: 44,
-            pillar: 'contacts',
-            resource_type: 'contact',
-            resource_id: 'cnt_newly_uploaded',
-            op: 'upsert',
-          },
-        ]);
+        await invalidateQueriesForChanges(
+          queryClient,
+          [
+            {
+              seq: 43,
+              pillar: 'contacts',
+              resource_type: 'contact',
+              resource_id: 'cnt_maya',
+              op: 'upsert',
+            },
+            {
+              seq: 44,
+              pillar: 'contacts',
+              resource_type: 'contact',
+              resource_id: 'cnt_newly_uploaded',
+              op: 'upsert',
+            },
+          ],
+          undefined,
+          { stores: createNoopReconcileStores() },
+        );
       });
 
       // All three sender/attendee photo query families are invalidated immediately.
@@ -308,7 +376,9 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
     ];
 
     try {
-      await invalidateQueriesForChanges(queryClient, changes, customRegistry);
+      await invalidateQueriesForChanges(queryClient, changes, customRegistry, {
+        stores: createNoopReconcileStores(),
+      });
 
       // Every custom handler still observed every change in order.
       expect(seenChangeIds).toHaveLength(200);
@@ -332,9 +402,10 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    const { stores, dispose } = createManagedStoresForCache(cacheStore);
 
     try {
-      await upsertCachedMailConversations(cacheStore, [
+      await stores.mail.upsertConversations([
         {
           threadId: 'thr_single_del',
           accountId: 'acc_1',
@@ -360,7 +431,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
           },
         },
       ]);
-      await upsertCachedMailMessages(cacheStore, [
+      await stores.mail.upsertMessages([
         {
           messageId: 'msg_single_del',
           threadId: 'thr_single_del',
@@ -391,7 +462,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       }[] = [];
 
       const mailCache = createMailCacheInvalidationRegistry({
-        cacheStore,
+        stores,
         isMailTabActive: () => mailTabActive,
         onInactiveMailRefresh: async ({ threadIds, messageIds }) => {
           refreshes.push({ threadIds: [...threadIds], messageIds: [...messageIds] });
@@ -432,19 +503,17 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
           },
         ],
         mailCache.registry,
+        { stores },
       );
       await mailCache.waitForIdle();
 
       // Single-message thread disappears completely when its only message is deleted!
-      expect(await getCachedMailMessage(cacheStore, 'msg_single_del')).toBeNull();
-      expect(await getCachedMailConversation(cacheStore, 'thr_single_del')).toBeNull();
+      expect(await stores.mail.readCachedMessage('msg_single_del')).toBeNull();
+      expect(await stores.mail.readConversation('thr_single_del')).toBeNull();
       // Multi-message thread immediately prunes deleted msg_drop and queues thr_multi_del for refetch!
-      expect(await getCachedMailMessage(cacheStore, 'msg_drop')).toBeNull();
-      const keptConv = await getCachedMailConversation<unknown, { messages: { id: string }[] }>(
-        cacheStore,
-        'thr_multi_del',
-      );
-      expect(keptConv?.detail?.messages.map((m) => m.id)).toEqual(['msg_keep']);
+      expect(await stores.mail.readCachedMessage('msg_drop')).toBeNull();
+      const keptConv = await stores.mail.readConversation('thr_multi_del');
+      expect(keptConv?.messages?.map((m) => m.id)).toEqual(['msg_keep']);
 
       // Coalesced to one quiet inactive refresh with deduplicated IDs.
       expect(refreshes).toEqual([{ threadIds: ['thr_multi_del'], messageIds: ['msg_new_1'] }]);
@@ -463,6 +532,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
           },
         ],
         mailCache.registry,
+        { stores },
       );
       await mailCache.waitForIdle();
       expect(refreshes).toHaveLength(1);
@@ -470,6 +540,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       mailCache.dispose();
     } finally {
       queryClient.clear();
+      await dispose();
       await cacheStore.close();
       await rm(tempDir, { recursive: true, force: true });
     }
@@ -524,6 +595,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
     const composed = composeInvalidationRegistries(inactiveRegistry.registry);
 
     try {
+      const noopStores = createNoopReconcileStores();
       // Calendar is focused; Drive and Notes are inactive.
       setTabFocused('calendar', true);
       expect(isTabFocused('calendar')).toBe(true);
@@ -556,6 +628,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
           { seq: 4, pillar: 'notes', resource_type: 'note', resource_id: 'not_1', op: 'upsert' },
         ],
         composed,
+        { stores: noopStores },
       );
       await inactiveRegistry.waitForIdle();
 
@@ -587,6 +660,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
           },
         ],
         composed,
+        { stores: noopStores },
       );
       await inactiveRegistry.waitForIdle('calendar');
       expect(refreshedByPillar.calendar).toEqual([['evt_2', 'evt_3']]);
@@ -596,6 +670,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
         queryClient,
         [{ seq: 7, pillar: 'notes', resource_type: 'note', resource_id: 'not_bg', op: 'upsert' }],
         composed,
+        { stores: noopStores },
       );
       await inactiveRegistry.waitForIdle();
       expect(refreshedByPillar.notes).toEqual([['not_1']]);
@@ -634,6 +709,7 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
           },
         ],
         composed,
+        { stores: noopStores },
       );
       let idleDone = false;
       const idlePromise = inactiveRegistry.waitForIdle('drive').then(() => {
@@ -687,7 +763,8 @@ describe('push_device SSE invalidation (#1328)', () => {
       notified.push(change.resource_id);
     });
 
-    await invalidateQueriesForChanges(queryClient, [pushChange], registry);
+    const noopStores = createNoopReconcileStores();
+    await invalidateQueriesForChanges(queryClient, [pushChange], registry, { stores: noopStores });
 
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['push', 'devices'] });
@@ -696,7 +773,7 @@ describe('push_device SSE invalidation (#1328)', () => {
     invalidateSpy.mockClear();
     notified.length = 0;
 
-    await invalidateQueriesForChanges(queryClient, [prefsChange], registry);
+    await invalidateQueriesForChanges(queryClient, [prefsChange], registry, { stores: noopStores });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['settings'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['me', 'preferences'] });
     expect(notified).toEqual([]);
@@ -885,6 +962,7 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
             },
           ],
           inactiveRegistry.registry,
+          { stores: createNoopReconcileStores() },
         );
         await inactiveRegistry.waitForIdle();
       });
@@ -1132,6 +1210,7 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
     });
 
     try {
+      const noopStores = createNoopReconcileStores();
       setTabFocused('mail', true);
       await invalidateQueriesForChanges(
         queryClient,
@@ -1145,6 +1224,7 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
           },
         ],
         registry.registry,
+        { stores: noopStores },
       );
       await registry.waitForIdle();
 
@@ -1164,6 +1244,7 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
           },
         ],
         registry.registry,
+        { stores: noopStores },
       );
       await registry.waitForIdle();
 
@@ -1212,11 +1293,15 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
       });
 
       // Mail is focused and Workbench is closed: Tasks badge refreshes, hidden Tasks list stays quiet.
+      const noopStores = createNoopReconcileStores();
       setTabFocused('mail', true);
       await act(async () => {
-        await invalidateQueriesForChanges(queryClient, [
-          { seq: 1, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert' },
-        ]);
+        await invalidateQueriesForChanges(
+          queryClient,
+          [{ seq: 1, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert' }],
+          undefined,
+          { stores: noopStores },
+        );
       });
       await waitFor(() => {
         expect(countsFetches).toBe(2);
@@ -1234,9 +1319,12 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
       expect(visibilityEvents).toEqual([{ pillar: 'tasks', active: true }]);
 
       await act(async () => {
-        await invalidateQueriesForChanges(queryClient, [
-          { seq: 2, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_2', op: 'upsert' },
-        ]);
+        await invalidateQueriesForChanges(
+          queryClient,
+          [{ seq: 2, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_2', op: 'upsert' }],
+          undefined,
+          { stores: noopStores },
+        );
       });
       await waitFor(() => {
         expect(listFetches).toBe(2);
@@ -1488,7 +1576,33 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
     });
 
     try {
-      await upsertCachedMailConversations(cacheStore, [
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+
+      const stores = createMobileAppStores({
+        scope: {
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'fam_1',
+          userId: 'usr_1',
+        },
+        storage: { cache: cacheStore },
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.example.test',
+          getAccessToken: async () => 'tok',
+          fetchImpl: globalThis.fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      await stores.mail.upsertConversations([
         {
           threadId: 'thr_multi_1',
           accountId: 'acc_1',
@@ -1505,7 +1619,7 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
           },
         },
       ]);
-      await upsertCachedMailMessages(cacheStore, [
+      await stores.mail.upsertMessages([
         {
           messageId: 'msg_keep_1',
           threadId: 'thr_multi_1',
@@ -1522,53 +1636,22 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
         },
       ]);
 
-      const apiClient = createOutpostClient({
-        baseUrl: 'https://outpost.example.test',
-        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
-      });
-
-      const mailLegacySpy = jest.fn((cache, changes, opts) =>
-        reconcileMailBulkCacheForSyncChanges(cache, changes, opts),
-      );
-      const stores = createMobileAppStores(
-        {
-          scope: {
-            instanceUrl: 'https://outpost.example.test',
-            familyId: 'fam_1',
-            userId: 'usr_1',
-          },
-          storage: { cache: cacheStore },
-          apiClient,
-          backgroundApiClient: apiClient,
-          getCapabilities: () => [],
-          httpTransport: {
-            instanceUrl: 'https://outpost.example.test',
-            getAccessToken: async () => 'tok',
-            fetchImpl: globalThis.fetch,
-            protocolRevision: 1,
-          },
-          createDiskFullGuard: (opts) => createDiskFullGuard(opts),
-          getPreferences: async () => DEFAULT_APP_PREFERENCES,
-          registerSessionTeardown: () => () => undefined,
-        },
-        {
-          legacyBulkReconcilers: {
-            mail: mailLegacySpy,
-          },
-        },
-      );
+      const reconcileSpy = jest.fn(stores.reconcileSyncChanges);
+      const spiedStores = {
+        ...stores,
+        reconcileSyncChanges: reconcileSpy,
+      };
 
       const refreshes: {
         readonly threadIds: readonly string[];
         readonly messageIds: readonly string[];
       }[] = [];
 
-      // Even when composed with another registry AND passing `cacheStore`, `stores`
-      // must own reconciliation once and deliver `mailAffectedThreadIds` into
-      // `pendingThreadIds` before quiet Mail refresh runs!
+      // Even when composed with another registry, `stores.mail` owns reconciliation
+      // once in Phase 1 and delivers `mailAffectedThreadIds` into `pendingThreadIds`
+      // before quiet Mail refresh runs!
       const mailCache = createMailCacheInvalidationRegistry({
-        cacheStore,
-        reconcileViaStores: true,
+        stores: spiedStores,
         isMailTabActive: () => false,
         onInactiveMailRefresh: async ({ threadIds, messageIds }) => {
           refreshes.push({ threadIds: [...threadIds], messageIds: [...messageIds] });
@@ -1596,20 +1679,121 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
             },
           ],
           composed,
-          { stores },
+          { stores: spiedStores },
         );
         await mailCache.waitForIdle();
 
         expect(outcome.reconcileResult?.ok).toBe(true);
+        expect(outcome.reconcileResult?.chunksCommitted).toBe(1);
+        expect(outcome.reconcileResult?.mailEvicted).toBeGreaterThanOrEqual(1);
         expect(outcome.reconcileResult?.mailAffectedThreadIds).toEqual(['thr_multi_1']);
-        // Legacy Mail bulk reconciler ran ONCE inside `stores.reconcileSyncChanges` — never duplicated!
-        expect(mailLegacySpy).toHaveBeenCalledTimes(1);
+        // Real `stores.mail` reconciliation ran ONCE inside `stores.reconcileSyncChanges`.
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect(await stores.mail.readCachedMessage('msg_del_1')).toBeNull();
+        expect(await stores.mail.readCachedMessage('msg_keep_1')).not.toBeNull();
+        const survivingThread = await stores.mail.readConversation('thr_multi_1');
+        expect(survivingThread?.messages?.map((m) => m.id)).toEqual(['msg_keep_1']);
         expect(refreshes).toEqual([{ threadIds: ['thr_multi_1'], messageIds: ['msg_new_2'] }]);
       } finally {
         mailCache.dispose();
       }
     } finally {
       queryClient.clear();
+      await cacheStore.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reconciles Mail tombstones through required stores when mail handler is invoked directly outside invalidateQueriesForChanges (#1799)', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-mail-direct-handler-'));
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { stores, dispose } = createManagedStoresForCache(cacheStore);
+
+    try {
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_direct_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          latestAt: '2026-12-20T10:05:00.000Z',
+          detail: {
+            id: 'thr_direct_1',
+            account_id: 'acc_1',
+            messages: [
+              { id: 'msg_direct_keep', folder_id: 'fld_inbox' },
+              { id: 'msg_direct_del', folder_id: 'fld_inbox' },
+            ],
+          },
+        },
+      ]);
+      await stores.mail.upsertMessages([
+        {
+          messageId: 'msg_direct_keep',
+          threadId: 'thr_direct_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-20T10:05:00.000Z',
+        },
+        {
+          messageId: 'msg_direct_del',
+          threadId: 'thr_direct_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-20T10:02:00.000Z',
+        },
+      ]);
+
+      const markSpy = jest.fn((changes) => stores.markSyncTombstones(changes));
+      const reconcileSpy = jest.fn(
+        (
+          changes: Parameters<typeof stores.reconcileSyncChanges>[0],
+          opts?: Parameters<typeof stores.reconcileSyncChanges>[1],
+        ) => stores.reconcileSyncChanges(changes, opts),
+      );
+      const refreshes: {
+        readonly threadIds: readonly string[];
+        readonly messageIds: readonly string[];
+      }[] = [];
+
+      const mailCache = createMailCacheInvalidationRegistry({
+        stores: {
+          markSyncTombstones: markSpy,
+          reconcileSyncChanges: reconcileSpy,
+        },
+        isMailTabActive: () => false,
+        onInactiveMailRefresh: async ({ threadIds, messageIds }) => {
+          refreshes.push({ threadIds: [...threadIds], messageIds: [...messageIds] });
+        },
+      });
+
+      try {
+        await mailCache.registry.mail?.(queryClient, {
+          seq: 1,
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: 'msg_direct_del',
+          op: 'delete',
+        });
+        await mailCache.waitForIdle();
+
+        expect(markSpy).toHaveBeenCalledTimes(1);
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect(await stores.mail.readCachedMessage('msg_direct_del')).toBeNull();
+        expect(await stores.mail.readCachedMessage('msg_direct_keep')).not.toBeNull();
+        expect(refreshes).toEqual([{ threadIds: ['thr_direct_1'], messageIds: [] }]);
+      } finally {
+        mailCache.dispose();
+      }
+    } finally {
+      queryClient.clear();
+      await dispose();
       await cacheStore.close();
       await rm(tempDir, { recursive: true, force: true });
     }
@@ -1661,6 +1845,7 @@ describe('createNotesHydratorInvalidationRegistry (#1768)', () => {
           },
         ],
         registry,
+        { stores: createNoopReconcileStores() },
       );
 
       expect(queuedBatches).toEqual([
@@ -1753,6 +1938,7 @@ describe('createNotesHydratorInvalidationRegistry (#1768)', () => {
           },
         ],
         registry,
+        { stores },
       );
       await stores.notes.waitForIdle();
 
@@ -1766,6 +1952,454 @@ describe('createNotesHydratorInvalidationRegistry (#1768)', () => {
       queryClient.clear();
       await cacheStore.close();
       await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Mail & Contacts sync invalidation & sender-photos invalidation (#1799)', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-sync-invalidation-mail-contacts-'));
+  });
+
+  afterEach(async () => {
+    resetTabFocusState();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('evicts deleted and moved Email rows via sync invalidation while keeping same-parent updates, empty-folder_id Unified View rows, and composed registries intact', async () => {
+    const driver = createNodeSqliteDriver();
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-mail-sync.db'),
+      driver,
+    });
+    const queryClient = new QueryClient();
+    const { stores, dispose } = createManagedStoresForCache(store);
+
+    try {
+      await stores.mail.upsertSearchItems([
+        {
+          messageId: 'msg_delete_me',
+          threadId: 'thr_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          subject: 'Alpha delete tombstone',
+          senderName: 'Alice',
+          senderAddress: 'alice@example.test',
+          date: '2026-12-19T10:00:00.000Z',
+          isRead: false,
+          isStarred: false,
+          hasAttachments: false,
+        },
+        {
+          messageId: 'msg_move_me',
+          threadId: 'thr_2',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          subject: 'Alpha moved to trash',
+          senderName: 'Bob',
+          senderAddress: 'bob@example.test',
+          date: '2026-12-19T10:01:00.000Z',
+          isRead: false,
+          isStarred: false,
+          hasAttachments: false,
+        },
+        {
+          messageId: 'msg_keep_flag_toggle',
+          threadId: 'thr_3',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          subject: 'Alpha stays in inbox',
+          senderName: 'Carol',
+          senderAddress: 'carol@example.test',
+          date: '2026-12-19T10:02:00.000Z',
+          isRead: false,
+          isStarred: false,
+          hasAttachments: false,
+        },
+        {
+          messageId: 'msg_in_deleted_folder',
+          threadId: 'thr_4',
+          accountId: 'acc_1',
+          folderId: 'fld_doomed',
+          subject: 'Alpha folder wipe',
+          senderName: 'Dan',
+          senderAddress: 'dan@example.test',
+          date: '2026-12-19T10:03:00.000Z',
+          isRead: true,
+          isStarred: false,
+          hasAttachments: false,
+        },
+        {
+          messageId: 'msg_in_deleted_account',
+          threadId: 'thr_5',
+          accountId: 'acc_doomed',
+          folderId: 'fld_other',
+          subject: 'Alpha account wipe',
+          senderName: 'Eve',
+          senderAddress: 'eve@example.test',
+          date: '2026-12-19T10:04:00.000Z',
+          isRead: true,
+          isStarred: false,
+          hasAttachments: false,
+        },
+      ]);
+
+      await stores.mail.upsertSearchFromConversations(
+        [
+          {
+            id: 'thr_unified',
+            latest_message_id: 'msg_unified',
+            account_id: 'acc_1',
+            subject: 'Unified view digest',
+            participants: [{ name: 'Sam', address: 'sam@example.test' }],
+            snippet: 'Unread summary',
+            latest_at: '2026-12-19T10:05:00.000Z',
+            sort_at: '2026-12-19T10:05:00.000Z',
+            is_read: false,
+            is_flagged: true,
+            has_attachments: true,
+          },
+        ],
+        { folderId: '' },
+      );
+
+      await recordRecentOpenedItem(store, {
+        pillar: 'mail',
+        itemId: 'msg_delete_me',
+        title: 'Alpha delete tombstone',
+      });
+      await recordRecentOpenedItem(store, {
+        pillar: 'mail',
+        itemId: 'msg_keep_flag_toggle',
+        title: 'Alpha stays in inbox',
+      });
+
+      queryClient.setQueryData(['mail', 'list'], []);
+      queryClient.setQueryData(['me', 'preferences'], { badge_mode: 'count' });
+
+      const prefEvents: string[] = [];
+      const composedRegistry = composeInvalidationRegistries(
+        createPreferencesInvalidationRegistry((change) => {
+          prefEvents.push(change.resource_id);
+        }),
+      );
+
+      await invalidateQueriesForChanges(
+        queryClient,
+        [
+          {
+            seq: 1,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_delete_me',
+            parent_id: 'fld_inbox',
+            op: 'delete',
+          },
+          {
+            seq: 2,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_move_me',
+            parent_id: 'fld_trash',
+            op: 'upsert',
+          },
+          {
+            seq: 3,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_keep_flag_toggle',
+            parent_id: 'fld_inbox',
+            op: 'upsert',
+          },
+          {
+            seq: 4,
+            pillar: 'mail',
+            resource_type: 'mail_folder',
+            resource_id: 'fld_doomed',
+            parent_id: 'acc_1',
+            op: 'delete',
+          },
+          {
+            seq: 5,
+            pillar: 'mail',
+            resource_type: 'mail_account',
+            resource_id: 'acc_doomed',
+            op: 'delete',
+          },
+          {
+            seq: 6,
+            pillar: 'settings',
+            resource_type: 'preferences',
+            resource_id: 'prefs',
+            op: 'upsert',
+          },
+          {
+            seq: 7,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_unified',
+            parent_id: 'fld_inbox',
+            op: 'upsert',
+          },
+        ],
+        composedRegistry,
+        { stores },
+      );
+
+      // Only the unchanged-parent mail message remains indexed for 'alpha'.
+      expect((await stores.search.searchMail('alpha')).map((h) => h.messageId)).toEqual([
+        'msg_keep_flag_toggle',
+      ]);
+
+      // Ordinary sync upsert with parent_id='fld_inbox' must NOT evict folder_id='' Unified View rows.
+      expect((await stores.search.searchMail('digest')).map((h) => h.messageId)).toEqual([
+        'msg_unified',
+      ]);
+
+      // Deleted items were also pruned from recently opened items.
+      expect((await listRecentOpenedItems(store)).map((i) => i.itemId)).toEqual([
+        'msg_keep_flag_toggle',
+      ]);
+
+      // TanStack Query invalidations and composed preferences callback still fired cleanly.
+      expect(queryClient.getQueryState(['mail', 'list'])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(['me', 'preferences'])?.isInvalidated).toBe(true);
+      expect(prefEvents).toEqual(['prefs']);
+    } finally {
+      queryClient.clear();
+      await dispose();
+      await store.close();
+    }
+  });
+
+  it('reconciles deleted, moved, book-deleted, and group-deleted Contacts via sync invalidation through stores.contacts and stores.search', async () => {
+    const driver = createNodeSqliteDriver();
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-contacts-sync.db'),
+      driver,
+    });
+    const queryClient = new QueryClient();
+    const { stores, dispose } = createManagedStoresForCache(store);
+
+    try {
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_delete_me',
+          address_book_id: 'ab_1',
+          display_name: 'Alpha Contact Deleted',
+          first_name: 'Alpha',
+          last_name: 'Deleted',
+          organization: '',
+          email: 'del@example.test',
+          etag: '"cnt_delete_me-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'del@example.test' }],
+        },
+        '"cnt_delete_me-1"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_move_me',
+          address_book_id: 'ab_1',
+          display_name: 'Alpha Contact Moved',
+          first_name: 'Alpha',
+          last_name: 'Moved',
+          organization: '',
+          email: 'move@example.test',
+          etag: '"cnt_move_me-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'move@example.test' }],
+        },
+        '"cnt_move_me-1"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_group_member',
+          address_book_id: 'ab_1',
+          display_name: 'Alpha Contact Stays',
+          first_name: 'Alpha',
+          last_name: 'Stays',
+          organization: '',
+          email: 'stay@example.test',
+          etag: '"cnt_group_member-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'stay@example.test' }],
+        },
+        '"cnt_group_member-1"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_book_deleted',
+          address_book_id: 'ab_doomed',
+          display_name: 'Alpha Book Wiped',
+          first_name: 'Alpha',
+          last_name: 'Wiped',
+          organization: '',
+          email: 'book@example.test',
+          etag: '"cnt_book_deleted-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'book@example.test' }],
+        },
+        '"cnt_book_deleted-1"',
+      );
+      await stores.contacts.setGroupMembers('grp_1', ['cnt_delete_me', 'cnt_move_me'], {
+        addressBookId: 'ab_1',
+      });
+      await stores.contacts.setGroupMembers('grp_doomed', ['cnt_group_member'], {
+        addressBookId: 'ab_1',
+      });
+      await stores.contacts.setGroupMembers('grp_keep', ['cnt_group_member'], {
+        addressBookId: 'ab_1',
+      });
+
+      await recordRecentOpenedItem(store, {
+        pillar: 'contacts',
+        itemId: 'cnt_delete_me',
+        title: 'Alpha Contact Deleted',
+      });
+      await recordRecentOpenedItem(store, {
+        pillar: 'contacts',
+        itemId: 'cnt_group_member',
+        title: 'Alpha Contact Stays',
+      });
+
+      queryClient.setQueryData(['contacts', 'list'], []);
+
+      await invalidateQueriesForChanges(
+        queryClient,
+        [
+          {
+            seq: 1,
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_delete_me',
+            parent_id: 'ab_1',
+            op: 'delete',
+          },
+          {
+            seq: 2,
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_move_me',
+            parent_id: 'ab_2',
+            op: 'upsert',
+          },
+          {
+            seq: 3,
+            pillar: 'contacts',
+            resource_type: 'address_book',
+            resource_id: 'ab_doomed',
+            op: 'delete',
+          },
+          {
+            seq: 4,
+            pillar: 'contacts',
+            resource_type: 'contact_group',
+            resource_id: 'grp_doomed',
+            parent_id: 'ab_1',
+            op: 'delete',
+          },
+        ],
+        undefined,
+        { stores },
+      );
+
+      // Moved contact updated in place from ab_1 -> ab_2 (resetting groupIds) while deleted
+      // contact & deleted book were evicted from both bulk cache and FTS5.
+      const remainingContacts = await stores.search.searchContacts('alpha');
+      expect(remainingContacts.map((c) => c.contactId).sort()).toEqual([
+        'cnt_group_member',
+        'cnt_move_me',
+      ]);
+      const stayingContact = remainingContacts.find((c) => c.contactId === 'cnt_group_member');
+      const movedContact = remainingContacts.find((c) => c.contactId === 'cnt_move_me');
+      expect(stayingContact?.addressBookId).toBe('ab_1');
+      expect(stayingContact?.groupIds).toEqual(['grp_keep']);
+      expect(movedContact?.addressBookId).toBe('ab_2');
+      expect(movedContact?.groupIds).toEqual([]);
+      expect(
+        (await stores.search.searchContacts('alpha', { addressBookId: 'ab_1' })).map(
+          (c) => c.contactId,
+        ),
+      ).toEqual(['cnt_group_member']);
+      expect(
+        (await stores.search.searchContacts('alpha', { addressBookId: 'ab_2' })).map(
+          (c) => c.contactId,
+        ),
+      ).toEqual(['cnt_move_me']);
+      expect(await stores.search.searchContacts('alpha', { groupId: 'grp_doomed' })).toEqual([]);
+      expect(await stores.search.searchContacts('alpha', { groupId: 'grp_1' })).toEqual([]);
+
+      expect(await stores.contacts.readContact('cnt_delete_me')).toBeNull();
+      expect(await stores.contacts.readContact('cnt_book_deleted')).toBeNull();
+      expect(await stores.contacts.readContact('cnt_move_me')).toMatchObject({
+        contactId: 'cnt_move_me',
+        addressBookId: 'ab_2',
+        groupIds: [],
+      });
+      expect(await stores.contacts.readContact('cnt_group_member')).toMatchObject({
+        contactId: 'cnt_group_member',
+        addressBookId: 'ab_1',
+        groupIds: ['grp_keep'],
+      });
+
+      expect((await listRecentOpenedItems(store)).map((i) => i.itemId)).toEqual([
+        'cnt_group_member',
+      ]);
+      expect(queryClient.getQueryState(['contacts', 'list'])?.isInvalidated).toBe(true);
+    } finally {
+      queryClient.clear();
+      await dispose();
+      await store.close();
+    }
+  });
+
+  it('invalidates Mail sender-photos on Contacts changes via sync invalidation', async () => {
+    const driver = createNodeSqliteDriver();
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-sync-sender-photos.db'),
+      driver,
+    });
+    const queryClient = new QueryClient();
+    const { stores, dispose } = createManagedStoresForCache(store);
+
+    try {
+      // Contacts changes must invalidate Mail sender-photos so updated Contact avatars refresh immediately.
+      expect(
+        defaultQueryKeysForChange({
+          seq: 1,
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'cnt_1',
+          op: 'upsert',
+        }),
+      ).toEqual(
+        expect.arrayContaining([['contacts'], ['calendar-birthdays'], ['mail', 'sender-photos']]),
+      );
+
+      queryClient.setQueryData(['mail', 'sender-photos', 'alice@example.test'], { url: '/photo' });
+
+      await invalidateQueriesForChanges(
+        queryClient,
+        [
+          {
+            seq: 1,
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_photo',
+            parent_id: 'ab_1',
+            op: 'upsert',
+          },
+        ],
+        undefined,
+        { stores },
+      );
+
+      expect(
+        queryClient.getQueryState(['mail', 'sender-photos', 'alice@example.test'])?.isInvalidated,
+      ).toBe(true);
+    } finally {
+      queryClient.clear();
+      await dispose();
+      await store.close();
     }
   });
 });

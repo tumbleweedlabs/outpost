@@ -87,8 +87,6 @@ export {
   type CreateTerminalWipeCoordinatorOptions,
 } from './runtime/wipe-coordinator';
 export {
-  createLiveLegacyBulkReconcilers,
-  createLiveMobileAppStores,
   defineLiveBackgroundTask,
   getLiveWorkspaceRuntime,
   type DefineLiveBackgroundTaskOptions,

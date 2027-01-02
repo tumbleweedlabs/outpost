@@ -1,6 +1,6 @@
 import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 
-import { createDiskFullGuard, isDiskFullError, type DiskFullGuard } from '../storage/bulk-cache';
+import { createDiskFullGuard, isDiskFullError, type DiskFullGuard } from '../storage/disk-full';
 
 /**
  * Background read prefetch runner (Spec #1132, #1158, #1276, #1322, #1326).

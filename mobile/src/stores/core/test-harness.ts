@@ -19,8 +19,38 @@ import type { SqliteDatabase, SqliteDatabaseDriver } from '../../storage/types';
 import {
   createStoreCoreBundle,
   type CreateStoreCoreBundleOptions,
+  type StoreAppId,
   type StoreCoreBundle,
+  type StoreSyncReconcileDelegate,
+  type SyncReconcileStoreDelegates,
 } from './index';
+
+/**
+ * Builds an all-6 `SyncReconcileStoreDelegates` map for tests, keeping the
+ * supplied per-App delegates and filling every unspecified pillar with a
+ * throw-on-call guard so accidental cross-pillar changes fail loudly instead
+ * of silently falling back or no-oping.
+ */
+export function createStrictSyncReconcileStoreDelegates(
+  overrides: Partial<SyncReconcileStoreDelegates> = {},
+): SyncReconcileStoreDelegates {
+  const unexpectedDelegate =
+    (pillar: StoreAppId): StoreSyncReconcileDelegate =>
+    async (change) => {
+      throw new Error(
+        `Unexpected SyncReconcileCoordinator change for unconfigured pillar "${pillar}": ${change.resource_type}/${change.resource_id} (${change.op})`,
+      );
+    };
+
+  return {
+    mail: overrides.mail ?? unexpectedDelegate('mail'),
+    calendar: overrides.calendar ?? unexpectedDelegate('calendar'),
+    contacts: overrides.contacts ?? unexpectedDelegate('contacts'),
+    tasks: overrides.tasks ?? unexpectedDelegate('tasks'),
+    drive: overrides.drive ?? unexpectedDelegate('drive'),
+    notes: overrides.notes ?? unexpectedDelegate('notes'),
+  };
+}
 
 /**
  * Deferred promise helper for deterministic, zero-sleep async coordination in store tests.

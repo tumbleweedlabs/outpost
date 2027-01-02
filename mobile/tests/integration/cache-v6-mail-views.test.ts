@@ -7,19 +7,14 @@ import { requireData, type components } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import { MOBILE_CAPABILITIES, hasCapability } from '../../src/auth/capabilities';
-import {
-  fetchMailConversation,
-  fetchMailListPage,
-  fetchMailMessageDetail,
-  readCachedMailConversation,
-  readCachedMailListPage,
-  readCachedMailMessageDetail,
-} from '../../src/screens/email/mail-queries';
+import { DEFAULT_APP_PREFERENCES } from '../../src/core/runtime/app-stores';
 import { CACHE_SCHEMA_VERSION, openMobileStorage } from '../../src/storage';
+import { createDiskFullGuard } from '../../src/storage/disk-full';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../../src/stores';
 import { connectMobileSseStream } from '../../src/sync';
 import { runMailBackgroundPrefetch } from '../../src/sync/mail-background-prefetch';
 import {
@@ -369,14 +364,42 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
     });
     t.after(() => queryClient.clear());
 
+    const teardownFns: (() => void | Promise<void>)[] = [];
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: server.baseUrl, familyId: 'fam_1', userId: session.userId },
+      storage: { cache: storage.cache },
+      apiClient: session.apiClient,
+      backgroundApiClient: session.apiClient,
+      getCapabilities: () => capsData.capabilities,
+      httpTransport: {
+        instanceUrl: server.baseUrl,
+        getAccessToken: () => session.accessToken,
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownFns.push(fn);
+        return () => {
+          const idx = teardownFns.indexOf(fn);
+          if (idx >= 0) {
+            teardownFns.splice(idx, 1);
+          }
+        };
+      },
+    });
+    t.after(async () => {
+      for (const fn of [...teardownFns]) {
+        await fn();
+      }
+    });
+
     // 1. Daytime short prefetch warms every visible Mail View (built-in VIP + Rule-backed Finance)
     //    and populates mail_cached_conversation_views + mail_cached_message_views!
     const prefetchRes = await runMailBackgroundPrefetch({
-      apiClient: session.apiClient,
-      cacheStore: storage.cache,
+      stores,
       queryClient,
-      instanceUrl: server.baseUrl,
-      getAccessToken: () => session.accessToken,
       capabilities: capsData.capabilities,
       budget: 'short',
       now: () => Date.parse('2026-12-24T00:00:00Z'),
@@ -387,7 +410,7 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
       `Expected >=2 visible Mail Views prefetched, got ${prefetchRes.mailViewsPrefetched}`,
     );
 
-    const cachedVipPage = await readCachedMailListPage(storage.cache, {
+    const cachedVipPage = await stores.mail.readListPage({
       selection: { kind: 'mail_view', id: 'vip' },
       grouping: true,
       folders,
@@ -397,7 +420,7 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
       'VIP Mail View must be immediately readable from mail_cached_conversation_views',
     );
 
-    const cachedRulePage = await readCachedMailListPage(storage.cache, {
+    const cachedRulePage = await stores.mail.readListPage({
       selection: { kind: 'mail_view', id: createdRule.id },
       grouping: true,
       folders,
@@ -413,14 +436,13 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
     if (hasMailViewSummaries) {
       await storage.cache.rebuild();
 
-      await fetchMailListPage(session.apiClient, {
+      await stores.mail.fetchListPage({
         selection: { kind: 'unified', id: 'all_inboxes' },
         grouping: true,
-        cacheStore: storage.cache,
         capabilities: capsData.capabilities,
         folders,
       });
-      const vipFromSummary = await readCachedMailListPage(storage.cache, {
+      const vipFromSummary = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'vip' },
         grouping: true,
         folders,
@@ -429,7 +451,7 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
         vipFromSummary.items.some((i) => i.id === vipConv.id),
         'Additive views on Inbox conversation summaries must populate mail_cached_conversation_views',
       );
-      const ruleFromSummary = await readCachedMailListPage(storage.cache, {
+      const ruleFromSummary = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: createdRule.id },
         grouping: true,
         folders,
@@ -439,14 +461,13 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
         'Additive views on Inbox conversation summaries must populate rule view membership',
       );
 
-      await fetchMailListPage(session.apiClient, {
+      await stores.mail.fetchListPage({
         selection: { kind: 'unified', id: 'all_inboxes' },
         grouping: false,
-        cacheStore: storage.cache,
         capabilities: capsData.capabilities,
         folders,
       });
-      const flatVipFromSummary = await readCachedMailListPage(storage.cache, {
+      const flatVipFromSummary = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'vip' },
         grouping: false,
         folders,
@@ -458,24 +479,22 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
     }
 
     // 3. Thread & message detail fetches write to cache.db and read back immediately via
-    //    readCachedMailConversation / readCachedMailMessageDetail.
-    const liveConv = await fetchMailConversation(session.apiClient, {
+    //    stores.mail.readConversation / stores.mail.readMessageDetail.
+    const liveConvRes = await stores.mail.fetchConversation({
       threadId: vipConv.id,
-      cacheStore: storage.cache,
       isOffline: false,
     });
-    assert.equal(liveConv?.id, vipConv.id);
-    const cachedConv = await readCachedMailConversation(storage.cache, vipConv.id);
+    assert.equal(liveConvRes.conversation?.id, vipConv.id);
+    const cachedConv = await stores.mail.readConversation(vipConv.id);
     assert.equal(cachedConv?.id, vipConv.id);
     assert.equal(cachedConv?.subject, 'Executive VIP Update');
 
-    const liveMsg = await fetchMailMessageDetail(session.apiClient, {
+    const liveMsgRes = await stores.mail.fetchMessageDetail({
       messageId: vipConv.latest_message_id,
-      cacheStore: storage.cache,
       isOffline: false,
     });
-    assert.equal(liveMsg?.id, vipConv.latest_message_id);
-    const cachedMsg = await readCachedMailMessageDetail(storage.cache, vipConv.latest_message_id);
+    assert.equal(liveMsgRes.message?.id, vipConv.latest_message_id);
+    const cachedMsg = await stores.mail.readMessageDetail(vipConv.latest_message_id);
     assert.equal(cachedMsg?.id, vipConv.latest_message_id);
     assert.match(cachedMsg?.text_body ?? '', /Key milestone update from the CEO/);
   });

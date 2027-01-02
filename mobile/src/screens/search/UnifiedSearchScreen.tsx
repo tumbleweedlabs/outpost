@@ -61,9 +61,8 @@ import {
   type CacheStore,
   type RecentOpenedItemRecord,
   type RecentSearchRecord,
-  type TaskSearchPriority,
 } from '@/storage';
-import { fetchNoteTagsInStore } from '@/stores';
+import { fetchNoteTagsInStore, type TaskSearchPriority } from '@/stores';
 import {
   HairlineDivider,
   InlineNoticeBanner,
@@ -3558,6 +3557,7 @@ export function UnifiedSearchScreen({
         registerPhoneBottomBar={false}
         apiClient={apiClient}
         cacheStore={cacheStore}
+        mailStore={stores?.mail ?? null}
         isOffline={isOffline}
         testID="unified-search-email-detail"
       />

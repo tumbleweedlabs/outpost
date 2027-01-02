@@ -10,7 +10,6 @@ import {
   createDurableDriveStagingStore,
   openCacheDatabase,
   openDurableDatabase,
-  upsertDriveSearchItems,
 } from '../storage';
 import {
   createNodeBinaryFileStore,
@@ -23,6 +22,7 @@ import {
   createDriveReadThroughStore,
   driveCachedFolderListedKey,
   upsertDriveBulkItemsTx,
+  upsertDriveSearchItemsTx,
   writeCachedDriveViewSnapshotTx,
   type DriveReadThroughStore,
 } from '../stores/drive';
@@ -1831,32 +1831,33 @@ describe('Drive unified offline replay rules (#1287)', () => {
       await harness.engine.stop();
 
       // Case A: cached drive_search_items resolves server folder chain A -> B -> C.txt at enqueue time.
-      await upsertDriveSearchItems(harness.cacheStore, [
-        {
-          itemId: 'fld_a',
-          parentId: null,
-          kind: 'folder',
-          name: 'A',
-          path: 'A',
-          sizeBytes: 0,
-          starred: false,
-          hidden: false,
-          tags: [],
-          modifiedAt: '2026-12-23T09:00:00Z',
-        },
-        {
-          itemId: 'fld_b',
-          parentId: 'fld_a',
-          kind: 'folder',
-          name: 'B',
-          path: 'A/B',
-          sizeBytes: 0,
-          starred: false,
-          hidden: false,
-          tags: [],
-          modifiedAt: '2026-12-23T09:00:00Z',
-        },
-      ]);
+      await harness.cacheStore.withTransaction(async (tx) => {
+        await upsertDriveSearchItemsTx(tx, [
+          {
+            id: 'fld_a',
+            kind: 'folder',
+            name: 'A',
+            path: 'A',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            tags: [],
+            modified_at: '2026-12-23T09:00:00Z',
+          },
+          {
+            id: 'fld_b',
+            parent_id: 'fld_a',
+            kind: 'folder',
+            name: 'B',
+            path: 'A/B',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            tags: [],
+            modified_at: '2026-12-23T09:00:00Z',
+          },
+        ]);
+      });
       const editCached = await enqueueDriveFileEdit(
         harness.engine,
         harness.durableStore,
@@ -2916,22 +2917,32 @@ describe('Drive unified offline replay rules (#1287)', () => {
 
       // Seed search-only link `fld_search_leaf` under bulk-only `fld_bulk_mid` (spanning BOTH tables),
       // plus stale search parent for `fld_moved_root` -> `fld_old_parent` (must be overridden by bulk '').
-      await upsertDriveSearchItems(harness.cacheStore, [
-        {
-          itemId: 'fld_search_leaf',
-          parentId: 'fld_bulk_mid',
-          kind: 'folder',
-          name: 'SearchLeaf',
-          path: 'BulkRoot/BulkMid/SearchLeaf',
-        },
-        {
-          itemId: 'fld_moved_root',
-          parentId: 'fld_old_parent',
-          kind: 'folder',
-          name: 'MovedToRoot',
-          path: 'OldParent/MovedToRoot',
-        },
-      ]);
+      await harness.cacheStore.withTransaction(async (tx) => {
+        await upsertDriveSearchItemsTx(tx, [
+          {
+            id: 'fld_search_leaf',
+            parent_id: 'fld_bulk_mid',
+            kind: 'folder',
+            name: 'SearchLeaf',
+            path: 'BulkRoot/BulkMid/SearchLeaf',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            modified_at: '2026-12-23T09:00:00.000Z',
+          },
+          {
+            id: 'fld_moved_root',
+            parent_id: 'fld_old_parent',
+            kind: 'folder',
+            name: 'MovedToRoot',
+            path: 'OldParent/MovedToRoot',
+            size_bytes: 0,
+            starred: false,
+            hidden: false,
+            modified_at: '2026-12-23T09:00:00.000Z',
+          },
+        ]);
+      });
 
       // Queue an ancestor folder rename on `fld_bulk_root`.
       const ancestorRename = await enqueueDriveItemRename(

@@ -1,14 +1,14 @@
 import { requireData, type components, type OutpostApiClient } from '@outpost/api-client';
 
 import type { ShellRouteId, WorkspaceLinkTarget } from '@/navigation';
+import type { RecentSearchScope } from '@/storage';
 import type {
   CalendarSearchHit as OfflineCalendarSearchHit,
   ContactSearchHit as OfflineContactSearchHit,
   MailSearchHit as OfflineMailSearchHit,
-  RecentSearchScope,
   TaskSearchHit as OfflineTaskSearchHit,
   TaskSearchPriority,
-} from '@/storage';
+} from '@/stores';
 
 import {
   buildOnlineDriveQuery,

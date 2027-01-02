@@ -19,6 +19,7 @@ import { SignedInCompatibilityBanner, resolveSignedInCompatibilityNotice } from 
 import {
   invalidateQueriesForChanges,
   invalidateQueriesForOperationalEvent,
+  type SyncReconcileStores,
 } from '../sync/invalidation';
 import { ThemeProvider, getPaletteTokens, type ResolvedColorMode } from '../theme';
 import type { ShellBadgeMode, ShellBadgeSnapshot } from './badge-counts';
@@ -1935,20 +1936,48 @@ describe('Live shell badges across BottomTabBar, NavigationRail, SidewaysIconStr
       const rendersAfterLoad = { ...sceneRenders };
 
       // Live SSE mail count update + delta sync task count update refresh chrome without re-rendering scenes!
+      const reconcileStores: SyncReconcileStores = {
+        markSyncTombstones: () => ({
+          markEpoch: 1,
+          markedCount: 0,
+          notifiedDriveIds: new Set<string>(),
+          alreadyMarked: true,
+        }),
+        reconcileSyncChanges: async () => ({
+          ok: true,
+          skipped: false,
+          stoppedReason: null,
+          processedCount: 0,
+          chunksCommitted: 0,
+          mailEvicted: 0,
+          contactsEvicted: 0,
+          calendarEvicted: 0,
+          tasksEvicted: 0,
+          notesEvicted: 0,
+          driveEvicted: 0,
+          recentItemsRemoved: 0,
+          mailAffectedThreadIds: [],
+        }),
+      };
       inboxUnread = 14;
       tasksDue = 6;
       await act(async () => {
         invalidateQueriesForOperationalEvent(queryClient, 'mail.counts_updated', null);
-        await invalidateQueriesForChanges(queryClient, [
-          {
-            seq: 20,
-            pillar: 'tasks',
-            resource_type: 'task',
-            resource_id: 'tsk_2',
-            op: 'upsert',
-            changed_at: '2026-12-20T12:00:00Z',
-          },
-        ]);
+        await invalidateQueriesForChanges(
+          queryClient,
+          [
+            {
+              seq: 20,
+              pillar: 'tasks',
+              resource_type: 'task',
+              resource_id: 'tsk_2',
+              op: 'upsert',
+              changed_at: '2026-12-20T12:00:00Z',
+            },
+          ],
+          undefined,
+          { stores: reconcileStores },
+        );
       });
 
       await waitFor(() => {
@@ -1963,16 +1992,21 @@ describe('Live shell badges across BottomTabBar, NavigationRail, SidewaysIconStr
       // Preference change to 'off' clears every badge cleanly.
       badgeMode = 'off';
       await act(async () => {
-        await invalidateQueriesForChanges(queryClient, [
-          {
-            seq: 21,
-            pillar: 'settings',
-            resource_type: 'preferences',
-            resource_id: 'usr_1',
-            op: 'upsert',
-            changed_at: '2026-12-20T12:01:00Z',
-          },
-        ]);
+        await invalidateQueriesForChanges(
+          queryClient,
+          [
+            {
+              seq: 21,
+              pillar: 'settings',
+              resource_type: 'preferences',
+              resource_id: 'usr_1',
+              op: 'upsert',
+              changed_at: '2026-12-20T12:01:00Z',
+            },
+          ],
+          undefined,
+          { stores: reconcileStores },
+        );
       });
 
       await waitFor(() => {
