@@ -2977,7 +2977,12 @@ async function seedCachedContacts(
     backgroundApiClient: unusedClient,
   });
   for (const contact of contacts) {
-    await contactsStore.upsertFromDetail(contact, contact.etag ?? `"${contact.id}-v1"`);
+    const result = await contactsStore.upsertFromDetail(
+      contact,
+      contact.etag ?? `"${contact.id}-v1"`,
+    );
+    expect(result.ok).toBe(true);
+    expect(result.written).toBe(true);
   }
 }
 

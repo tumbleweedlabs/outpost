@@ -1864,7 +1864,7 @@ describe('NotesScreen (live Notes App)', () => {
       } as unknown as NotesScreenProps['apiClient'];
       // Only root note is cached; `itm_ideas` has no downloaded notes in `cache.db` yet.
       const notesStore = makeNotesStore(cacheStore, gatedApiClient);
-      await notesStore.upsertOfflineNotes([
+      const seedResult = await notesStore.upsertOfflineNotes([
         {
           noteId: 'nte_cached_root',
           title: 'Root Note',
@@ -1881,6 +1881,8 @@ describe('NotesScreen (live Notes App)', () => {
           modifiedAt: '2026-12-20T09:00:00Z',
         },
       ]);
+      expect(seedResult.ok).toBe(true);
+      expect(seedResult.writtenCount).toBe(1);
 
       await renderNotes(
         { width: 390, height: 844 },
