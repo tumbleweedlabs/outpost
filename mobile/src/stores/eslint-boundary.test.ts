@@ -564,6 +564,249 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         code: "import { foo } from '../storage/node-sqlite-adapter';\nexport const x = foo;\n",
         expectedRule: 'no-restricted-imports',
       },
+      // Mail store boundary coverage: ban MailHtmlReader, composer-engine & mixed src/mail root barrel (#1779)
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import React from 'react';\nexport const x = React;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { MAIL_QUERY_KEYS } from '../../screens/email/mail-queries';\nexport const k = MAIL_QUERY_KEYS;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { MailHtmlReader } from '../../mail/MailHtmlReader';\nexport const r = MailHtmlReader;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { MailHtmlReader } from '@/mail/MailHtmlReader';\nexport const r = MailHtmlReader;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { createComposerController } from '../../mail/composer-engine';\nexport const c = createComposerController;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { foo } from '@/mail/composer-engine/editor';\nexport const f = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { prepareMailHtmlDocument } from '../../mail';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { prepareMailHtmlDocument } from '../../mail/index';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { prepareMailHtmlDocument } from '@/mail';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { prepareMailHtmlDocument } from '@/mail/index';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/index.ts',
+        code: "import { prepareMailHtmlDocument } from '../mail';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/index.ts',
+        code: "import { prepareMailHtmlDocument } from '../mail/index';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "export const load = () => import('../../mail/MailHtmlReader');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "export const load = () => require('@/mail/composer-engine');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "export const load = () => import('../../mail');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "export const load = () => require('@/mail');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/index.ts',
+        code: "export const load = () => import('../mail');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "export type Reader = import('../../mail/MailHtmlReader').MailHtmlReaderProps;\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "export type Mixed = import('@/mail').PreparedMailHtml;\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/mail/mail-store.test.ts',
+        code: "import { MailHtmlReader } from '../../mail/MailHtmlReader';\nexport const r = MailHtmlReader;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.test.ts',
+        code: "import { prepareMailHtmlDocument } from '@/mail';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      // Pure Mail domain modules (`mobile/src/mail/**`, excluding MailHtmlReader, composer-engine, mixed index & tests, #1779)
+      {
+        file: 'src/mail/types.ts',
+        code: "import React from 'react';\nexport const x = React;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/query-keys.ts',
+        code: "import { View } from 'react-native';\nexport const x = View;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/views.ts',
+        code: "import type { QueryClient } from '@tanstack/react-query';\nexport type Q = QueryClient;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import * as SQLite from 'expo-sqlite';\nexport const s = SQLite;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { foo } from '../screens/email/mail-queries';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/views.ts',
+        code: "import { BUILT_IN_MAIL_VIEWS } from '@/screens/settings/mail-settings-service';\nexport const v = BUILT_IN_MAIL_VIEWS;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { foo } from '@/components/Button';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { foo } from '../sync/mail-background-prefetch';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/safe-html-guard.ts',
+        code: "import { containsRemoteImageProxyUrl } from '../storage/bulk-cache';\nexport const c = containsRemoteImageProxyUrl;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: "import { openCacheDatabase } from '@/storage';\nexport const o = openCacheDatabase;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: "import { createStoreCoreBundle } from '../stores/core';\nexport const c = createStoreCoreBundle;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: "import { MAIL_PENDING_ACTIONS } from '../queue';\nexport const a = MAIL_PENDING_ACTIONS;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: "import { useOptionalActiveWorkspace } from '@/core';\nexport const h = useOptionalActiveWorkspace;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: "import { useOptionalActiveWorkspace } from '../core/runtime-react';\nexport const h = useOptionalActiveWorkspace;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/domain.ts',
+        code: "export { MailHtmlReader } from './MailHtmlReader';\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/domain.ts',
+        code: "export * from './composer-engine';\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { prepareMailHtmlDocument } from './index';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { prepareMailHtmlDocument } from '@/mail';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: "export const load = () => import('expo-sqlite');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: "export const load = () => require('../core/runtime');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: "export type C = import('../storage/bulk-cache').MailCachedMessageInput;\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/types.tsx',
+        code: 'export const El = () => <div />;\n',
+        expectedRule: 'no-restricted-syntax',
+      },
+      // html-pipeline temporary exemption allows ONLY storage/bulk-cache and storage/cache-db (until #1798)
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import { openCacheDatabase } from '../storage';\nexport const o = openCacheDatabase;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import { searchMailOffline } from '../storage/search-index';\nexport const s = searchMailOffline;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import React from 'react';\nexport const r = React;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import { useOptionalActiveWorkspace } from '../core/runtime-react';\nexport const h = useOptionalActiveWorkspace;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/MailHtmlReader.tsx',
+        code: "import { foo } from '../storage/node-sqlite-adapter';\nexport const x = foo;\n",
+        expectedRule: 'no-restricted-imports',
+      },
     ];
 
     const allowedCases: readonly LintCase[] = [
@@ -680,6 +923,102 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
           "import { NOTES_QUERY_KEYS } from '../screens/notes/notes-queries';",
           "import { SCRATCHPAD_OFFLINE_CACHE_KEY } from './scratchpad-session';",
           'export const refs = [NOTES_QUERY_KEYS, SCRATCHPAD_OFFLINE_CACHE_KEY];',
+          '',
+        ].join('\n'),
+      },
+      // Allowed Mail store & pure Mail domain imports (#1779)
+      {
+        file: 'src/stores/index.ts',
+        code: [
+          "import { createMailReadThroughStore } from './mail';",
+          "export * from './mail';",
+          'export const refs = [createMailReadThroughStore];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/stores/search/offline-search-store.test.ts',
+        code: [
+          "import { createMailReadThroughStore } from '../mail';",
+          'export const refs = [createMailReadThroughStore];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: [
+          "import { isDiskFullError } from '../../storage/disk-full';",
+          "import { BUILT_IN_MAIL_VIEWS, MAIL_QUERY_KEYS, isSafeBlockedMailHtmlDocument } from '../../mail/domain';",
+          "import { mailHtmlCacheKey } from '@/mail/query-keys';",
+          "import { fetchAndPrepareMailHtml } from '../../mail/html-pipeline';",
+          'export const refs = [isDiskFullError, BUILT_IN_MAIL_VIEWS, MAIL_QUERY_KEYS, isSafeBlockedMailHtmlDocument, mailHtmlCacheKey, fetchAndPrepareMailHtml];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/mail/types.ts',
+        code: [
+          "import type { components } from '@outpost/api-client';",
+          "import type { CachedSafeMailHtmlDocument } from './safe-html-guard';",
+          "export type MailAccountResource = components['schemas']['MailAccountResource'];",
+          'export type SafeDoc = CachedSafeMailHtmlDocument;',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: [
+          "import { MOBILE_PROTOCOL_HEADER } from '../core/http';",
+          "import { normalizeInstanceUrl } from '@/core/http';",
+          'export const refs = [MOBILE_PROTOCOL_HEADER, normalizeInstanceUrl];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: [
+          "import { MOBILE_PROTOCOL_HEADER, normalizeInstanceUrl } from '../core/http';",
+          "import { getCachedMailSafeHtml, runWithDiskFullGuard, saveCachedMailSafeHtml, type DiskFullGuard } from '../storage/bulk-cache';",
+          "import type { CacheStore } from '../storage/cache-db';",
+          "import { containsRemoteImageProxyUrl, isSafeBlockedMailHtmlDocument } from './safe-html-guard';",
+          'export type Store = CacheStore;',
+          'export type Guard = DiskFullGuard;',
+          'export const refs = [MOBILE_PROTOCOL_HEADER, normalizeInstanceUrl, getCachedMailSafeHtml, runWithDiskFullGuard, saveCachedMailSafeHtml, containsRemoteImageProxyUrl, isSafeBlockedMailHtmlDocument];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/mail/MailHtmlReader.tsx',
+        code: [
+          "import React from 'react';",
+          "import { View } from 'react-native';",
+          'export const Reader = () => <View>{React.version}</View>;',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/mail/composer-engine/editor.ts',
+        code: [
+          "import React from 'react';",
+          'export const refs = [React];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/mail/index.ts',
+        code: [
+          "export { MailHtmlReader } from './MailHtmlReader';",
+          "export * from './composer-engine';",
+          "export { prepareMailHtmlDocument } from './html-pipeline';",
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/mail/reexports.test.ts',
+        code: [
+          "import { MAIL_QUERY_KEYS } from '../screens/email/mail-queries';",
+          "import { BUILT_IN_MAIL_VIEWS } from '../screens/settings/mail-settings-service';",
+          'export const refs = [MAIL_QUERY_KEYS, BUILT_IN_MAIL_VIEWS];',
           '',
         ].join('\n'),
       },

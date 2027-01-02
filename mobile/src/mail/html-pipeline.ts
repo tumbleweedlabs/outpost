@@ -1,14 +1,26 @@
 import { MOBILE_PROTOCOL_HEADER, normalizeInstanceUrl } from '../core/http';
+// TEMPORARY (#1779, removed in #1798): retained solely for `createMailHtmlOfflineCache`
+// until callers migrate to `stores.mail`.
 import {
-  containsRemoteImageProxyUrl,
   getCachedMailSafeHtml,
   runWithDiskFullGuard,
   saveCachedMailSafeHtml,
   type DiskFullGuard,
 } from '../storage/bulk-cache';
 import type { CacheStore } from '../storage/cache-db';
+import { mailHtmlCacheKey } from './query-keys';
+import {
+  REMOTE_IMAGE_PROXY_URL_RE,
+  containsRemoteImageProxyUrl,
+  isSafeBlockedMailHtmlDocument,
+} from './safe-html-guard';
 
-export { containsRemoteImageProxyUrl };
+export {
+  REMOTE_IMAGE_PROXY_URL_RE,
+  containsRemoteImageProxyUrl,
+  isSafeBlockedMailHtmlDocument,
+  mailHtmlCacheKey,
+};
 
 export const ALLOWED_LINK_SCHEMES = ['https', 'http', 'mailto', 'tel'] as const;
 export type AllowedLinkScheme = (typeof ALLOWED_LINK_SCHEMES)[number];
@@ -809,19 +821,10 @@ export interface MailHtmlOfflineCache {
   remove(workspaceId: string, messageId: string): Promise<void>;
 }
 
-export function mailHtmlCacheKey(workspaceId: string, messageId: string): string {
-  return `mail:html:${workspaceId}:${messageId}`;
-}
-
 function isStrictlyBlockedOfflineDoc(
   doc: PreparedMailHtml | null | undefined,
 ): doc is PreparedMailHtml {
-  if (!doc || typeof doc !== 'object') return false;
-  if (doc.remoteImagesLoaded !== false) return false;
-  if (!doc.securityPolicy || doc.securityPolicy.mode !== 'blocked') return false;
-  if (typeof doc.html !== 'string' || typeof doc.messageId !== 'string') return false;
-  if (containsRemoteImageProxyUrl(doc.html)) return false;
-  return true;
+  return isSafeBlockedMailHtmlDocument(doc);
 }
 
 function isBulkCacheCapable(storage: MailHtmlCacheStorage): storage is CacheStore {

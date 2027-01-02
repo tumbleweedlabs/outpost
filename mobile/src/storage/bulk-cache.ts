@@ -1,3 +1,17 @@
+import {
+  REMOTE_IMAGE_PROXY_URL_RE,
+  containsRemoteImageProxyUrl,
+  isSafeBlockedMailHtmlDocument,
+  type CachedSafeMailHtmlDocument,
+} from '../mail/safe-html-guard';
+import type {
+  ListCachedMailConversationsOptions,
+  ListCachedMailMessagesOptions,
+  MailCachedConversationInput,
+  MailCachedConversationRecord,
+  MailCachedMessageInput,
+  MailCachedMessageRecord,
+} from '../mail/types';
 import type { CacheOperationPriority, CacheStore } from './cache-db';
 import {
   createDiskFullGuard,
@@ -10,12 +24,22 @@ import {
 import type { SqliteBindValue, SqliteTransaction } from './types';
 
 export {
+  REMOTE_IMAGE_PROXY_URL_RE,
+  containsRemoteImageProxyUrl,
   createDiskFullGuard,
   isDiskFullError,
+  isSafeBlockedMailHtmlDocument,
   runWithDiskFullGuard,
+  type CachedSafeMailHtmlDocument,
   type DiskFullGuard,
   type DiskFullGuardOptions,
   type DiskFullGuardResult,
+  type ListCachedMailConversationsOptions,
+  type ListCachedMailMessagesOptions,
+  type MailCachedConversationInput,
+  type MailCachedConversationRecord,
+  type MailCachedMessageInput,
+  type MailCachedMessageRecord,
 };
 
 /**
@@ -175,120 +199,6 @@ async function runChunkedBulkWrite<T>(
 // -----------------------------------------------------------------------------
 // Mail bulk cache (`mail_cached_conversations` & `mail_cached_messages`)
 // -----------------------------------------------------------------------------
-
-/**
- * Minimal structural shape of a prepared safe offline Mail HTML document
- * (`PreparedMailHtml` with `load_remote=false` / `securityPolicy.mode === 'blocked'`).
- */
-export interface CachedSafeMailHtmlDocument {
-  readonly messageId: string;
-  readonly html: string;
-  readonly remoteImagesLoaded: false;
-  readonly securityPolicy: {
-    readonly mode: 'blocked';
-    readonly [key: string]: unknown;
-  };
-  readonly [key: string]: unknown;
-}
-
-export const REMOTE_IMAGE_PROXY_URL_RE =
-  /\/api\/v1\/mail\/(?:remote-image|image-proxy)(?:\?|["'\s)&>]|$)/i;
-
-/**
- * Returns `true` when HTML contains any Outpost signed remote-image proxy URL
- * (`/api/v1/mail/remote-image?...` or legacy `/api/v1/mail/image-proxy?...`),
- * which must NEVER be persisted into `cache.db` (ADR-0034).
- */
-export function containsRemoteImageProxyUrl(html: string): boolean {
-  return REMOTE_IMAGE_PROXY_URL_RE.test(html);
-}
-
-/**
- * Enforces ADR-0034: only strictly blocked (`load_remote=false`) sanitized HTML
- * documents without any signed remote-image proxy URLs may ever be persisted
- * into `cache.db`, preventing signed 24-hour remote-image proxy URLs from being
- * stored on disk.
- */
-export function isSafeBlockedMailHtmlDocument(doc: unknown): doc is CachedSafeMailHtmlDocument {
-  if (!doc || typeof doc !== 'object') {
-    return false;
-  }
-  const candidate = doc as Record<string, unknown>;
-  if (candidate.remoteImagesLoaded !== false) {
-    return false;
-  }
-  if (typeof candidate.html !== 'string' || typeof candidate.messageId !== 'string') {
-    return false;
-  }
-  if (containsRemoteImageProxyUrl(candidate.html)) {
-    return false;
-  }
-  const policy = candidate.securityPolicy;
-  if (!policy || typeof policy !== 'object') {
-    return false;
-  }
-  return (policy as Record<string, unknown>).mode === 'blocked';
-}
-
-export interface MailCachedConversationInput {
-  readonly threadId: string;
-  readonly accountId: string;
-  readonly primaryFolderId?: string | null;
-  readonly folderIds?: readonly string[];
-  /**
-   * When `true`, merges `folderIds` / `primaryFolderId` with any folders already
-   * recorded for this thread instead of replacing them (used during multi-folder
-   * background backfill so threads present in multiple folders retain every link).
-   */
-  readonly mergeFolderIds?: boolean;
-  /**
-   * Mail View IDs this conversation belongs to (`mail_cached_conversation_views`).
-   * When omitted, automatically extracted from `detail.views` or `summary.views`
-   * if present as an array (e.g. `mail_view_summaries`). Pass `[]` with
-   * `mergeViewIds: false` (default) to clear all view links authoritatively.
-   */
-  readonly viewIds?: readonly string[];
-  /**
-   * When `true`, merges `viewIds` into existing `mail_cached_conversation_views`
-   * links for this thread instead of replacing them (used on Mail View fetches
-   * against older servers that omit `summary.views`).
-   */
-  readonly mergeViewIds?: boolean;
-  readonly subject?: string | null;
-  readonly latestAt?: string | null;
-  readonly latestAtMs?: number;
-  readonly isRead?: boolean;
-  readonly isFlagged?: boolean;
-  readonly summary?: unknown;
-  readonly detail?: unknown;
-}
-
-export interface MailCachedConversationRecord<TSummary = unknown, TDetail = unknown> {
-  readonly threadId: string;
-  readonly accountId: string;
-  readonly primaryFolderId: string;
-  readonly folderIds: readonly string[];
-  readonly subject: string;
-  readonly latestAt: string;
-  readonly latestAtMs: number;
-  readonly isRead: boolean;
-  readonly isFlagged: boolean;
-  readonly summary: TSummary | null;
-  readonly detail: TDetail | null;
-  readonly cachedAt: string;
-}
-
-export interface ListCachedMailConversationsOptions {
-  readonly accountId?: string;
-  readonly folderId?: string;
-  readonly folderIds?: readonly string[];
-  readonly excludeFolderIds?: readonly string[];
-  readonly viewId?: string;
-  readonly isFlagged?: boolean;
-  readonly beforeMs?: number;
-  readonly limit?: number;
-  readonly offset?: number;
-}
 
 interface RawMailCachedConversationRow {
   readonly thread_id: string;
@@ -1042,62 +952,6 @@ export async function reconcileCachedMailMessageViewLinks(
       : { removedLinks: 0, stoppedOnDiskFull: true };
   }
   return { removedLinks: await runTx(), stoppedOnDiskFull: false };
-}
-
-export interface MailCachedMessageInput {
-  readonly messageId: string;
-  readonly threadId: string;
-  readonly accountId: string;
-  readonly folderId: string;
-  readonly dateIso?: string | null;
-  readonly dateMs?: number;
-  readonly isRead?: boolean;
-  readonly isFlagged?: boolean;
-  /**
-   * Mail View IDs this message belongs to (`mail_cached_message_views`).
-   * When omitted, automatically extracted from `detail.views` or `summary.views`
-   * if present as an array. Pass `[]` with `mergeViewIds: false` (default) to
-   * clear all view links authoritatively.
-   */
-  readonly viewIds?: readonly string[];
-  /**
-   * When `true`, merges `viewIds` into existing `mail_cached_message_views`
-   * links for this message instead of replacing them.
-   */
-  readonly mergeViewIds?: boolean;
-  readonly summary?: unknown;
-  readonly detail?: unknown;
-  /** Strictly `load_remote=false` (`securityPolicy.mode === 'blocked'`) HTML document. */
-  readonly safeHtml?: CachedSafeMailHtmlDocument | null;
-}
-
-export interface MailCachedMessageRecord<TSummary = unknown, TDetail = unknown> {
-  readonly messageId: string;
-  readonly threadId: string;
-  readonly accountId: string;
-  readonly folderId: string;
-  readonly dateIso: string;
-  readonly dateMs: number;
-  readonly isRead: boolean;
-  readonly isFlagged: boolean;
-  readonly summary: TSummary | null;
-  readonly detail: TDetail | null;
-  readonly safeHtml: CachedSafeMailHtmlDocument | null;
-  readonly cachedAt: string;
-}
-
-export interface ListCachedMailMessagesOptions {
-  readonly accountId?: string;
-  readonly folderId?: string;
-  readonly folderIds?: readonly string[];
-  readonly excludeFolderIds?: readonly string[];
-  readonly viewId?: string;
-  readonly threadId?: string;
-  readonly isFlagged?: boolean;
-  readonly beforeMs?: number;
-  readonly order?: 'asc' | 'desc';
-  readonly limit?: number;
-  readonly offset?: number;
 }
 
 interface RawMailCachedMessageRow {
