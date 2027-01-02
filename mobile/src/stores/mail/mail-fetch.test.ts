@@ -909,7 +909,7 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       ]);
     });
 
-    it('clears view links on Mail View 404, evicts+fences folder on folder 404, and falls back to SQLite offline and on 5xx', async () => {
+    it('clears view links on Mail View 404, preserves cached folder mail on folder-list 404, and falls back to SQLite offline and on 5xx', async () => {
       const h = await setup();
       const folders = [
         makeFolder('mfl_in', 'mac_1', 'inbox', 'Inbox'),
@@ -992,7 +992,8 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       ).rejects.toMatchObject({ name: 'MailRequestError', status: 404 });
       expect(await h.reader.listCachedMessages({ viewId: 'rule_deleted' })).toEqual([]);
 
-      // 404 on folder selection evicts & fences folder + cleans legacy mail:html:* keys.
+      // 404 on folder list throws without wiping offline folder copies (folder deletions
+      // arrive via delta sync `mail_folder` deletes, so a proxy/restart 404 must never wipe mail).
       const preFolderToken = h.env.core.fences.captureFetchToken();
       await expect(
         h.fetches.fetchListPage({
@@ -1001,12 +1002,12 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           folders,
         }),
       ).rejects.toMatchObject({ name: 'MailRequestError', status: 404 });
-      expect(await h.reader.readCachedConversation('thr_custom_only')).toBeNull();
-      expect(await h.reader.readCachedMessage('msg_custom_1')).toBeNull();
+      expect(await h.reader.readCachedConversation('thr_custom_only')).not.toBeNull();
+      expect(await h.reader.readCachedMessage('msg_custom_1')).not.toBeNull();
       expect(
         await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_custom_1')),
-      ).toBeNull();
-      expect(h.env.core.fences.isIdFenced('mail', 'mfl_custom', preFolderToken)).toBe(true);
+      ).not.toBeNull();
+      expect(h.env.core.fences.isIdFenced('mail', 'mfl_custom', preFolderToken)).toBe(false);
 
       // Offline fallback reads directly from SQLite.
       const offlinePage = await h.fetches.fetchListPage({

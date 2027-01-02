@@ -91,7 +91,6 @@ import {
   DEFAULT_MAIL_WRITE_CHUNK_SIZE,
   MAIL_WRITE_LANE,
   dedupeMailIds,
-  evictMailByFolderTx,
   evictMailByThreadTx,
   evictMailMessagesTx,
   reconcileMailConversationViewLinksTx,
@@ -502,10 +501,6 @@ function mailViewDeletedEpochKey(viewId: string): string {
 
 function mailViewListSuccessKey(viewId: string): string {
   return `mail:list:view:${viewId}`;
-}
-
-function mailFolderListSuccessKey(folderId: string): string {
-  return `mail:list:folder:${folderId}`;
 }
 
 function invokeOnNotFoundSafely(
@@ -1063,53 +1058,6 @@ async function clearMailViewLinksOn404(
         deps.writeEpoch.recordMetadataCommitted(convKey, writeToken);
         deps.writeEpoch.recordMetadataCommitted(msgKey, writeToken);
         deps.writeEpoch.recordMetadataCommitted(deletedKey, writeToken);
-      }
-    },
-    {
-      expectedGeneration,
-      priority: resolveWritePriority(options, 'normal'),
-      diskFullGuard: options.diskFullGuard,
-    },
-  );
-}
-
-async function evictMailFolderOn404(
-  deps: MailFetchDeps,
-  folderId: string,
-  writeToken: FenceToken,
-  expectedGeneration: number,
-  options: MailFetchBaseOptions,
-): Promise<void> {
-  const listSuccessKey = mailFolderListSuccessKey(folderId);
-  if (
-    deps.writeEpoch.isFolderStale(folderId, writeToken) ||
-    deps.writeEpoch.isMetadataStale(listSuccessKey, writeToken)
-  ) {
-    return;
-  }
-  const fenceEpoch = deps.core.fences.fenceId('mail', folderId);
-  await persistMailCacheWriteSafely(
-    deps,
-    false,
-    async (scope) => {
-      const outcome = await scope.runTransaction(
-        async (tx) => {
-          if (
-            deps.writeEpoch.isFolderStale(folderId, fenceEpoch) ||
-            deps.writeEpoch.isMetadataStale(listSuccessKey, writeToken)
-          ) {
-            return { evicted: false };
-          }
-          await evictMailByFolderTx(tx, deps.userId, folderId, {
-            clearSearch: true,
-            clearRecents: true,
-          });
-          return { evicted: true };
-        },
-        { useFtsLane: true },
-      );
-      if (outcome.ok && outcome.value.evicted) {
-        deps.writeEpoch.recordFolderCommitted(folderId, fenceEpoch);
       }
     },
     {
@@ -1705,9 +1653,7 @@ export async function fetchMailListPage(
       });
 
       if (!res.response.ok || !res.data) {
-        if (res.response.status === 404 && folderId) {
-          await evictMailFolderOn404(deps, folderId, writeToken, expectedGeneration, options);
-        } else if (res.response.status >= 500) {
+        if (res.response.status >= 500) {
           const cachedPage = await readOfflineFallback().catch(() => null);
           if (cachedPage && cachedPage.items.length > 0) {
             return {
@@ -1724,9 +1670,6 @@ export async function fetchMailListPage(
         );
       }
 
-      if (folderId) {
-        deps.writeEpoch.recordMetadataCommitted(mailFolderListSuccessKey(folderId), writeToken);
-      }
       const latestSeq = extractLatestSeq(res.response);
       const raw = res.data.items ?? [];
       let cacheWrite = makeEmptyCacheWrite('none');
@@ -1788,9 +1731,7 @@ export async function fetchMailListPage(
     });
 
     if (!res.response.ok || !res.data) {
-      if (res.response.status === 404 && folderId) {
-        await evictMailFolderOn404(deps, folderId, writeToken, expectedGeneration, options);
-      } else if (res.response.status >= 500) {
+      if (res.response.status >= 500) {
         const cachedPage = await readOfflineFallback().catch(() => null);
         if (cachedPage && cachedPage.items.length > 0) {
           return {
@@ -1804,9 +1745,6 @@ export async function fetchMailListPage(
       throw await toMailRequestError(res, `Could not load messages (${res.response.status}).`);
     }
 
-    if (folderId) {
-      deps.writeEpoch.recordMetadataCommitted(mailFolderListSuccessKey(folderId), writeToken);
-    }
     const latestSeq = extractLatestSeq(res.response);
     const raw = res.data.items ?? [];
     let cacheWrite = makeEmptyCacheWrite('none');
