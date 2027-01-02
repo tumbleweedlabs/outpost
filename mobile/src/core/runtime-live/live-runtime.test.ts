@@ -636,7 +636,7 @@ describe('live-runtime direct createMobileAppStores wiring (#1695, #1717, #1729,
         expect(reconcileRes.skipped).toBe(false);
         expect(reconcileRes.chunksCommitted).toBe(1);
         expect(reconcileRes.mailAffectedThreadIds).toEqual(fixture.expectedAffectedThreadIds);
-        // Strictly 1 SQLite transaction (Phase 1 per-App store delegate only; zero Phase 2 legacy tx).
+        // Strictly 1 SQLite transaction via the per-App store delegate.
         expect(trackedSqlite.getTransactionCount()).toBe(1);
 
         await fixture.assertEvicted(stores);
@@ -983,7 +983,7 @@ describe('live-runtime direct createMobileAppStores wiring (#1695, #1717, #1729,
       },
     ];
 
-    // 1. Foreground session: verify atomic single-transaction Phase 1 eviction (zero Phase 2 tx).
+    // 1. Foreground session: verify atomic single-transaction delegate eviction.
     {
       const fetchImpl = createSignedInFetch();
       const harness = await createTestRuntimePorts({
@@ -1036,7 +1036,7 @@ describe('live-runtime direct createMobileAppStores wiring (#1695, #1717, #1729,
         const reconcileRes = await stores.reconcileSyncChanges(driveDeleteChanges);
         expect(reconcileRes.ok).toBe(true);
         expect(reconcileRes.chunksCommitted).toBe(1);
-        // Strictly 1 SQLite transaction (Phase 1 stores.drive delegate only; zero Phase 2 legacy tx).
+        // Strictly 1 SQLite transaction via the stores.drive delegate.
         expect(trackedSqlite.getTransactionCount()).toBe(1);
 
         expect(await stores.drive.readItem('fld_live_drive')).toBeNull();

@@ -1690,7 +1690,8 @@ export function createSyncReconcileCoordinator(
     } else {
       // Fence synchronously before async queueing so stale in-flight fetches are blocked
       // even when callers invoke `reconcileSyncChanges` directly without `markSyncTombstones`.
-      // Drive tombstone hooks are notified once per chunk with `[resourceId, ...descendants]`.
+      // Drive tombstone hooks are notified after each chunk commits, deduplicated per run:
+      // the direct ID first, then newly discovered descendants.
       const directToken = applyTombstoneFences(coalesced, false);
       markEpoch = directToken.markEpoch;
     }
