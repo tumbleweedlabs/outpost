@@ -12,10 +12,15 @@ import {
 import { createMemoryFileProviderBridge } from '../../../modules/outpost-file-provider/src';
 import { MOBILE_CAPABILITIES } from '../../auth/capabilities';
 import { CALENDAR_QUERY_KEYS } from '../../calendar-primitives/query-keys';
-import type { CalendarEventResource, CalendarResource } from '../../calendar-primitives/types';
+import type {
+  CalendarEventDocument,
+  CalendarEventResource,
+  CalendarResource,
+} from '../../calendar-primitives/types';
 import {
   contactsQueryKeys,
   type AddressBook,
+  type ContactDetail,
   type ContactDetailResult,
   type ContactPageResult,
   type ContactsIndex,
@@ -42,27 +47,11 @@ import {
   type DriveListing,
   type DriveTag,
 } from '../../drive';
-import {
-  createDiskFullGuard,
-  getCachedCalendarEvent,
-  getCachedContact,
-  getCachedDriveItem,
-  getCachedTaskItem,
-  upsertCachedCalendarEvents,
-  upsertCachedContacts,
-  upsertCachedDriveItems,
-  upsertCachedTaskItems,
-} from '../../storage/bulk-cache';
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
+import { createDiskFullGuard } from '../../storage/disk-full';
 import type { DurableNotesStagingStore } from '../../storage/durable-notes-staging';
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
 import { listRecentOpenedItems, recordRecentOpenedItem } from '../../storage/recent-activity';
-import {
-  searchDriveOffline,
-  searchNotesOffline,
-  upsertDriveSearchItems,
-  upsertNotesOfflineText,
-} from '../../storage/search-index';
 import type { PendingChangesEngine } from '../../queue/engine';
 import { DEFAULT_APP_PREFERENCES } from '../runtime/app-stores';
 import { createTestMobileAppStores } from '../runtime/test-harness';
@@ -816,46 +805,101 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       dbPath: path.join(tempDir, 'cache.db'),
       driver: createNodeSqliteDriver(),
     });
+    const teardownFns: (() => Promise<void> | void)[] = [];
     try {
-      await upsertCachedCalendarEvents(cacheStore, [
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example',
+        auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+        fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
+      });
+      const liveStores = createMobileAppStores({
+        scope: {
+          instanceUrl: 'https://outpost.example',
+          userId: 'usr_1',
+          familyId: 'fam_1',
+        },
+        storage: { cache: cacheStore },
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => null,
+        httpTransport: {
+          instanceUrl: 'https://outpost.example',
+          fetchImpl: async () => new Response(JSON.stringify({}), { status: 200 }),
+          getAccessToken: async () => 'tok_1',
+          protocolRevision: 1,
+        },
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        createDiskFullGuard,
+        registerSessionTeardown: (fn) => {
+          teardownFns.push(fn);
+          return () => undefined;
+        },
+      });
+
+      await liveStores.calendar.upsertCachedEventDocuments([
         {
-          eventId: 'evt_del_1',
-          calendarId: 'cal_1',
-          payload: { id: 'evt_del_1', title: 'Standup' },
+          id: 'evt_del_1',
+          uid: 'evt_del_1@example.test',
+          calendar_id: 'cal_1',
+          summary: 'Standup',
+          start: '2026-12-20T09:00:00Z',
+          end: '2026-12-20T09:30:00Z',
+          all_day: false,
+          timezone: 'UTC',
+          etag: '"e-del-1"',
+          read_only: false,
+        } as unknown as CalendarEventDocument,
+      ]);
+      await liveStores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_del_1',
+          address_book_id: 'ab_1',
+          display_name: 'Alex Rivera',
+          first_name: 'Alex',
+          last_name: 'Rivera',
+          emails: [],
+          phones: [],
+          addresses: [],
+          urls: [],
+          group_ids: [],
+        } as unknown as ContactDetail,
+        '"c-del-1"',
+      );
+      await liveStores.tasks.upsertCachedTasks([
+        {
+          id: 'tsk_del_1',
+          task_number: 1,
+          ref: 'T-1',
+          column_id: 'col_1',
+          title: 'Ship fix',
+          description: '',
+          priority: 'none',
+          position: 'a0',
+          has_recurrence: false,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-20T00:00:00Z',
+          version: 1,
+          etag: '"t-del-1"',
         },
       ]);
-      await upsertCachedContacts(cacheStore, [
+      await liveStores.drive.upsertCachedItems([
         {
-          contactId: 'cnt_del_1',
-          addressBookId: 'ab_1',
-          displayName: 'Alex Rivera',
-          summary: { id: 'cnt_del_1', display_name: 'Alex Rivera' },
-        },
-      ]);
-      await upsertCachedTaskItems(cacheStore, [
-        {
-          taskId: 'tsk_del_1',
-          columnId: 'col_1',
-          payload: { id: 'tsk_del_1', title: 'Ship fix' },
-        },
-      ]);
-      await upsertCachedDriveItems(cacheStore, [
-        {
-          itemId: 'drv_del_1',
+          id: 'drv_del_1',
           kind: 'file',
           name: 'notes.txt',
           path: '/notes.txt',
-          item: { id: 'drv_del_1', name: 'notes.txt', kind: 'file' },
-        },
+          hidden: false,
+          starred: false,
+          size_bytes: 12,
+        } as DriveItem,
       ]);
 
-      expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).not.toBeNull();
-      expect(await getCachedContact(cacheStore, 'cnt_del_1')).not.toBeNull();
-      expect(await getCachedTaskItem(cacheStore, 'tsk_del_1')).not.toBeNull();
-      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).not.toBeNull();
+      expect(await liveStores.calendar.readEventDetail('evt_del_1')).not.toBeNull();
+      expect(await liveStores.contacts.readContact('cnt_del_1')).not.toBeNull();
+      expect(await liveStores.tasks.readTask('tsk_del_1')).not.toBeNull();
+      expect(await liveStores.drive.readItem('drv_del_1')).not.toBeNull();
 
       const transport = createLiveInstanceTransportPort();
-      const testStores = createTestMobileAppStores();
       expect(typeof transport.reconcilePillarCacheChange).toBe('function');
 
       const calendarOutcome = await transport.reconcilePillarCacheChange!({
@@ -868,7 +912,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
-        stores: testStores,
+        stores: liveStores,
         queryClient,
       });
       const contactsOutcome = await transport.reconcilePillarCacheChange!({
@@ -881,7 +925,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
-        stores: testStores,
+        stores: liveStores,
         queryClient,
       });
       const tasksOutcome = await transport.reconcilePillarCacheChange!({
@@ -894,7 +938,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
-        stores: testStores,
+        stores: liveStores,
         queryClient,
       });
       const driveOutcome = await transport.reconcilePillarCacheChange!({
@@ -907,7 +951,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
-        stores: testStores,
+        stores: liveStores,
         queryClient,
       });
       const storageOutcome = await transport.reconcilePillarCacheChange!({
@@ -920,7 +964,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'upsert',
         },
         cacheStore,
-        stores: testStores,
+        stores: liveStores,
         queryClient,
       });
       const trashItemOutcome = await transport.reconcilePillarCacheChange!({
@@ -933,7 +977,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
-        stores: testStores,
+        stores: liveStores,
         queryClient,
       });
 
@@ -943,13 +987,16 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       expect(driveOutcome).toBeUndefined();
       expect(storageOutcome).toBe(false);
       expect(trashItemOutcome).toBe(false);
-      // Bulk SQLite reconciliation is owned solely by `stores.reconcileSyncChanges`
+      // SQLite reconciliation is owned solely by `stores.reconcileSyncChanges`
       // so per-change handlers never race Phase 1 FTS5/folder-path lookups.
-      expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).not.toBeNull();
-      expect(await getCachedContact(cacheStore, 'cnt_del_1')).not.toBeNull();
-      expect(await getCachedTaskItem(cacheStore, 'tsk_del_1')).not.toBeNull();
-      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).not.toBeNull();
+      expect(await liveStores.calendar.readEventDetail('evt_del_1')).not.toBeNull();
+      expect(await liveStores.contacts.readContact('cnt_del_1')).not.toBeNull();
+      expect(await liveStores.tasks.readTask('tsk_del_1')).not.toBeNull();
+      expect(await liveStores.drive.readItem('drv_del_1')).not.toBeNull();
     } finally {
+      for (const fn of teardownFns) {
+        await fn();
+      }
       queryClient.clear();
       await cacheStore.close();
       await rm(tempDir, { recursive: true, force: true });
@@ -969,57 +1016,69 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
     const quietRefreshedDriveChanges: string[] = [];
 
     try {
-      await upsertDriveSearchItems(cacheStore, [
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example',
+        auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+        fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
+      });
+      const liveStores = createMobileAppStores({
+        scope: {
+          instanceUrl: 'https://outpost.example',
+          userId: 'usr_1',
+          familyId: 'fam_1',
+        },
+        storage: { cache: cacheStore },
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => null,
+        httpTransport: {
+          instanceUrl: 'https://outpost.example',
+          fetchImpl: async () => new Response(JSON.stringify({}), { status: 200 }),
+          getAccessToken: async () => 'tok_1',
+          protocolRevision: 1,
+        },
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        createDiskFullGuard,
+        registerSessionTeardown: (fn) => {
+          teardownFns.push(fn);
+          return () => undefined;
+        },
+      });
+
+      await liveStores.drive.upsertCachedItems([
         {
-          itemId: 'fld_projects',
-          parentId: null,
+          id: 'fld_projects',
           kind: 'folder',
           name: 'Projects',
           path: '/Projects',
-          etag: '"fp-1"',
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
+          write_etag: '"fp-1"',
         },
         {
-          itemId: 'drv_nested_spec',
-          parentId: 'fld_projects',
+          id: 'drv_nested_spec',
+          parent_id: 'fld_projects',
           kind: 'file',
           name: 'Spec.md',
           path: '/Projects/Spec.md',
-          extension: 'md',
-          etag: '"ds-1"',
+          hidden: false,
+          starred: false,
+          size_bytes: 64,
+          write_etag: '"ds-1"',
         },
         {
-          itemId: 'drv_sibling_keep',
-          parentId: null,
+          id: 'drv_sibling_keep',
           kind: 'file',
           name: 'Unrelated.pdf',
           path: '/Other/Unrelated.pdf',
-          extension: 'pdf',
-          etag: '"du-1"',
+          hidden: false,
+          starred: false,
+          size_bytes: 128,
+          write_etag: '"du-1"',
         },
       ]);
-      await upsertCachedDriveItems(cacheStore, [
-        {
-          itemId: 'fld_projects',
-          kind: 'folder',
-          name: 'Projects',
-          path: '/Projects',
-          item: { id: 'fld_projects', name: 'Projects', kind: 'folder' },
-        },
-        {
-          itemId: 'drv_nested_spec',
-          parentId: 'fld_projects',
-          kind: 'file',
-          name: 'Spec.md',
-          path: '/Projects/Spec.md',
-          item: {
-            id: 'drv_nested_spec',
-            parent_id: 'fld_projects',
-            name: 'Spec.md',
-            kind: 'file',
-          },
-        },
-      ]);
-      await upsertNotesOfflineText(cacheStore, [
+      await liveStores.notes.upsertOfflineNotes([
         {
           noteId: 'nt_nested_spec',
           title: 'NestedSpecToken',
@@ -1039,21 +1098,35 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           etag: '"ns-2"',
         },
       ]);
-      await upsertCachedCalendarEvents(cacheStore, [
+      await liveStores.calendar.upsertCachedEventDocuments([
         {
-          eventId: 'evt_batch_del',
-          calendarId: 'cal_1',
-          payload: { id: 'evt_batch_del', title: 'Batch Deleted Event' },
-        },
+          id: 'evt_batch_del',
+          uid: 'evt_batch_del@example.test',
+          calendar_id: 'cal_1',
+          summary: 'Batch Deleted Event',
+          start: '2026-12-20T09:00:00Z',
+          end: '2026-12-20T09:30:00Z',
+          all_day: false,
+          timezone: 'UTC',
+          etag: '"e-batch-1"',
+          read_only: false,
+        } as unknown as CalendarEventDocument,
       ]);
-      await upsertCachedContacts(cacheStore, [
+      await liveStores.contacts.upsertFromDetail(
         {
-          contactId: 'cnt_batch_del',
-          addressBookId: 'ab_1',
-          displayName: 'Batch Deleted Contact',
-          summary: { id: 'cnt_batch_del', display_name: 'Batch Deleted Contact' },
-        },
-      ]);
+          id: 'cnt_batch_del',
+          address_book_id: 'ab_1',
+          display_name: 'Batch Deleted Contact',
+          first_name: 'Batch',
+          last_name: 'Contact',
+          emails: [],
+          phones: [],
+          addresses: [],
+          urls: [],
+          group_ids: [],
+        } as unknown as ContactDetail,
+        '"c-batch-1"',
+      );
 
       await recordRecentOpenedItem(cacheStore, {
         pillar: 'drive',
@@ -1076,34 +1149,6 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         title: 'SafeSiblingNoteToken',
       });
 
-      const apiClient = createOutpostClient({
-        baseUrl: 'https://outpost.example',
-        auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
-        fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
-      });
-      const liveStores = createMobileAppStores({
-        scope: {
-          instanceUrl: 'https://outpost.example',
-          userId: 'usr_1',
-          familyId: 'fam_1',
-        },
-        storage: { cache: cacheStore } as never,
-        apiClient,
-        backgroundApiClient: apiClient,
-        getCapabilities: () => null,
-        httpTransport: {
-          instanceUrl: 'https://outpost.example',
-          fetchImpl: async () => new Response(JSON.stringify({}), { status: 200 }),
-          getAccessToken: async () => 'tok_1',
-          protocolRevision: 1,
-        },
-        getPreferences: async () => DEFAULT_APP_PREFERENCES,
-        createDiskFullGuard,
-        registerSessionTeardown: (fn) => {
-          teardownFns.push(fn);
-          return () => undefined;
-        },
-      });
       const transport = createLiveInstanceTransportPort();
       const inactiveRegistry = createInactiveTabInvalidationRegistry({
         pillars: {
@@ -1201,25 +1246,25 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         expect(reconcileResult?.notesEvicted).toBe(1);
         expect(reconcileResult?.recentItemsRemoved).toBe(3);
 
-        // Phase 1 looked up `/Projects` before Phase 2 evicted Drive search/bulk rows:
-        // folder, nested Drive file, nested Note, and all 3 recents are gone while siblings remain.
-        expect(await searchDriveOffline(cacheStore, 'Projects')).toEqual([]);
-        expect(await searchDriveOffline(cacheStore, 'Spec')).toEqual([]);
-        expect((await searchDriveOffline(cacheStore, 'Unrelated')).map((h) => h.itemId)).toEqual([
+        // Phase 1 looked up `/Projects` and atomically evicted folder, nested Drive file,
+        // nested Note, and all 3 recents while leaving unrelated siblings intact.
+        expect(await liveStores.search.searchDrive('Projects')).toEqual([]);
+        expect(await liveStores.search.searchDrive('Spec')).toEqual([]);
+        expect((await liveStores.search.searchDrive('Unrelated')).map((h) => h.itemId)).toEqual([
           'drv_sibling_keep',
         ]);
-        expect(await searchNotesOffline(cacheStore, 'NestedSpecToken')).toEqual([]);
+        expect(await liveStores.search.searchNotes('NestedSpecToken')).toEqual([]);
         expect(
-          (await searchNotesOffline(cacheStore, 'SafeSiblingNoteToken')).map((h) => h.noteId),
+          (await liveStores.search.searchNotes('SafeSiblingNoteToken')).map((h) => h.noteId),
         ).toEqual(['nt_sibling_safe']);
         expect(
           (await listRecentOpenedItems(cacheStore)).map((r) => `${r.pillar}:${r.itemId}`),
         ).toEqual(['notes:nt_sibling_safe']);
 
-        // Phase 1 store delegates evicted Calendar and Contacts rows; Phase 2 legacy bulk reconciler evicted cached Drive rows.
-        expect(await getCachedDriveItem(cacheStore, 'fld_projects')).toBeNull();
-        expect(await getCachedCalendarEvent(cacheStore, 'evt_batch_del')).toBeNull();
-        expect(await getCachedContact(cacheStore, 'cnt_batch_del')).toBeNull();
+        // Phase 1 store delegates evicted Drive, Calendar, and Contacts rows.
+        expect(await liveStores.drive.readItem('fld_projects')).toBeNull();
+        expect(await liveStores.calendar.readEventDetail('evt_batch_del')).toBeNull();
+        expect(await liveStores.contacts.readContact('cnt_batch_del')).toBeNull();
 
         // Quiet-refresh gating preserved: `storage` and `trash_item` did NOT schedule Drive refresh.
         expect(quietRefreshedDriveChanges).toEqual(['item:fld_projects']);
@@ -2650,10 +2695,64 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       },
     }));
 
+    const warmNewMailPush = jest.fn(async (opts) => {
+      await opts.onStep?.({
+        kind: 'inbox_page',
+        grouping: true,
+        sort: 'default',
+        page: samplePage,
+        latestSeq: '92',
+        preserveScrolledPagesRefetchType: 'none',
+      });
+      return {
+        status: 'completed' as const,
+        reference: opts.reference,
+        resolvedMessageId: 'msg_push_live_1',
+        resolvedThreadId: 'thr_push_live_1',
+        notificationResolved: false,
+        inboxSynced: true,
+        conversationsCached: 1,
+        messagesCached: 1,
+        safeHtmlCached: 1,
+        skippedUnsafeHtmlCount: 0,
+        stoppedOnDiskFull: false,
+        aborted: false,
+        staleGeneration: false,
+        failedSteps: [],
+      };
+    });
+
+    const warmFollowUpPush = jest.fn(async (opts) => {
+      await opts.onStep?.({
+        kind: 'follow_ups',
+        followUps: { due: [], due_count: 0, waiting: [], waiting_count: 0 },
+        latestSeq: '93',
+      });
+      return {
+        status: 'stale_generation' as const,
+        reference: opts.reference,
+        resolvedFollowUpId: null,
+        resolvedMessageId: null,
+        resolvedThreadId: null,
+        notificationResolved: false,
+        followUpsSynced: true,
+        conversationsCached: 0,
+        messagesCached: 0,
+        safeHtmlCached: 0,
+        skippedUnsafeHtmlCount: 0,
+        stoppedOnDiskFull: false,
+        aborted: false,
+        staleGeneration: true,
+        failedSteps: [],
+      };
+    });
+
     const stores = createTestMobileAppStores({
       mail: {
         prefetchBackground,
         fetchListPage,
+        warmNewMailPush,
+        warmFollowUpPush,
       },
     });
 
@@ -2805,6 +2904,55 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           targetMessageIds: ['msg_live_1'],
         }),
       );
+
+      // 4. Visible-push warming delegates `mail` and `mail_followup` through ctx.stores.mail
+      //    (recording latestSeq, persisting compact launch snapshots, and mapping stale_generation -> aborted).
+      queryClient.clear();
+      const pushPersistedKeys: unknown[] = [];
+      const mailPushOutcome = await transport.runVisiblePushWarmPrefetch!({
+        eventType: 'mail',
+        reference: 'prf_live_mail_1',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+        onPersistQueryKey: async (key) => {
+          pushPersistedKeys.push(key);
+        },
+      });
+      expect(mailPushOutcome.status).toBe('completed');
+      expect(warmNewMailPush).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reference: 'prf_live_mail_1',
+          capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+        }),
+      );
+      expect(pushPersistedKeys).toEqual([inboxKey]);
+      expect(getQuerySeq(queryClient, hashKey(inboxKey))).toBe(92n);
+
+      const followUpPushOutcome = await transport.runVisiblePushWarmPrefetch!({
+        eventType: 'mail_followup',
+        reference: 'prf_live_fu_1',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+        onPersistQueryKey: async (key) => {
+          pushPersistedKeys.push(key);
+        },
+      });
+      expect(followUpPushOutcome.status).toBe('aborted');
+      expect(warmFollowUpPush).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reference: 'prf_live_fu_1',
+          capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+        }),
+      );
+      expect(pushPersistedKeys).toEqual([inboxKey, MAIL_QUERY_KEYS.followUps]);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.followUps))).toBe(93n);
+
       expect(dummyCache.getValue).not.toHaveBeenCalled();
       expect(dummyCache.setValue).not.toHaveBeenCalled();
     } finally {

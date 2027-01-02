@@ -1012,7 +1012,22 @@ async function runLiveVisiblePushWarmPrefetch(
 ): Promise<RuntimeVisiblePushWarmOutcome> {
   const { runVisiblePushWarmPrefetch } = loadVisiblePushWarm();
   return runVisiblePushWarmPrefetch({
-    ...ctx,
+    eventType: ctx.eventType,
+    reference: ctx.reference,
+    apiClient: ctx.apiClient,
+    cacheStore: ctx.cacheStore,
+    stores: ctx.stores,
+    queryClient: ctx.queryClient,
+    capabilities: ctx.capabilities,
+    timezone: ctx.timezone,
+    isGrouped: ctx.isGrouped,
+    signal: ctx.signal,
+    now: ctx.now,
+    diskFullGuard: ctx.diskFullGuard,
+    isForeground: ctx.isForeground,
+    onPersistQueryKey: ctx.onPersistQueryKey,
+    onAppTooOld: ctx.onAppTooOld,
+    reconcileHeadlessPillarDelta: ctx.reconcileHeadlessPillarDelta,
     ...(ctx.runDeltaCatchUp
       ? {
           runDeltaCatchUp: async () => (await ctx.runDeltaCatchUp!()) as DeltaCatchUpResult | void,
@@ -1025,11 +1040,10 @@ async function reconcileLivePillarCacheChange(
   ctx: RuntimePillarCacheReconcileContext,
 ): Promise<boolean | void> {
   // All 6 Apps reconcile local SQLite caches once per delta batch via
-  // `ctx.stores.reconcileSyncChanges` (Phase 1 atomic FTS5 + Drive<->Notes
-  // folder-path lookup + `recent_opened_items` cascade, followed by Phase 2
-  // injected legacy bulk reconcilers under `SYNC_RECONCILE_LANE_KEY`,
-  // `expectedGeneration`, `diskFullGuard`, and `signal`). Running per-change
-  // Calendar/Contacts/Drive bulk reconcilers here would race
+  // `ctx.stores.reconcileSyncChanges` (Phase 1 atomic store delegates + FTS5 +
+  // Drive<->Notes folder-path lookup + `recent_opened_items` cascade under
+  // `SYNC_RECONCILE_LANE_KEY`, `expectedGeneration`, `diskFullGuard`, and
+  // `signal`). Running per-change reconcilers here would race
   // `stores.reconcileSyncChanges` and evict Drive folder rows before
   // `evictDriveAndNoteSubtreeInTx` looks up their folder path.
   //
