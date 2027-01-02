@@ -13,17 +13,26 @@ import (
 // the IDLE connection that watches INBOX (idle.go) and one command
 // connection for everything else. The command slot is that second
 // connection. Sync, flag write-back, on-demand body and part downloads,
-// remote search, draft sync, OAuth checks, reconnects, the Sent copy and
-// low-priority background archive backfill each take the slot before they
-// dial and give it back after they log out, so they queue behind one another
-// instead of opening more connections or failing.
+// remote search, draft sync, folder management, OAuth checks, reconnects,
+// the Sent copy and low-priority background archive backfill each take the
+// slot before they dial and give it back after they log out, so they queue
+// behind one another instead of opening more connections or failing.
 //
-// All normal callers (sync, on-demand opens, remote search, Outbox/Sent,
-// draft sync, flag write-back, folder management, OAuth checks, connection
-// tests, and reconnects) run at normal priority and take precedence over
-// low-priority archive backfill. Normal-priority callers record themselves
-// as waiting before blocking so a low-priority holder can yield immediately
-// between work slices.
+// Waiters are served in three strict priority tiers (FIFO within each tier):
+//  1. Interactive: CreateFolder, RenameFolder, DeleteFolder, reparent,
+//     ensureSnoozedFolder, on-demand message/body/part opens, remote search,
+//     connection tests, OAuth checks, and reconnects.
+//  2. BackgroundSync: runSyncAccountIMAP, runSyncAccountPOP3, and background
+//     flag/move/delete/draft/outbox write-backs.
+//  3. Low: search-archive backfill.
+//
+// Callers record themselves as waiting before blocking so lower-priority
+// holders that opt into yield checks can yield between work slices:
+//   - BackgroundSync leases expose yield signaling when any Interactive waiter
+//     queues; runSyncAccountIMAP checks it between batches and folders (short
+//     background write-backs finish their current operation).
+//   - Low leases expose yield signaling when any Interactive or BackgroundSync
+//     waiter queues; search-archive backfill checks it between work slices.
 //
 // Never take the slot while already holding it for the same account, and
 // never wait on work that needs it while you hold it: that work would wait
@@ -32,7 +41,8 @@ import (
 type commandSlotPriority uint8
 
 const (
-	commandSlotPriorityNormal commandSlotPriority = iota
+	commandSlotPriorityInteractive commandSlotPriority = iota
+	commandSlotPriorityBackgroundSync
 	commandSlotPriorityLow
 )
 
@@ -42,18 +52,24 @@ type commandSlotWaiter struct {
 }
 
 type commandSlot struct {
-	mu          sync.Mutex
-	held        bool
-	highWaiters []*commandSlotWaiter
-	lowWaiters  []*commandSlotWaiter
-	// yieldCh is closed whenever len(highWaiters) > 0 and replaced with a fresh
-	// open channel whenever len(highWaiters) returns to 0.
-	yieldCh chan struct{}
+	mu                 sync.Mutex
+	held               bool
+	interactiveWaiters []*commandSlotWaiter
+	backgroundWaiters  []*commandSlotWaiter
+	lowWaiters         []*commandSlotWaiter
+	// interactiveYieldCh is closed whenever len(interactiveWaiters) > 0 and
+	// replaced with a fresh open channel whenever len(interactiveWaiters)
+	// returns to 0.
+	interactiveYieldCh chan struct{}
+	// lowYieldCh is closed whenever len(interactiveWaiters)+len(backgroundWaiters) > 0
+	// and replaced with a fresh open channel whenever both return to 0.
+	lowYieldCh chan struct{}
 }
 
 func newCommandSlot() *commandSlot {
 	return &commandSlot{
-		yieldCh: make(chan struct{}),
+		interactiveYieldCh: make(chan struct{}),
+		lowYieldCh:         make(chan struct{}),
 	}
 }
 
@@ -73,7 +89,7 @@ func (c *commandSlot) acquire(ctx context.Context, accountID string, priority co
 
 	c.mu.Lock()
 	if !c.held {
-		// Invariant: held == false implies both waiter queues are empty.
+		// Invariant: held == false implies all waiter queues are empty.
 		c.held = true
 		c.mu.Unlock()
 		return c.makeRelease(), nil
@@ -97,18 +113,18 @@ func (c *commandSlot) acquire(ctx context.Context, accountID string, priority co
 				c.release()
 				return nil, err
 			}
-			if priority == commandSlotPriorityLow {
+			if priority != commandSlotPriorityInteractive {
 				c.mu.Lock()
-				if len(c.highWaiters) > 0 {
-					// A normal-priority caller queued after handoff and before
+				if c.hasHigherPriorityWaiterLocked(priority) {
+					// A higher-priority caller queued after handoff and before
 					// this goroutine resumed. Pass the slot directly to it and
-					// keep our place at the front of the low-priority queue.
+					// keep our place at the front of our priority queue.
 					c.releaseLocked()
 					w = &commandSlotWaiter{
 						granted: make(chan struct{}),
 						active:  true,
 					}
-					c.enqueueLocked(w, commandSlotPriorityLow, true)
+					c.enqueueLocked(w, priority, true)
 					c.mu.Unlock()
 					continue
 				}
@@ -131,34 +147,71 @@ func (c *commandSlot) acquire(ctx context.Context, accountID string, priority co
 	}
 }
 
-func (c *commandSlot) enqueueLocked(w *commandSlotWaiter, priority commandSlotPriority, front bool) {
-	if priority == commandSlotPriorityLow {
-		if front {
-			c.lowWaiters = append(c.lowWaiters, nil)
-			copy(c.lowWaiters[1:], c.lowWaiters)
-			c.lowWaiters[0] = w
-		} else {
-			c.lowWaiters = append(c.lowWaiters, w)
-		}
-		return
+func (c *commandSlot) updateYieldChannelsLocked(prevInteractive, prevHigher int) {
+	curInteractive := len(c.interactiveWaiters)
+	curHigher := curInteractive + len(c.backgroundWaiters)
+
+	if prevInteractive == 0 && curInteractive > 0 {
+		close(c.interactiveYieldCh)
+	} else if prevInteractive > 0 && curInteractive == 0 {
+		c.interactiveYieldCh = make(chan struct{})
 	}
-	c.highWaiters = append(c.highWaiters, w)
-	if len(c.highWaiters) == 1 {
-		close(c.yieldCh)
+
+	if prevHigher == 0 && curHigher > 0 {
+		close(c.lowYieldCh)
+	} else if prevHigher > 0 && curHigher == 0 {
+		c.lowYieldCh = make(chan struct{})
 	}
 }
 
+func (c *commandSlot) enqueueLocked(w *commandSlotWaiter, priority commandSlotPriority, front bool) {
+	prevInteractive := len(c.interactiveWaiters)
+	prevHigher := prevInteractive + len(c.backgroundWaiters)
+
+	switch priority {
+	case commandSlotPriorityInteractive:
+		c.interactiveWaiters = insertCommandSlotWaiter(c.interactiveWaiters, w, front)
+	case commandSlotPriorityBackgroundSync:
+		c.backgroundWaiters = insertCommandSlotWaiter(c.backgroundWaiters, w, front)
+	default:
+		c.lowWaiters = insertCommandSlotWaiter(c.lowWaiters, w, front)
+	}
+
+	c.updateYieldChannelsLocked(prevInteractive, prevHigher)
+}
+
 func (c *commandSlot) removeWaiterLocked(w *commandSlotWaiter, priority commandSlotPriority) {
+	prevInteractive := len(c.interactiveWaiters)
+	prevHigher := prevInteractive + len(c.backgroundWaiters)
+
 	w.active = false
-	if priority == commandSlotPriorityLow {
+	switch priority {
+	case commandSlotPriorityInteractive:
+		c.interactiveWaiters = deleteCommandSlotWaiter(c.interactiveWaiters, w)
+	case commandSlotPriorityBackgroundSync:
+		c.backgroundWaiters = deleteCommandSlotWaiter(c.backgroundWaiters, w)
+	default:
 		c.lowWaiters = deleteCommandSlotWaiter(c.lowWaiters, w)
-		return
 	}
-	before := len(c.highWaiters)
-	c.highWaiters = deleteCommandSlotWaiter(c.highWaiters, w)
-	if before > 0 && len(c.highWaiters) == 0 {
-		c.yieldCh = make(chan struct{})
+
+	c.updateYieldChannelsLocked(prevInteractive, prevHigher)
+}
+
+func insertCommandSlotWaiter(waiters []*commandSlotWaiter, w *commandSlotWaiter, front bool) []*commandSlotWaiter {
+	if !front {
+		return append(waiters, w)
 	}
+	waiters = append(waiters, nil)
+	copy(waiters[1:], waiters)
+	waiters[0] = w
+	return waiters
+}
+
+func popCommandSlotWaiter(waiters []*commandSlotWaiter) (*commandSlotWaiter, []*commandSlotWaiter) {
+	w := waiters[0]
+	copy(waiters, waiters[1:])
+	waiters[len(waiters)-1] = nil
+	return w, waiters[:len(waiters)-1]
 }
 
 func deleteCommandSlotWaiter(waiters []*commandSlotWaiter, target *commandSlotWaiter) []*commandSlotWaiter {
@@ -179,28 +232,25 @@ func (c *commandSlot) release() {
 }
 
 func (c *commandSlot) releaseLocked() {
-	if len(c.highWaiters) > 0 {
-		w := c.highWaiters[0]
-		copy(c.highWaiters, c.highWaiters[1:])
-		c.highWaiters[len(c.highWaiters)-1] = nil
-		c.highWaiters = c.highWaiters[:len(c.highWaiters)-1]
-		if len(c.highWaiters) == 0 {
-			c.yieldCh = make(chan struct{})
-		}
-		w.active = false
-		close(w.granted)
+	prevInteractive := len(c.interactiveWaiters)
+	prevHigher := prevInteractive + len(c.backgroundWaiters)
+
+	var w *commandSlotWaiter
+	switch {
+	case len(c.interactiveWaiters) > 0:
+		w, c.interactiveWaiters = popCommandSlotWaiter(c.interactiveWaiters)
+	case len(c.backgroundWaiters) > 0:
+		w, c.backgroundWaiters = popCommandSlotWaiter(c.backgroundWaiters)
+	case len(c.lowWaiters) > 0:
+		w, c.lowWaiters = popCommandSlotWaiter(c.lowWaiters)
+	default:
+		c.held = false
 		return
 	}
-	if len(c.lowWaiters) > 0 {
-		w := c.lowWaiters[0]
-		copy(c.lowWaiters, c.lowWaiters[1:])
-		c.lowWaiters[len(c.lowWaiters)-1] = nil
-		c.lowWaiters = c.lowWaiters[:len(c.lowWaiters)-1]
-		w.active = false
-		close(w.granted)
-		return
-	}
-	c.held = false
+
+	c.updateYieldChannelsLocked(prevInteractive, prevHigher)
+	w.active = false
+	close(w.granted)
 }
 
 func (c *commandSlot) makeRelease() func() {
@@ -210,16 +260,27 @@ func (c *commandSlot) makeRelease() func() {
 	}
 }
 
-func (c *commandSlot) hasHigherPriorityWaiter() bool {
+func (c *commandSlot) hasHigherPriorityWaiterLocked(holderPriority commandSlotPriority) bool {
+	switch holderPriority {
+	case commandSlotPriorityLow:
+		return len(c.interactiveWaiters) > 0 || len(c.backgroundWaiters) > 0
+	case commandSlotPriorityBackgroundSync:
+		return len(c.interactiveWaiters) > 0
+	default:
+		return false
+	}
+}
+
+func (c *commandSlot) hasHigherPriorityWaiter(holderPriority commandSlotPriority) bool {
 	c.mu.Lock()
-	waiting := len(c.highWaiters) > 0
+	waiting := c.hasHigherPriorityWaiterLocked(holderPriority)
 	c.mu.Unlock()
 	return waiting
 }
 
 func (c *commandSlot) isBusy() bool {
 	c.mu.Lock()
-	busy := c.held || len(c.highWaiters) > 0
+	busy := c.held || len(c.interactiveWaiters) > 0 || len(c.backgroundWaiters) > 0
 	c.mu.Unlock()
 	return busy
 }
@@ -240,58 +301,70 @@ func (s *Service) allCommandSlotsBusy(accountIDs []string) bool {
 	return true
 }
 
-func (c *commandSlot) yieldNotify() <-chan struct{} {
+func (c *commandSlot) yieldNotify(holderPriority commandSlotPriority) <-chan struct{} {
 	c.mu.Lock()
-	ch := c.yieldCh
-	c.mu.Unlock()
-	return ch
+	defer c.mu.Unlock()
+	switch holderPriority {
+	case commandSlotPriorityLow:
+		return c.lowYieldCh
+	case commandSlotPriorityBackgroundSync:
+		return c.interactiveYieldCh
+	default:
+		return nil
+	}
 }
 
-// lowPriorityCommandSlot is a held low-priority command slot for one Mail
-// Account. Release frees the slot (and stops account-removal tracking when
-// acquired through acquireLowPriorityDialSlot); ShouldYield and YieldCh let
-// the holder yield immediately between work slices whenever any normal-priority
-// caller queues for the account.
-type lowPriorityCommandSlot struct {
-	slot    *commandSlot
-	release func()
+// heldCommandSlot is a held command slot for one Mail Account whose holder
+// can check for strictly higher-priority waiters between work slices.
+//
+// Release frees the slot (and stops account-removal tracking when acquired
+// through a dial-slot helper); ShouldYield and YieldCh report when a strictly
+// higher-priority waiter is queued for the same account:
+//   - BackgroundSync leases signal when an Interactive waiter queues
+//     (checked by runSyncAccountIMAP between batches and folders).
+//   - Low leases signal when an Interactive or BackgroundSync waiter queues
+//     (checked by search-archive backfill between slices).
+type heldCommandSlot struct {
+	slot     *commandSlot
+	priority commandSlotPriority
+	release  func()
 }
 
 // Release frees the held command slot. Safe to call more than once.
-func (l *lowPriorityCommandSlot) Release() {
-	if l == nil || l.release == nil {
+func (h *heldCommandSlot) Release() {
+	if h == nil || h.release == nil {
 		return
 	}
-	l.release()
+	h.release()
 }
 
-// ShouldYield reports whether any normal-priority caller is currently waiting
-// for this account's command slot.
-func (l *lowPriorityCommandSlot) ShouldYield() bool {
-	if l == nil || l.slot == nil {
+// ShouldYield reports whether any strictly higher-priority caller is currently
+// waiting for this account's command slot.
+func (h *heldCommandSlot) ShouldYield() bool {
+	if h == nil || h.slot == nil {
 		return false
 	}
-	return l.slot.hasHigherPriorityWaiter()
+	return h.slot.hasHigherPriorityWaiter(h.priority)
 }
 
-// YieldCh returns a channel that is closed while any normal-priority caller is
-// queued for this account's command slot, or closes as soon as one queues.
-// Callers that wake on it should still check ShouldYield in case the waiter
-// canceled before handoff.
-func (l *lowPriorityCommandSlot) YieldCh() <-chan struct{} {
-	if l == nil || l.slot == nil {
+// YieldCh returns a channel that is closed while any strictly higher-priority
+// caller is queued for this account's command slot, or closes as soon as one
+// queues. Callers that wake on it should still check ShouldYield in case the
+// waiter canceled before handoff.
+func (h *heldCommandSlot) YieldCh() <-chan struct{} {
+	if h == nil || h.slot == nil {
 		return nil
 	}
-	return l.slot.yieldNotify()
+	return h.slot.yieldNotify(h.priority)
 }
 
-// acquireCommandSlot waits for the account's command slot at normal priority.
-// It records itself as a waiting normal-priority caller before blocking so any
-// low-priority holder can yield between work slices. Normal-priority waiters
-// get the slot in FIFO order ahead of low-priority waiters. It returns an error
-// only when ctx ends first. Call release after the connection is closed.
+// acquireCommandSlot waits for the account's command slot at interactive
+// priority. It records itself as a waiting interactive caller before blocking
+// so any BackgroundSync or Low holder can yield between work slices. Waiters
+// at the same priority get the slot in FIFO order. It returns an error only
+// when ctx ends first. Call release after the connection is closed.
 func (s *Service) acquireCommandSlot(ctx context.Context, accountID string) (release func(), err error) {
-	return s.acquireCommandSlotWithPriority(ctx, accountID, commandSlotPriorityNormal)
+	return s.acquireCommandSlotWithPriority(ctx, accountID, commandSlotPriorityInteractive)
 }
 
 func (s *Service) acquireCommandSlotWithPriority(ctx context.Context, accountID string, priority commandSlotPriority) (release func(), err error) {
@@ -303,8 +376,8 @@ func (s *Service) acquireCommandSlotWithPriority(ctx context.Context, accountID 
 	return slot.acquire(ctx, accountID, priority, onWait)
 }
 
-// withCommandSlot runs fn while it holds the account's command slot at normal
-// priority.
+// withCommandSlot runs fn while it holds the account's command slot at
+// interactive priority.
 func (s *Service) withCommandSlot(ctx context.Context, accountID string, fn func() error) error {
 	release, err := s.acquireCommandSlot(ctx, accountID)
 	if err != nil {

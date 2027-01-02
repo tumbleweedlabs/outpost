@@ -631,12 +631,13 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if err != nil {
 		return SentCopyPending, err
 	}
-	// The Sent copy uses the account's one command connection.
-	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	// The Sent copy uses the account's one command connection at background
+	// sync priority.
+	ctx, slot, err := s.acquireBackgroundDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return SentCopyPending, err
 	}
-	defer releaseSlot()
+	defer slot.Release()
 	client, conn, err := s.DialIMAP(ctx, IMAPConnectConfig{
 		WorkspaceID: acct.WorkspaceID,
 		AccountID:   acct.ID,

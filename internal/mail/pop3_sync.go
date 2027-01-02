@@ -81,11 +81,11 @@ func pop3ShouldDelete(acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.MailPop
 }
 
 func (s *Service) runSyncAccountPOP3(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, creds AccountCredentials) (mailboxSyncResult, error) {
-	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	ctx, slot, err := s.acquireBackgroundDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return mailboxSyncResult{}, err
 	}
-	defer releaseSlot()
+	defer slot.Release()
 	s.takeSyncDirty(acct.ID)
 	s.bootstrapAccountAuthFilterFromCache(ctx, acct.WorkspaceID, acct)
 	if s.sse != nil {

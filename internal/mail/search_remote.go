@@ -629,7 +629,7 @@ func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.G
 	if err != nil {
 		return nil, err
 	}
-	ctx, unlock, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	ctx, unlock, err := s.acquireInteractiveDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, err
 	}

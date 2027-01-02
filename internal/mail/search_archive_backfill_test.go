@@ -1201,94 +1201,113 @@ func TestSearchArchiveBackfillSliceYieldsToMailPollingAndPrioritySlot(t *testing
 		}
 	})
 
-	t.Run("higher_priority_command_slot_preempts_backfill_immediately", func(t *testing.T) {
-		t.Parallel()
-		env := newArchiveBackfillTestEnv(t, 1, false)
-		box, acct := env.createAndSyncAccount(env.wsID, env.userID, "slot@example.test", "pw")
+	for _, tc := range []struct {
+		name  string
+		prio  commandSlotPriority
+		email string
+	}{
+		{name: "interactive", prio: commandSlotPriorityInteractive, email: "slot-interactive@example.test"},
+		{name: "background_sync", prio: commandSlotPriorityBackgroundSync, email: "slot-bg@example.test"},
+	} {
+		t.Run("higher_priority_command_slot_preempts_backfill_immediately/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newArchiveBackfillTestEnv(t, 1, false)
+			box, acct := env.createAndSyncAccount(env.wsID, env.userID, tc.email, "pw")
 
-		oldDate := env.now.AddDate(-1, 0, 0)
-		for i := range 3 {
-			if _, err := box.Deliver("INBOX", []byte(
-				"From: s@example.test\r\nTo: slot@example.test\r\nSubject: Slot Yield\r\n"+
-					"Message-ID: <sy-"+string(rune('a'+i))+"@example.test>\r\nContent-Type: text/plain\r\n\r\nSlot yield body\r\n",
-			), fakemail.WithInternalDate(oldDate.Add(-time.Duration(i)*time.Hour))); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		env.svc.mu.Lock()
-		env.svc.searchArchiveBackfillDeferDelay = 10 * time.Millisecond
-		env.svc.mu.Unlock()
-
-		waiterQueued := make(chan struct{}, 1)
-		onWait := func(accountID string, prio commandSlotPriority) {
-			if accountID == acct.ID && prio == commandSlotPriorityNormal {
-				select {
-				case waiterQueued <- struct{}{}:
-				default:
+			oldDate := env.now.AddDate(-1, 0, 0)
+			for i := range 3 {
+				if _, err := box.Deliver("INBOX", []byte(
+					"From: s@example.test\r\nTo: "+tc.email+"\r\nSubject: Slot Yield\r\n"+
+						"Message-ID: <sy-"+tc.name+"-"+string(rune('a'+i))+"@example.test>\r\nContent-Type: text/plain\r\n\r\nSlot yield body\r\n",
+				), fakemail.WithInternalDate(oldDate.Add(-time.Duration(i)*time.Hour))); err != nil {
+					t.Fatal(err)
 				}
 			}
-		}
-		env.svc.onCommandSlotWait.Store(&onWait)
 
-		normalAcquired := make(chan struct{}, 1)
-		releaseNormal := make(chan struct{})
-		var triggerOnce sync.Once
-		var fetchesBeforeYield atomic.Int32
+			env.svc.mu.Lock()
+			env.svc.searchArchiveBackfillDeferDelay = 10 * time.Millisecond
+			env.svc.mu.Unlock()
 
-		env.svc.onSearchArchiveBackfillIMAPFetch = func(accountID string, _ imap.UID, _ []int) {
-			if accountID != acct.ID {
-				return
-			}
-			fetchesBeforeYield.Add(1)
-			triggerOnce.Do(func() {
-				go func() {
-					_, rel, err := env.svc.acquireDialSlot(ctx, env.wsID, acct.ID)
-					if err != nil {
-						return
+			waiterQueued := make(chan struct{}, 1)
+			onWait := func(accountID string, prio commandSlotPriority) {
+				if accountID == acct.ID && prio == tc.prio {
+					select {
+					case waiterQueued <- struct{}{}:
+					default:
 					}
-					normalAcquired <- struct{}{}
-					<-releaseNormal
-					rel()
-				}()
-				<-waiterQueued
+				}
+			}
+			env.svc.onCommandSlotWait.Store(&onWait)
+
+			higherAcquired := make(chan struct{}, 1)
+			releaseHigher := make(chan struct{})
+			var triggerOnce sync.Once
+			var fetchesBeforeYield atomic.Int32
+
+			env.svc.onSearchArchiveBackfillIMAPFetch = func(accountID string, _ imap.UID, _ []int) {
+				if accountID != acct.ID {
+					return
+				}
+				fetchesBeforeYield.Add(1)
+				triggerOnce.Do(func() {
+					go func() {
+						var release func()
+						var err error
+						if tc.prio == commandSlotPriorityInteractive {
+							_, release, err = env.svc.acquireInteractiveDialSlot(ctx, env.wsID, acct.ID)
+						} else {
+							var slot *heldCommandSlot
+							_, slot, err = env.svc.acquireBackgroundDialSlot(ctx, env.wsID, acct.ID)
+							if slot != nil {
+								release = slot.Release
+							}
+						}
+						if err != nil {
+							return
+						}
+						higherAcquired <- struct{}{}
+						<-releaseHigher
+						release()
+					}()
+					<-waiterQueued
+				})
+			}
+
+			env.start()
+			env.syncAccountNow(env.wsID, env.userID, acct.ID)
+
+			if _, err := env.svc.UpdateAccount(ctx, env.wsID, env.userID, acct.ID, UpdateAccountParams{SearchAllMail: boolPtr(true)}); err != nil {
+				t.Fatal(err)
+			}
+
+			// Higher-priority caller MUST acquire the slot immediately after message 1 (before messages 2 & 3 are fetched!).
+			select {
+			case <-higherAcquired:
+			case <-ctx.Done():
+				t.Fatalf("%s caller did not preempt backfill: %v", tc.name, ctx.Err())
+			}
+			if got := fetchesBeforeYield.Load(); got != 1 {
+				t.Fatalf("fetches before yield = %d, want 1", got)
+			}
+
+			// Wait for the yielded backfill slice to commit and defer before releasing and waking it.
+			env.waitDeferred(KindSearchArchiveBackfill)
+			close(releaseHigher)
+			env.clk.Advance(time.Second)
+			env.mgr.Wake()
+			env.waitJob(KindSearchArchiveBackfill, jobs.StatusSucceeded)
+
+			finalState, err := env.store.Queries().GetMailSearchArchiveState(ctx, sqlcgen.GetMailSearchArchiveStateParams{
+				WorkspaceID: env.wsID, MailAccountID: acct.ID,
 			})
-		}
-
-		env.start()
-		env.syncAccountNow(env.wsID, env.userID, acct.ID)
-
-		if _, err := env.svc.UpdateAccount(ctx, env.wsID, env.userID, acct.ID, UpdateAccountParams{SearchAllMail: boolPtr(true)}); err != nil {
-			t.Fatal(err)
-		}
-
-		// Normal-priority caller MUST acquire the slot immediately after message 1 (before messages 2 & 3 are fetched!).
-		select {
-		case <-normalAcquired:
-		case <-ctx.Done():
-			t.Fatalf("normal-priority caller did not preempt backfill: %v", ctx.Err())
-		}
-		if got := fetchesBeforeYield.Load(); got != 1 {
-			t.Fatalf("fetches before yield = %d, want 1", got)
-		}
-
-		// Wait for the yielded backfill slice to commit and defer before releasing and waking it.
-		env.waitDeferred(KindSearchArchiveBackfill)
-		close(releaseNormal)
-		env.clk.Advance(time.Second)
-		env.mgr.Wake()
-		env.waitJob(KindSearchArchiveBackfill, jobs.StatusSucceeded)
-
-		finalState, err := env.store.Queries().GetMailSearchArchiveState(ctx, sqlcgen.GetMailSearchArchiveStateParams{
-			WorkspaceID: env.wsID, MailAccountID: acct.ID,
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finalState.Status != SearchArchiveStatusCompleted || finalState.IndexedCount != 3 {
+				t.Fatalf("finalState after yield resume = %+v, want completed 3/3", finalState)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if finalState.Status != SearchArchiveStatusCompleted || finalState.IndexedCount != 3 {
-			t.Fatalf("finalState after yield resume = %+v, want completed 3/3", finalState)
-		}
-	})
+	}
 }
 
 // TestSearchArchiveBackfillRestartResumesFromSavedCursor proves that shutting
