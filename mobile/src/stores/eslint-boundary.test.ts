@@ -807,6 +807,112 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         code: "import { foo } from '../storage/node-sqlite-adapter';\nexport const x = foo;\n",
         expectedRule: 'no-restricted-imports',
       },
+      // Critic-settled Mail boundary edge cases: non-allowlisted folders, RN/Expo/TanStack packages, trailing-slash & ../mail barrels
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { BulkActionBar } from '../surfaces';\nexport const b = BulkActionBar;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { personAvatarHue } from '../surfaces/person-avatar-color';\nexport const h = personAvatarHue;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { BulkActionBar } from '@/surfaces';\nexport const b = BulkActionBar;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { APP_DRAWER_EDGE_SWIPE_WIDTH } from '../navigation/drawer-motion-math';\nexport const w = APP_DRAWER_EDGE_SWIPE_WIDTH;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { hasCapability } from '../auth/capabilities';\nexport const c = hasCapability;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import Animated from 'react-native-reanimated';\nexport const a = Animated;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { QueryObserver } from '@tanstack/query-core';\nexport const o = QueryObserver;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { Ionicons } from '@expo/vector-icons';\nexport const i = Ionicons;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "export const load = () => import('react-native-reanimated');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "export const load = () => require('@tanstack/query-core');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "export const load = () => import('@expo/vector-icons');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "export const load = () => import('../surfaces');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { prepareMailHtmlDocument } from '../mail';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { prepareMailHtmlDocument } from '../mail/index';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { prepareMailHtmlDocument } from './';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "import { prepareMailHtmlDocument } from '@/mail/';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/helpers.ts',
+        code: "export const load = () => import('../mail');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { prepareMailHtmlDocument } from '../../mail/';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/mail/mail-store.ts',
+        code: "import { prepareMailHtmlDocument } from '@/mail/';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/index.ts',
+        code: "import { prepareMailHtmlDocument } from '../mail/';\nexport const p = prepareMailHtmlDocument;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import { BulkActionBar } from '../surfaces';\nexport const b = BulkActionBar;\n",
+        expectedRule: 'no-restricted-imports',
+      },
     ];
 
     const allowedCases: readonly LintCase[] = [
