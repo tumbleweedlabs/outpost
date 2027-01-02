@@ -2400,7 +2400,7 @@ export function createMobileWorkspaceRuntime(
       localTapSource: native.localNotificationTapSource ?? null,
       getApiClient: () => transportBundle?.apiClient ?? null,
       queryClient,
-      getCacheStore: () => activeStorageRef?.cache ?? null,
+      getMailStore: () => projectActiveWorkspace(phase)?.stores.mail ?? null,
       isOffline: () => reachabilityTracker.getState().status === 'offline',
       isReady: isWorkspaceReadyForRoutes,
       isLocked: isAppLockBlocking,
