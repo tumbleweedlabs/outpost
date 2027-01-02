@@ -399,7 +399,10 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         },
       };
 
-      const expectedStores = createTestMobileAppStores({ mail: { tag: 'mail-store' } });
+      const customReadAccounts = jest.fn(async () => null);
+      const expectedStores = createTestMobileAppStores({
+        mail: { readAccounts: customReadAccounts },
+      });
       const runtime = createTestWorkspaceRuntime(runtimePorts, {
         createAppStores: (storeCtx) => {
           events.push('appStores:create');
@@ -454,7 +457,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         expect(ws.syncEngine).toBeDefined();
         expect(ws.queueEngine).toBeDefined();
         expect(ws.stores).toBe(expectedStores);
-        expect(ws.stores.mail).toEqual({ tag: 'mail-store' });
+        expect(ws.stores.mail).toBe(expectedStores.mail);
+        expect(Object.isFrozen(ws.stores.mail)).toBe(true);
+        expect(ws.stores.mail.readAccounts).toBe(customReadAccounts);
         expect(capturedDriveOpts).not.toBeNull();
         expect(capturedDriveOpts!.instanceUrl).toBe('https://outpost.example.test');
         expect(capturedDriveOpts!.durableStore).toBe(ws.storage.durable);
@@ -781,7 +786,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
             teardownOrder.push('storeTeardown:end');
           });
           return createTestMobileAppStores({
-            mail: { kind: 'mail' },
+            mail: {
+              readConversation: async () => null,
+            },
             notes: {
               readNote: async () => null,
             },

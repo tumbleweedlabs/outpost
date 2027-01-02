@@ -64,6 +64,7 @@ import {
 import type { PendingChangesEngine } from '../../queue/engine';
 import { DEFAULT_APP_PREFERENCES } from '../runtime/app-stores';
 import { createTestMobileAppStores } from '../runtime/test-harness';
+import { createMobileAppStores } from '../../stores';
 import {
   createInactiveTabInvalidationRegistry,
   invalidateQueriesForChanges,
@@ -135,11 +136,7 @@ import {
   runDetachedUiReset,
   type LiveExpoNetworkModuleLike,
 } from './live-adapters';
-import {
-  createLiveMobileAppStores,
-  defineLiveBackgroundTask,
-  getLiveWorkspaceRuntime,
-} from './live-runtime';
+import { defineLiveBackgroundTask, getLiveWorkspaceRuntime } from './live-runtime';
 
 function createStubBackgroundTaskAdapter() {
   let definedTaskName: string | null = null;
@@ -1082,7 +1079,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
         fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
       });
-      const liveStores = createLiveMobileAppStores({
+      const liveStores = createMobileAppStores({
         scope: {
           instanceUrl: 'https://outpost.example',
           userId: 'usr_1',
