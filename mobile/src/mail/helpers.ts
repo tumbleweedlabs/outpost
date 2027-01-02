@@ -228,7 +228,6 @@ export function buildFolderReparentDestinations(
   const custom = acctFolders
     .filter(
       (f) =>
-        f.selectable &&
         !f.role &&
         !f.detected_role &&
         f.imap_name.toUpperCase() !== 'INBOX' &&

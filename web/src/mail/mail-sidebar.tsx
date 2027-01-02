@@ -123,25 +123,22 @@ export function MailSidebar({
       showToast({ message: verdict.message, detail: verdict.detail });
       return;
     }
-    moveFolder.mutate(
-      { id: source.id, parentFolderID: verdict.parentFolderID },
-      {
-        onSuccess: () => {
-          showToast({
-            message:
-              verdict.parentFolderID === null
-                ? `Moved “${folderLabel(source)}” to Inbox`
-                : `Moved “${folderLabel(source)}” into “${verdict.destinationLabel}”`,
-          });
-        },
-        onError: (err) => {
-          showToast({
-            message: `Can’t move “${folderLabel(source)}”`,
-            detail: err instanceof Error ? err.message : 'Folder move failed.',
-          });
-        },
-      },
-    );
+    void moveFolder
+      .mutateAsync({ id: source.id, parentFolderID: verdict.parentFolderID })
+      .then(() => {
+        showToast({
+          message:
+            verdict.parentFolderID === null
+              ? `Moved “${folderLabel(source)}” to Inbox`
+              : `Moved “${folderLabel(source)}” into “${verdict.destinationLabel}”`,
+        });
+      })
+      .catch((err: unknown) => {
+        showToast({
+          message: `Can’t move “${folderLabel(source)}”`,
+          detail: err instanceof Error ? err.message : 'Folder move failed.',
+        });
+      });
   }
 
   function startAccountDrag(e: DragEvent, account: MailAccount) {

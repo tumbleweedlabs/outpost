@@ -111,6 +111,36 @@ func TestComputeFolderTargetPath(t *testing.T) {
 			wantFull:  "Personal/Music",
 			wantDelim: "/",
 		},
+		{
+			name:      "Pure move preserves existing percent wildcard",
+			folder:    sqlcgen.MailFolder{ID: "mfl_pct", ImapName: "50% Off", DisplayName: "50% Off", Delimiter: "/"},
+			dest:      &personalSlash,
+			params:    UpdateFolderParams{ParentFolderSet: true, ParentFolderID: personalSlash.ID},
+			all:       []sqlcgen.MailFolder{inboxSlash, personalSlash},
+			personal:  &imap.NamespaceDescriptor{Prefix: "", Delim: '/'},
+			wantFull:  "Personal/50% Off",
+			wantDelim: "/",
+		},
+		{
+			name:      "Pure move preserves existing asterisk wildcard",
+			folder:    sqlcgen.MailFolder{ID: "mfl_star", ImapName: "VIP*", DisplayName: "VIP*", Delimiter: "/"},
+			dest:      &personalSlash,
+			params:    UpdateFolderParams{ParentFolderSet: true, ParentFolderID: personalSlash.ID},
+			all:       []sqlcgen.MailFolder{inboxSlash, personalSlash},
+			personal:  &imap.NamespaceDescriptor{Prefix: "", Delim: '/'},
+			wantFull:  "Personal/VIP*",
+			wantDelim: "/",
+		},
+		{
+			name:      "Pure move preserves leading and trailing spaces verbatim",
+			folder:    sqlcgen.MailFolder{ID: "mfl_sp", ImapName: "Foo ", DisplayName: "Foo ", Delimiter: "/"},
+			dest:      &personalSlash,
+			params:    UpdateFolderParams{ParentFolderSet: true, ParentFolderID: personalSlash.ID},
+			all:       []sqlcgen.MailFolder{inboxSlash, personalSlash},
+			personal:  &imap.NamespaceDescriptor{Prefix: "", Delim: '/'},
+			wantFull:  "Personal/Foo ",
+			wantDelim: "/",
+		},
 	}
 
 	for _, tc := range cases {
@@ -125,6 +155,18 @@ func TestComputeFolderTargetPath(t *testing.T) {
 			}
 		})
 	}
+
+	// Pure move rejects only if the existing leaf contains a different destination delimiter.
+	t.Run("pure move rejects existing leaf containing destination delimiter", func(t *testing.T) {
+		t.Parallel()
+		folder := sqlcgen.MailFolder{ID: "mfl_dot", ImapName: "v1.2", DisplayName: "v1.2", Delimiter: "/"}
+		if _, _, err := computeFolderTargetPath(folder, &personalDot, UpdateFolderParams{
+			ParentFolderSet: true,
+			ParentFolderID:  personalDot.ID,
+		}, []sqlcgen.MailFolder{inboxDot, personalDot}, nil, false); !errors.Is(err, ErrInvalidFolderName) {
+			t.Fatalf("err = %v, want ErrInvalidFolderName", err)
+		}
+	})
 }
 
 func TestGmailReparentFolderIMAPSync(t *testing.T) {
@@ -473,5 +515,179 @@ func TestPOP3ReparentFolder(t *testing.T) {
 	}
 	if promoted.ID != foy.ID || promoted.IMAPName != "Foy Vance" || promoted.ParentID != "" {
 		t.Fatalf("promoted = %+v", promoted)
+	}
+}
+
+func TestReparentFolderPreservesWildcardsAndTrailingSpaces(t *testing.T) {
+	t.Parallel()
+	env := newGmailFolderTestEnv(t, fakemail.Options{})
+	box, acct := env.addAccount("special-names@gmail.test", ProviderGmail, "imap.gmail.com")
+	for _, mb := range []string{"Personal", "50% Off", "VIP*", "Foo "} {
+		if err := box.CreateMailbox(mb); err != nil {
+			t.Fatalf("CreateMailbox(%q): %v", mb, err)
+		}
+	}
+	env.syncAndWait(acct.ID)
+
+	before := env.listFoldersByIMAPName(acct.ID)
+	inbox := before["INBOX"]
+	personal := before["Personal"]
+
+	var (
+		cmdMu      sync.Mutex
+		renameArgs []string
+	)
+	env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
+		if cmd == "RENAME" {
+			cmdMu.Lock()
+			renameArgs = append(renameArgs, args)
+			cmdMu.Unlock()
+		}
+	})
+	popRenames := func() []string {
+		cmdMu.Lock()
+		defer cmdMu.Unlock()
+		out := slices.Clone(renameArgs)
+		renameArgs = nil
+		return out
+	}
+
+	// No-op move of "Foo " onto Inbox must NOT trim spaces or issue a RENAME.
+	noopFoo, err := env.svc.UpdateFolder(t.Context(), env.wsID, env.userID, before["Foo "].ID, UpdateFolderParams{
+		ParentFolderSet: true,
+		ParentFolderID:  inbox.ID,
+	})
+	if err != nil {
+		t.Fatalf("no-op move of Foo : %v", err)
+	}
+	if noopFoo.IMAPName != "Foo " {
+		t.Fatalf("noopFoo.IMAPName = %q, want %q", noopFoo.IMAPName, "Foo ")
+	}
+	if got := popRenames(); len(got) != 0 {
+		t.Fatalf("no-op move of \"Foo \" issued unexpected RENAME: %v", got)
+	}
+
+	// Pure moves preserve "%", "*", and trailing spaces verbatim.
+	for _, name := range []string{"50% Off", "VIP*", "Foo "} {
+		moved, err := env.svc.UpdateFolder(t.Context(), env.wsID, env.userID, before[name].ID, UpdateFolderParams{
+			ParentFolderSet: true,
+			ParentFolderID:  personal.ID,
+		})
+		if err != nil {
+			t.Fatalf("move %q under Personal: %v", name, err)
+		}
+		want := "Personal/" + name
+		if moved.IMAPName != want || moved.ParentID != personal.ID {
+			t.Fatalf("moved %q = %+v, want IMAPName %q under %s", name, moved, want, personal.ID)
+		}
+		got := popRenames()
+		if len(got) != 1 || !strings.Contains(got[0], `"`+name+`"`) || !strings.Contains(got[0], `"`+want+`"`) {
+			t.Fatalf("move %q rename args = %v, want %q -> %q", name, got, name, want)
+		}
+	}
+}
+
+func TestInboxDotNamespaceReparentFolderIMAPSync(t *testing.T) {
+	t.Parallel()
+	env := newGmailFolderTestEnv(t, fakemail.Options{
+		PersonalNamespace: &imap.NamespaceDescriptor{Prefix: "INBOX.", Delim: '.'},
+	})
+	box, acct := env.addAccount("dot@example.test", ProviderGeneric, "imap.example.test")
+	for _, mb := range []string{"INBOX.Work", "INBOX.Work.Sub", "INBOX.Work.Sub.Deep", "INBOX.Projects"} {
+		if err := box.CreateMailbox(mb); err != nil {
+			t.Fatalf("CreateMailbox(%q): %v", mb, err)
+		}
+	}
+	env.syncAndWait(acct.ID)
+
+	before := env.listFoldersByIMAPName(acct.ID)
+	inbox := before["INBOX"]
+	sub := before["INBOX.Work.Sub"]
+	deep := before["INBOX.Work.Sub.Deep"]
+	projects := before["INBOX.Projects"]
+	if sub.Delimiter != "." {
+		t.Fatalf("expected dot delimiter, got %q", sub.Delimiter)
+	}
+
+	var (
+		cmdMu      sync.Mutex
+		renameArgs []string
+	)
+	env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
+		if cmd == "RENAME" {
+			cmdMu.Lock()
+			renameArgs = append(renameArgs, args)
+			cmdMu.Unlock()
+		}
+	})
+	popRenames := func() []string {
+		cmdMu.Lock()
+		defer cmdMu.Unlock()
+		out := slices.Clone(renameArgs)
+		renameArgs = nil
+		return out
+	}
+
+	// Promote INBOX.Work.Sub onto Inbox -> RENAME "INBOX.Work.Sub" "INBOX.Sub".
+	promoted, err := env.svc.UpdateFolder(t.Context(), env.wsID, env.userID, sub.ID, UpdateFolderParams{
+		ParentFolderSet: true,
+		ParentFolderID:  inbox.ID,
+	})
+	if err != nil {
+		t.Fatalf("promote INBOX.Work.Sub to Inbox: %v", err)
+	}
+	if promoted.ID != sub.ID || promoted.IMAPName != "INBOX.Sub" || promoted.DisplayName != "Sub" || promoted.ParentID != inbox.ID {
+		t.Fatalf("promoted = %+v, want INBOX.Sub under %s", promoted, inbox.ID)
+	}
+	gotRenames := popRenames()
+	if len(gotRenames) != 1 || !strings.Contains(gotRenames[0], `"INBOX.Work.Sub"`) || !strings.Contains(gotRenames[0], `"INBOX.Sub"`) {
+		t.Fatalf("rename args = %v, want RENAME \"INBOX.Work.Sub\" \"INBOX.Sub\"", gotRenames)
+	}
+	afterPromote := env.listFoldersByIMAPName(acct.ID)
+	if afterPromote["INBOX.Sub.Deep"].ID != deep.ID || afterPromote["INBOX.Sub.Deep"].ParentID != sub.ID {
+		t.Fatalf("descendant after promote = %+v, want ID %s under %s", afterPromote["INBOX.Sub.Deep"], deep.ID, sub.ID)
+	}
+
+	// No-op move of INBOX.Sub onto Inbox issues zero RENAMEs.
+	if _, err := env.svc.UpdateFolder(t.Context(), env.wsID, env.userID, sub.ID, UpdateFolderParams{
+		ParentFolderSet: true,
+		ParentFolderID:  inbox.ID,
+	}); err != nil {
+		t.Fatalf("no-op promote INBOX.Sub: %v", err)
+	}
+	if got := popRenames(); len(got) != 0 {
+		t.Fatalf("no-op move issued unexpected RENAME: %v", got)
+	}
+
+	// Nest INBOX.Sub under INBOX.Projects -> RENAME "INBOX.Sub" "INBOX.Projects.Sub".
+	nested, err := env.svc.UpdateFolder(t.Context(), env.wsID, env.userID, sub.ID, UpdateFolderParams{
+		ParentFolderSet: true,
+		ParentFolderID:  projects.ID,
+	})
+	if err != nil {
+		t.Fatalf("nest INBOX.Sub under INBOX.Projects: %v", err)
+	}
+	if nested.IMAPName != "INBOX.Projects.Sub" || nested.ParentID != projects.ID {
+		t.Fatalf("nested = %+v, want INBOX.Projects.Sub under %s", nested, projects.ID)
+	}
+	gotRenames = popRenames()
+	if len(gotRenames) != 1 || !strings.Contains(gotRenames[0], `"INBOX.Sub"`) || !strings.Contains(gotRenames[0], `"INBOX.Projects.Sub"`) {
+		t.Fatalf("rename args = %v, want RENAME \"INBOX.Sub\" \"INBOX.Projects.Sub\"", gotRenames)
+	}
+
+	// Promote back to top-level with explicit empty/null parent -> RENAME "INBOX.Projects.Sub" "INBOX.Sub".
+	promotedAgain, err := env.svc.UpdateFolder(t.Context(), env.wsID, env.userID, sub.ID, UpdateFolderParams{
+		ParentFolderSet: true,
+		ParentFolderID:  "",
+	})
+	if err != nil {
+		t.Fatalf("promote via null parent: %v", err)
+	}
+	if promotedAgain.IMAPName != "INBOX.Sub" || promotedAgain.ParentID != inbox.ID {
+		t.Fatalf("promotedAgain = %+v, want INBOX.Sub under %s", promotedAgain, inbox.ID)
+	}
+	gotRenames = popRenames()
+	if len(gotRenames) != 1 || !strings.Contains(gotRenames[0], `"INBOX.Projects.Sub"`) || !strings.Contains(gotRenames[0], `"INBOX.Sub"`) {
+		t.Fatalf("rename args = %v, want RENAME \"INBOX.Projects.Sub\" \"INBOX.Sub\"", gotRenames)
 	}
 }

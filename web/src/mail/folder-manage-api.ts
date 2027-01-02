@@ -168,15 +168,6 @@ export function evaluateFolderNestDrop(
     };
   }
 
-  if (!target.selectable) {
-    return {
-      status: 'invalid',
-      reason: 'protected-destination',
-      message: 'Can’t move folder',
-      detail: 'Folders can’t be moved inside this container.',
-    };
-  }
-
   if (isFolderDescendant(source, target, allFolders)) {
     return {
       status: 'invalid',
@@ -258,7 +249,6 @@ export function buildFolderReparentDestinations(
   const custom = acctFolders
     .filter(
       (f) =>
-        f.selectable &&
         !f.role &&
         !f.detected_role &&
         f.imap_name.toUpperCase() !== 'INBOX' &&

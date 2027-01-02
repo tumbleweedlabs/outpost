@@ -572,7 +572,7 @@ func TestGmailCreateFolderRejectsNonInboxProtectedRoles(t *testing.T) {
 		if !errors.Is(err, ErrFolderProtected) {
 			t.Errorf("CreateFolder under %q err = %v, want ErrFolderProtected", name, err)
 		}
-		if err != nil && strings.Contains(err.Error(), "renamed or deleted") {
+		if err != nil && strings.Contains(err.Error(), "renamed, moved or deleted") {
 			t.Errorf("CreateFolder under %q err message %q should describe creation restriction, not rename/delete", name, err.Error())
 		}
 	}

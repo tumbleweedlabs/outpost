@@ -275,4 +275,35 @@ describe('buildFolderReparentDestinations', () => {
     );
     expect(filtered.map((d) => d.label)).toEqual(['Inbox (top level)']);
   });
+
+  it('allows non-selectable (\\Noselect) custom container folders as drop targets and picker destinations while excluding Gmail system containers', () => {
+    const container = makeFolder({
+      id: 'mfl_container',
+      imap_name: 'Clients',
+      display_name: 'Clients',
+      selectable: false,
+    });
+    const gmailContainer = makeFolder({
+      id: 'mfl_gmail_root',
+      imap_name: '[Gmail]',
+      display_name: '[Gmail]',
+      selectable: false,
+    });
+    const withContainers = [...gmailFolders, container, gmailContainer];
+
+    expect(
+      evaluateFolderNestDrop(byID('mfl_foy'), container, withContainers, accountsByID),
+    ).toEqual({
+      status: 'valid',
+      parentFolderID: 'mfl_container',
+      destinationLabel: 'Clients',
+    });
+    expect(
+      evaluateFolderNestDrop(byID('mfl_foy'), gmailContainer, withContainers, accountsByID),
+    ).toMatchObject({ status: 'invalid', reason: 'protected-destination' });
+
+    const dests = buildFolderReparentDestinations(byID('mfl_foy'), withContainers, gmailAcct);
+    expect(dests.map((d) => d.label)).toContain('Clients');
+    expect(dests.map((d) => d.label)).not.toContain('[Gmail]');
+  });
 });

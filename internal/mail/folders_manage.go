@@ -50,8 +50,8 @@ var (
 	ErrInvalidFolderUpdate = errors.New("Enter a new folder name or choose a destination folder.")
 	// ErrFolderMoveCycle rejects moving a folder into itself or one of its own descendants.
 	ErrFolderMoveCycle = errors.New("A folder can't be moved into itself or one of its subfolders.")
-	// ErrFolderProtected rejects renaming or deleting a special-use folder.
-	ErrFolderProtected = errors.New("Inbox, Sent, Drafts, Archive, Trash, Spam and Snoozed folders, and folders that hold them, can't be renamed or deleted.")
+	// ErrFolderProtected rejects renaming, moving or deleting a special-use folder.
+	ErrFolderProtected = errors.New("Inbox, Sent, Drafts, Archive, Trash, Spam and Snoozed folders, and folders that hold them, can't be renamed, moved or deleted.")
 	// errGmailProtectedParent rejects creating a folder inside Gmail's non-Inbox
 	// system/role folders while matching ErrFolderProtected for HTTP 409 mapping.
 	errGmailProtectedParent error = protectedParentError{
@@ -494,13 +494,17 @@ func computeFolderTargetPath(
 		prefix = dest.ImapName + newDelim
 	}
 
-	rawLeaf := folderLeafName(folder.ImapName, folder.Delimiter)
+	var leaf string
 	if p.NameSet {
-		rawLeaf = p.Name
-	}
-	leaf, err := cleanFolderName(rawLeaf, newDelim)
-	if err != nil {
-		return "", "", err
+		leaf, err = cleanFolderName(p.Name, newDelim)
+		if err != nil {
+			return "", "", err
+		}
+	} else {
+		leaf = folderLeafName(folder.ImapName, folder.Delimiter)
+		if newDelim != "" && strings.Contains(leaf, newDelim) {
+			return "", "", fmt.Errorf("%w A folder name can't contain %q.", ErrInvalidFolderName, newDelim)
+		}
 	}
 	return prefix + leaf, newDelim, nil
 }

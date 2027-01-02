@@ -577,5 +577,29 @@ describe('buildFolderReparentDestinations', () => {
     expect(
       buildFolderReparentDestinations(dotFolders[1]!, dotFolders, imapAccount).map((d) => d.label),
     ).toEqual(['Work']);
+
+    // Non-selectable (\Noselect) custom containers are valid destinations while [Gmail] stays excluded.
+    const withContainers: MailFolderResource[] = [
+      ...folders,
+      makeFolder({
+        id: 'mfl_container',
+        imap_name: 'Clients',
+        display_name: 'Clients',
+        selectable: false,
+      }),
+      makeFolder({
+        id: 'mfl_gmail_root',
+        imap_name: '[Gmail]',
+        display_name: '[Gmail]',
+        selectable: false,
+      }),
+    ];
+    const destLabels = buildFolderReparentDestinations(
+      folders[2]!,
+      withContainers,
+      gmailAccount,
+    ).map((d) => d.label);
+    expect(destLabels).toContain('Clients');
+    expect(destLabels).not.toContain('[Gmail]');
   });
 });

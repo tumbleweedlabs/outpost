@@ -424,7 +424,7 @@ export function MailFolderTree({
         ) : null;
       const dropState = dropTarget?.id === folder.id ? dropTarget.state : undefined;
       const isProtected = folderIsProtected(folder, folders);
-      const canDragFolder = Boolean(manage?.canDragFolders && folder.selectable && !isProtected);
+      const canDragFolder = Boolean(manage?.canDragFolders && !isProtected);
       const isFolderDragging = manage?.draggingFolderID === folder.id;
       const handleDoubleClick = hasChildren
         ? (event: MouseEvent) => {
@@ -562,7 +562,74 @@ export function MailFolderTree({
             ) : (
               <span
                 className="mail-nav-item mail-nav-item-static"
+                data-folder-id={folder.id}
+                draggable={canDragFolder}
                 onDoubleClick={handleDoubleClick}
+                onDragStart={(e) => {
+                  if (!canDragFolder) return;
+                  e.stopPropagation();
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData(MAIL_FOLDER_DRAG_TYPE, folder.id);
+                  e.dataTransfer.setData('text/plain', label);
+                  manage?.onStartFolderDrag?.(folder);
+                }}
+                onDragEnd={() => {
+                  if (!canDragFolder) return;
+                  dropDepth.current = { id: '', depth: 0 };
+                  setDropTarget(null);
+                  manage?.onEndFolderDrag?.();
+                }}
+                onDragEnter={(e) => {
+                  if (!manage || !isMailFolderDrag(e)) return;
+                  const verdict = manage.evaluateFolderDrop?.(folder);
+                  if (!verdict || verdict.status === 'noop') return;
+                  e.preventDefault();
+                  const d = dropDepth.current;
+                  dropDepth.current = {
+                    id: folder.id,
+                    depth: d.id === folder.id ? d.depth + 1 : 1,
+                  };
+                  const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
+                  setDropTarget((cur) =>
+                    cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state },
+                  );
+                }}
+                onDragOver={(e) => {
+                  if (!manage || !isMailFolderDrag(e)) return;
+                  const verdict = manage.evaluateFolderDrop?.(folder);
+                  if (!verdict) return;
+                  if (verdict.status === 'noop') {
+                    setDropTarget((cur) => (cur?.id === folder.id ? null : cur));
+                    e.dataTransfer.dropEffect = 'none';
+                    return;
+                  }
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
+                  setDropTarget((cur) =>
+                    cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state },
+                  );
+                }}
+                onDragLeave={(e) => {
+                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
+                    return;
+                  const d = dropDepth.current;
+                  if (d.id === folder.id && d.depth > 1) {
+                    d.depth -= 1;
+                    return;
+                  }
+                  if (d.id === folder.id) dropDepth.current = { id: '', depth: 0 };
+                  setDropTarget((cur) => (cur?.id === folder.id ? null : cur));
+                }}
+                onDrop={(e) => {
+                  dropDepth.current = { id: '', depth: 0 };
+                  setDropTarget(null);
+                  if (!manage || !isMailFolderDrag(e)) return;
+                  const verdict = manage.evaluateFolderDrop?.(folder);
+                  if (!verdict || verdict.status === 'noop') return;
+                  e.preventDefault();
+                  manage.onDropFolder?.(folder);
+                }}
               >
                 <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="mail-nav-label">{label}</span>
