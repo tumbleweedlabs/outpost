@@ -158,7 +158,7 @@ async function createDrivePrefetchHarness(options?: {
     storeDelegates: createStrictSyncReconcileStoreDelegates({
       drive: async (change, context) => {
         if (!driveStoreRef) {
-          return;
+          throw new Error('Drive prefetch test harness store was not initialized before reconcile');
         }
         return driveStoreRef.reconcileSyncChanges(change, context);
       },

@@ -555,12 +555,26 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           mailAffectedThreadIds: [],
         });
 
-        // Verify SQL ordering: every DELETE FROM recent_opened_items ran STRICTLY BEFORE its table delete.
+        // Verify SQL ordering: every DELETE FROM recent_opened_items ran STRICTLY BEFORE its table delete,
+        // covering BOTH Mail message delete AND Mail folder delete separately.
+        const mailRecentIndices = sqlLog
+          .map((sql, idx) =>
+            sql.includes("DELETE FROM recent_opened_items WHERE pillar = 'mail'") ? idx : -1,
+          )
+          .filter((idx) => idx >= 0);
+        const mailMessageDelIdx = sqlLog.findIndex((s) =>
+          s.includes('DELETE FROM mail_search_items WHERE message_id'),
+        );
+        const mailFolderDelIdx = sqlLog.findIndex((s) =>
+          s.includes('DELETE FROM mail_search_items WHERE folder_id = ?'),
+        );
+        expect(mailRecentIndices.length).toBeGreaterThanOrEqual(2);
+        expect(mailMessageDelIdx).toBeGreaterThan(mailRecentIndices[0]!);
+        const mailFolderRecentIdx = mailRecentIndices.find((idx) => idx > mailMessageDelIdx);
+        expect(mailFolderRecentIdx).toBeDefined();
+        expect(mailFolderDelIdx).toBeGreaterThan(mailFolderRecentIdx!);
+
         const pairs: readonly [string, string][] = [
-          [
-            "DELETE FROM recent_opened_items WHERE pillar = 'mail'",
-            'DELETE FROM mail_search_items',
-          ],
           [
             "DELETE FROM recent_opened_items WHERE pillar = 'contacts'",
             'DELETE FROM contacts_search_items',
@@ -945,6 +959,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         const reconcileRes = await coordinatorPromise!;
 
         expect(reconcileRes.ok).toBe(true);
+        // Chunk 2 skipped `msg_35` via tombstone fence, so zero rows needed SQLite deletion in reconcile.
+        expect(reconcileRes.mailEvicted).toBe(0);
         expect(reconcileRes.recentItemsRemoved).toBe(1);
 
         // `msg_35` was NEVER resurrected by chunk 2 of the concurrent upsert.
@@ -1717,7 +1733,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(h.core.fences.isIdFenced('notes', 'nt_moved_desc', staleToken)).toBe(true);
         expect(h.core.fences.isIdFenced('notes', 'nt_moved_desc', postFenceToken)).toBe(false);
         // `fld_A` was NOT double-notified to the Drive tombstone hook (only newly discovered `nt_moved_desc` was added).
-        expect(driveHookCalls.flat().filter((id) => id === 'fld_A')).toHaveLength(1);
+        expect(driveHookCalls).toEqual([['fld_A'], ['nt_moved_desc']]);
 
         // Also verify `tombstonesAlreadyMarked: true` without `tombstoneMark` does not double-fire Drive hooks.
         const prevCalls = driveHookCalls.length;
@@ -1827,8 +1843,10 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         });
         expect(resB.ok).toBe(true);
 
-        // Neither restored folder nor its Drive-restored children were fenced or sent to Drive tombstone hooks;
-        // and the notes-only restored Note was not fenced under `'notes'`!
+        // Neither restored folder nor its Drive-restored children were fenced or sent to Drive tombstone hooks.
+        // A notes-only upsert without a matching `drive/item` restore keeps `'notes'` unfenced, while
+        // `reconcileDriveSyncChangeInTx` intentionally still fences `'drive'` and notifies Drive tombstones
+        // because every Drive restore of a Markdown Note emits a `drive/item` upsert.
         expect(h.core.fences.isIdFenced('drive', 'fld_B', beforeRestoreToken)).toBe(false);
         expect(h.core.fences.isIdFenced('drive', 'drv_b_child', beforeRestoreToken)).toBe(false);
         expect(h.core.fences.isIdFenced('drive', 'nt_b_child', beforeRestoreToken)).toBe(false);
@@ -1836,10 +1854,8 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(h.core.fences.isIdFenced('notes', 'nt_b_notes_only', beforeRestoreToken)).toBe(
           false,
         );
-        const hooksAfterRestore = driveHookCalls.slice(hookLenBeforeRestore).flat();
-        expect(hooksAfterRestore).not.toContain('fld_B');
-        expect(hooksAfterRestore).not.toContain('drv_b_child');
-        expect(hooksAfterRestore).not.toContain('nt_b_child');
+        expect(h.core.fences.isIdFenced('drive', 'nt_b_notes_only', beforeRestoreToken)).toBe(true);
+        expect(driveHookCalls.slice(hookLenBeforeRestore)).toEqual([['nt_b_notes_only']]);
       } finally {
         await h.cleanup();
       }
@@ -3444,6 +3460,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         const staticUpserts: (readonly string[])[] = [];
         const dynamicUpserts: (readonly string[])[] = [];
 
+        const observedTasksChanges: string[] = [];
         let failRollbackChunk = false;
 
         const coordinator = createSyncReconcileCoordinator({
@@ -3467,7 +3484,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
                 throw new Error('simulated live-upsert chunk rollback');
               }
             },
-            tasks: async () => undefined,
+            tasks: async (change) => {
+              observedTasksChanges.push(change.resource_id);
+            },
           }),
         });
 
@@ -3494,6 +3513,7 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert' },
         ]);
         expect(b1.ok).toBe(true);
+        expect(observedTasksChanges).toEqual(['tsk_1']);
         expect([...deletedDuringRun].sort()).toEqual(['drv_midrun', 'drv_still_deleted']);
         expect(staticUpserts).toEqual([]);
         expect(dynamicUpserts).toEqual([]);
