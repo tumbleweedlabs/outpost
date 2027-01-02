@@ -126,6 +126,8 @@ test('creates, renames and deletes folders from the sidebar', async ({
 
   await page.goto('/mail');
   const side = sidebar(page);
+  await expect(side.folder('Projects')).toBeHidden();
+  await side.nav.getByRole('button', { name: 'Expand Inbox', exact: true }).click();
   await expect(side.folder('Projects')).toBeVisible();
 
   // New folder sits on one horizontal line before any lazy folder dialog CSS loads.
@@ -251,6 +253,9 @@ test('moves messages by dragging them onto a folder, with the V picker and from 
   const rows = listPane.locator('.mail-message-row');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   await expect(rows).toHaveCount(4);
+
+  // Expand Inbox so custom folders are visible drop targets.
+  await side.nav.getByRole('button', { name: 'Expand Inbox', exact: true }).click();
 
   // Drag one message onto Projects: the folder lights up while it is over it.
   await dragOnto(page, row('Alder report'), side.folder('Projects'));
@@ -413,6 +418,7 @@ test('the Move picker offers only real targets, puts the last folder used first,
   await picker.getByRole('button', { name: 'Create and move' }).click();
   await expect(picker).toHaveCount(0);
   await expect(row('Beech notes')).toHaveCount(0);
+  await side.nav.getByRole('button', { name: 'Expand Inbox', exact: true }).click();
   await side.folder('Taxes').click();
   await expect(row('Beech notes')).toBeVisible();
   await expect(rows).toHaveCount(1);
@@ -454,32 +460,43 @@ test('places folder chevrons on the left aligned with the account chevron and to
   const expandProjects = side.nav.getByRole('button', { name: 'Expand Projects', exact: true });
 
   await expect(expandInbox).toBeVisible();
-  await expect(expandProjects).toBeVisible();
+  await expect(expandInbox).toHaveAttribute('aria-expanded', 'false');
+  await expect(projectsBtn).toBeHidden();
+  await expect(side.folder('VIP')).toBeHidden();
   // Folders without subfolders show no chevron button.
   await expect(side.nav.getByRole('button', { name: /^(Expand|Collapse) Sent$/ })).toHaveCount(0);
   await expect(side.nav.getByRole('button', { name: /^(Expand|Collapse) Trash$/ })).toHaveCount(0);
 
-  // Inbox and top-level folder chevrons sit on the left of their rows, aligned with the account chevron.
+  // Inbox chevron sits on the left of its row, aligned with the account chevron.
   const accountChevronBox = await accountToggle.locator('svg').first().boundingBox();
   const inboxChevronBox = await expandInbox.locator('svg').boundingBox();
-  const projectsChevronBox = await expandProjects.locator('svg').boundingBox();
   const inboxBtnBox = await inboxBtn.boundingBox();
   const sentBtnBox = await sentBtn.boundingBox();
-  const projectsBtnBox = await projectsBtn.boundingBox();
   expect(accountChevronBox).not.toBeNull();
   expect(inboxChevronBox).not.toBeNull();
-  expect(projectsChevronBox).not.toBeNull();
   expect(inboxBtnBox).not.toBeNull();
   expect(sentBtnBox).not.toBeNull();
-  expect(projectsBtnBox).not.toBeNull();
 
   expect(inboxChevronBox!.x).toBeLessThan(inboxBtnBox!.x);
-  expect(projectsChevronBox!.x).toBeLessThan(projectsBtnBox!.x);
   expect(Math.abs(inboxChevronBox!.x - accountChevronBox!.x)).toBeLessThanOrEqual(2);
-  expect(Math.abs(projectsChevronBox!.x - accountChevronBox!.x)).toBeLessThanOrEqual(2);
-  // Leaf folders keep a matching spacer so folder buttons stay aligned.
+  // Leaf role folders keep a matching spacer so root folder buttons stay aligned.
   expect(Math.abs(sentBtnBox!.x - inboxBtnBox!.x)).toBeLessThanOrEqual(1);
-  expect(Math.abs(projectsBtnBox!.x - inboxBtnBox!.x)).toBeLessThanOrEqual(1);
+
+  // Double-clicking Inbox expands it to reveal both INBOX/VIP and flat custom folder Projects.
+  await inboxBtn.dblclick();
+  await expect(
+    side.nav.getByRole('button', { name: 'Collapse Inbox', exact: true }),
+  ).toHaveAttribute('aria-expanded', 'true');
+  await expect(side.folder('VIP')).toBeVisible();
+  await expect(projectsBtn).toBeVisible();
+  await expect(expandProjects).toBeVisible();
+
+  const projectsChevronBox = await expandProjects.locator('svg').boundingBox();
+  const projectsBtnBox = await projectsBtn.boundingBox();
+  expect(projectsChevronBox).not.toBeNull();
+  expect(projectsBtnBox).not.toBeNull();
+  expect(projectsChevronBox!.x).toBeLessThan(projectsBtnBox!.x);
+  expect(projectsChevronBox!.x).toBeGreaterThan(inboxChevronBox!.x);
 
   // Single-clicking Projects opens it without expanding its subfolders.
   await projectsBtn.click();
@@ -518,15 +535,11 @@ test('places folder chevrons on the left aligned with the account chevron and to
   await expect(child2026).toBeHidden();
   await expect(listPane.getByRole('button', { name: /Project overview/ })).toBeVisible();
 
-  // Double-clicking Inbox expands and collapses its subfolder too.
-  await inboxBtn.dblclick();
-  await expect(
-    side.nav.getByRole('button', { name: 'Collapse Inbox', exact: true }),
-  ).toHaveAttribute('aria-expanded', 'true');
-  await expect(side.folder('VIP')).toBeVisible();
+  // Double-clicking Inbox collapses its custom folders cleanly.
   await inboxBtn.dblclick();
   await expect(expandInbox).toHaveAttribute('aria-expanded', 'false');
   await expect(side.folder('VIP')).toBeHidden();
+  await expect(projectsBtn).toBeHidden();
 });
 
 test('opens the shared folder actions on right-click with protected guards and Shift+right-click escape hatch', async ({
@@ -555,6 +568,7 @@ test('opens the shared folder actions on right-click with protected guards and S
   const projectsRow = page
     .getByTestId('mail-sidebar')
     .locator('.mail-folder-row', { hasText: 'Projects' });
+  await side.nav.getByRole('button', { name: 'Expand Inbox', exact: true }).click();
   await expect(projectsBtn).toBeVisible();
 
   // Shift+right-click lets the browser's native context menu through without opening Outpost's menu.
@@ -842,6 +856,10 @@ test('drags mail onto Starred, Spam, Trash, and folders across accounts with mix
   await side.nav
     .locator('.mail-account-group', { hasText: 'Personal' })
     .locator('> .mail-account-toggle')
+    .click();
+  await side.nav
+    .locator('.mail-account-group', { hasText: 'Personal' })
+    .getByRole('button', { name: 'Expand Inbox', exact: true })
     .click();
   await side.nav
     .locator('.mail-account-group', { hasText: 'Work' })
@@ -1191,6 +1209,7 @@ test('ranks Suggested custom folders with reason tags, syncs Recent across reloa
   await expect(recentGroup.locator('.mail-move-picker-name')).toHaveText(['Billing', 'Roadmap']);
   await expect(recentGroup.getByRole('option', { name: 'Vendors' })).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await side.nav.getByRole('button', { name: 'Expand Inbox', exact: true }).click();
   await side.folder('Vendors').click();
   await expect(listPane.locator('.mail-message-row')).toHaveCount(0);
 });

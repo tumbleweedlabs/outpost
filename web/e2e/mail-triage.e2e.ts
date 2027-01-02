@@ -2101,6 +2101,7 @@ test('moves mail to Inbox from Trash, Archive, custom folders, and All Mail/Sear
   await expect(row('Archived brief')).toHaveCount(0);
 
   // 5. Custom folder (Projects): bulk Move to Inbox -> Undo restores both to Projects.
+  await accountNav.getByRole('button', { name: 'Expand Inbox', exact: true }).click();
   await accountNav.getByRole('button', { name: /^Projects\b/ }).click();
   await expect(row('Project note A')).toBeVisible();
   await expect(row('Project note B')).toBeVisible();

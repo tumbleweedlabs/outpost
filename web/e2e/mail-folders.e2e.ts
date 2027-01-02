@@ -41,6 +41,12 @@ test('shows the account folder tree with unread counts and lets the User overrid
   const spam = accountNav.getByRole('button', { name: /^Spam\b/ });
   await expect(spam).toHaveAttribute('title', 'Junk Mail');
 
+  // Top-level custom folders nest visually under Inbox, which starts collapsed by default.
+  const expandInbox = accountNav.getByRole('button', { name: 'Expand Inbox' });
+  await expect(expandInbox).toHaveAttribute('aria-expanded', 'false');
+  await expect(accountNav.getByRole('button', { name: /^Projects\b/ })).toBeHidden();
+  await expandInbox.click();
+
   // A nested folder sits behind its parent's disclosure and carries its unread count.
   const expand = accountNav.getByRole('button', { name: 'Expand Projects' });
   await expect(expand).toHaveAttribute('aria-expanded', 'false');

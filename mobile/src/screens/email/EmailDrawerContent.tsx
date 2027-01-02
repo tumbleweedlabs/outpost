@@ -44,6 +44,7 @@ import {
   folderDisplayLabel,
   followUpDrawerBadge,
   isProtectedFolder,
+  mailFolderAncestorIds,
   mailViewDrawerBadge,
   orderMailViews,
   UNIFIED_VIEW_ITEMS,
@@ -213,7 +214,7 @@ export function EmailDrawerContent({
 
   const [viewsExpanded, setViewsExpanded] = useState(true);
   const [expandedAccounts, setExpandedAccounts] = useState<ReadonlySet<string>>(() => new Set());
-  const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(() => new Set());
+  const [toggledFolders, setToggledFolders] = useState<Readonly<Record<string, boolean>>>({});
   const [menuFolder, setMenuFolder] = useState<MailFolderResource | null>(null);
   const [inputDialog, setInputDialog] = useState<FolderInputDialogState | null>(null);
   const [inputText, setInputText] = useState('');
@@ -245,16 +246,40 @@ export function EmailDrawerContent({
     return map;
   }, [folders]);
 
-  const toggleFolderExpanded = (folderId: string) => {
-    setCollapsedFolders((prev) => {
-      const next = new Set(prev);
-      if (next.has(folderId)) {
-        next.delete(folderId);
-      } else {
-        next.add(folderId);
+  const selectedFolderId = selection.kind === 'folder' ? selection.id : undefined;
+  const openForSelection = useMemo(
+    () => mailFolderAncestorIds(folders, selectedFolderId),
+    [folders, selectedFolderId],
+  );
+  const ancestorKey = useMemo(() => [...openForSelection].sort().join('/'), [openForSelection]);
+  const revealKey = selectedFolderId && ancestorKey ? `${selectedFolderId}:${ancestorKey}` : '';
+  const [prevRevealKey, setPrevRevealKey] = useState(revealKey);
+
+  if (revealKey !== prevRevealKey) {
+    setPrevRevealKey(revealKey);
+    if (revealKey) {
+      let changed = false;
+      const next = { ...toggledFolders };
+      for (const id of openForSelection) {
+        if (next[id] !== true) {
+          next[id] = true;
+          changed = true;
+        }
       }
-      return next;
-    });
+      if (changed) {
+        setToggledFolders(next);
+      }
+    }
+  }
+
+  const isFolderExpanded = (folderId: string) =>
+    toggledFolders[folderId] ?? openForSelection.has(folderId);
+
+  const toggleFolderExpanded = (folderId: string) => {
+    setToggledFolders((prev) => ({
+      ...prev,
+      [folderId]: !(prev[folderId] ?? openForSelection.has(folderId)),
+    }));
   };
 
   const openCreateDialog = (accountId: string, parent?: MailFolderResource) => {
@@ -356,7 +381,8 @@ export function EmailDrawerContent({
     const { folder, children } = node;
     const Icon = folderIcon(folder.role);
     const active = isSelectionActive(selection, { kind: 'folder', id: folder.id });
-    const isCollapsed = collapsedFolders.has(folder.id);
+    const isExpanded = isFolderExpanded(folder.id);
+    const isCollapsed = !isExpanded;
     const hasChildren = children.length > 0;
     const badgeCount =
       folder.role === 'drafts' || folder.role === 'trash' || folder.role === 'spam'
@@ -390,6 +416,7 @@ export function EmailDrawerContent({
                   ? `Expand ${folderDisplayLabel(folder)}`
                   : `Collapse ${folderDisplayLabel(folder)}`
               }
+              accessibilityState={{ expanded: isExpanded }}
               style={styles.treeChevron}
             >
               {isCollapsed ? (
