@@ -894,7 +894,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       const activeServices = sessionServices;
       mailCacheInvalidation = createMailCacheInvalidationRegistry({
-        reconcileViaStores: true,
+        stores,
         isMailTabActive: () => activeServices.isPillarFocused('mail'),
         shouldRunQuietRefresh: (pillar) => activeServices.shouldRunQuietForegroundRefresh(pillar),
         onInactiveMailRefresh: async ({ threadIds, messageIds, signal }) => {

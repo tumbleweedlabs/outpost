@@ -236,6 +236,29 @@ function createAuthSession(overrides: Partial<SyncAuthSession> = {}): SyncAuthSe
   };
 }
 
+function createStoresForCache(cacheStore: MobileStorage['cache']) {
+  const apiClient = createOutpostClient({
+    baseUrl: 'https://outpost.example.test',
+    auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+  });
+  return createMobileAppStores({
+    scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://outpost.example.test',
+      getAccessToken: async () => 'tok',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
+
 describe('MobileSyncEngine', () => {
   it('runs delta catch-up strictly BEFORE opening foreground SSE, handles item.changed, and closes SSE on background', async () => {
     const temp = createTempStorage();
@@ -286,6 +309,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -383,6 +407,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -452,6 +477,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession({
         getAccessToken: async () => currentToken,
@@ -513,6 +539,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -583,6 +610,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -673,6 +701,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       onRebuildCache: () => storage.rebuildCache(),
       queryClient,
       authSession: createAuthSession(),
@@ -735,6 +764,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -784,6 +814,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -836,6 +867,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession({ refreshSession }),
       foregroundLifecycle: lifecycle.source,
@@ -886,6 +918,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -943,6 +976,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -1026,6 +1060,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -1145,6 +1180,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -1235,6 +1271,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -1370,6 +1407,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -1450,6 +1488,7 @@ describe('MobileSyncEngine', () => {
     const engine = createMobileSyncEngine({
       instanceUrl: 'https://outpost.example.test',
       cacheStore: storage.cache,
+      stores: createStoresForCache(storage.cache),
       queryClient,
       authSession: createAuthSession(),
       foregroundLifecycle: lifecycle.source,
@@ -1512,6 +1551,7 @@ describe('MobileSyncEngine', () => {
         const slowEngine = createMobileSyncEngine({
           instanceUrl: 'https://outpost.example.test',
           cacheStore: recoveryStorage.cache,
+          stores: createStoresForCache(recoveryStorage.cache),
           queryClient,
           authSession: createAuthSession(),
           foregroundLifecycle: lifecycle.source,

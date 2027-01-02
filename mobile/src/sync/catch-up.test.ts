@@ -70,6 +70,29 @@ function createAuthSession(overrides: Partial<SyncAuthSession> = {}): SyncAuthSe
   };
 }
 
+function createStoresForCache(cacheStore: MobileStorage['cache']) {
+  const apiClient = createOutpostClient({
+    baseUrl: 'https://outpost.example.test',
+    auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+  });
+  return createMobileAppStores({
+    scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://outpost.example.test',
+      getAccessToken: async () => 'tok',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
+
 describe('runDeltaCatchUp', () => {
   it('paginates /api/v1/sync/changes from stored cursor, advances cursor, and invalidates affected queries', async () => {
     const temp = createTempStorage();
@@ -141,6 +164,7 @@ describe('runDeltaCatchUp', () => {
       const result = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         fetchImpl,
@@ -220,6 +244,7 @@ describe('runDeltaCatchUp', () => {
       const result = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         onRebuildCache: () => storage.rebuildCache(),
         queryClient,
         authSession: createAuthSession(),
@@ -294,6 +319,7 @@ describe('runDeltaCatchUp', () => {
       const result = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession({
           getAccessToken: async () => 'tok_expired_1',
@@ -328,6 +354,7 @@ describe('runDeltaCatchUp', () => {
       const result = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession({
           getAccessToken: async () => 'tok_dead',
@@ -383,6 +410,7 @@ describe('runDeltaCatchUp', () => {
       const result = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         fetchImpl: async () =>
@@ -426,6 +454,7 @@ describe('runDeltaCatchUp', () => {
       const netResult = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         fetchImpl: async () => {
@@ -446,6 +475,7 @@ describe('runDeltaCatchUp', () => {
       const abortResult = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         fetchImpl: async () => {
@@ -490,6 +520,7 @@ describe('runDeltaCatchUp', () => {
       const result = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         fetchImpl: async () =>
@@ -540,6 +571,7 @@ describe('runDeltaCatchUp', () => {
       const result = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         onRebuildCache: () => storage.rebuildCache(),
         queryClient,
         authSession: createAuthSession(),
@@ -579,6 +611,7 @@ describe('runDeltaCatchUp', () => {
       const abortResult = await runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         fetchImpl: async () => {
@@ -617,6 +650,7 @@ describe('runDeltaCatchUp', () => {
       const catchUpPromise = runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         clock: manualClock as never,
@@ -677,6 +711,7 @@ describe('runDeltaCatchUp', () => {
       const catchUpPromise = runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         reachability,
@@ -762,6 +797,7 @@ describe('runDeltaCatchUp', () => {
       const abortPromise = runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         reachability,
@@ -796,6 +832,7 @@ describe('runDeltaCatchUp', () => {
       const timeoutPromise = runDeltaCatchUp({
         instanceUrl: 'https://outpost.example.test',
         cacheStore: storage.cache,
+        stores: createStoresForCache(storage.cache),
         queryClient,
         authSession: createAuthSession(),
         reachability,

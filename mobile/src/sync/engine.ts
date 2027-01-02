@@ -68,7 +68,7 @@ export interface MobileSyncEngineOptions {
    * marks tombstones synchronously before flushing invalidations and reconciles
    * offline tables exactly once (#1696).
    */
-  readonly stores?: SyncReconcileStores;
+  readonly stores: SyncReconcileStores;
   readonly queryClient: QueryClient;
   readonly authSession: SyncAuthSession;
   readonly foregroundLifecycle: ForegroundLifecycleSource;
@@ -514,7 +514,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
           const gapCatchUp = await runDeltaCatchUp({
             instanceUrl: baseUrl,
             cacheStore,
-            ...(stores ? { stores } : {}),
+            stores,
             queryClient,
             authSession,
             fetchImpl,
@@ -577,13 +577,11 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
                 queryClient,
                 [change],
                 invalidationRegistry,
-                stores
-                  ? {
-                      stores,
-                      ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
-                      signal,
-                    }
-                  : { cacheStore },
+                {
+                  stores,
+                  ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+                  signal,
+                },
               );
               if (!isCurrent(gen)) {
                 return;
@@ -621,13 +619,11 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
               queryClient,
               [change],
               invalidationRegistry,
-              stores
-                ? {
-                    stores,
-                    ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
-                    signal,
-                  }
-                : { cacheStore },
+              {
+                stores,
+                ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+                signal,
+              },
             );
           } catch (error) {
             if (!isCurrent(gen)) {
@@ -750,7 +746,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
     const catchUpResult = await runDeltaCatchUp({
       instanceUrl: baseUrl,
       cacheStore,
-      ...(stores ? { stores } : {}),
+      stores,
       queryClient,
       authSession,
       fetchImpl,
@@ -1192,7 +1188,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
           const catchUpResult = await runDeltaCatchUp({
             instanceUrl: baseUrl,
             cacheStore,
-            ...(stores ? { stores } : {}),
+            stores,
             queryClient,
             authSession,
             fetchImpl,

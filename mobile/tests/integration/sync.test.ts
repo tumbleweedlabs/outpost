@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 
-import { requireData } from '@outpost/api-client';
+import { createOutpostClient, requireData } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import { createMemoryAuthStoreBridge } from '../../modules/outpost-auth-store/src/memory-bridge';
@@ -15,11 +15,13 @@ import type {
   RefreshTokenResult,
   TerminalWipeEvent,
 } from '../../src/core/contracts';
-import { openMobileStorage } from '../../src/storage';
+import { DEFAULT_APP_PREFERENCES } from '../../src/core/runtime/app-stores';
+import { createDiskFullGuard, openMobileStorage, type CacheStore } from '../../src/storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../../src/stores';
 import {
   createMobileSyncEngine,
   type SyncAuthSession,
@@ -28,6 +30,42 @@ import {
   type SyncTimerHandle,
 } from '../../src/sync';
 import { createTempMobileStorageRoots, startTestOutpostServer } from './harness';
+
+function createStoresForTest(
+  instanceUrl: string,
+  cacheStore: CacheStore,
+  authSession: SyncAuthSession,
+  fetchImpl: typeof fetch = globalThis.fetch,
+) {
+  const apiClient = createOutpostClient({
+    baseUrl: instanceUrl,
+    auth: {
+      mode: 'bearer',
+      getAccessToken: async () => (await authSession.getAccessToken()) ?? '',
+    },
+    fetch: fetchImpl,
+  });
+  return createMobileAppStores({
+    scope: {
+      instanceUrl,
+      familyId: authSession.state.status === 'signed_in' ? authSession.state.familyId : 'fam_test',
+      userId: 'usr_test',
+    },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl,
+      getAccessToken: () => authSession.getAccessToken(),
+      fetchImpl,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
 
 function createManualClock(initialMs = Date.parse('2026-12-19T00:00:00.000Z')) {
   let currentMs = initialMs;
@@ -247,6 +285,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores: createStoresForTest(server.baseUrl, storage.cache, authStore, observedFetch),
         onRebuildCache: () => storage.rebuildCache(),
         queryClient,
         authSession: authStore,
@@ -420,6 +459,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores: createStoresForTest(server.baseUrl, storage.cache, authStore, observedFetch),
         onRebuildCache: () => storage.rebuildCache(),
         queryClient,
         authSession: authStore,
@@ -558,6 +598,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores: createStoresForTest(server.baseUrl, storage.cache, authStore, observedFetch),
         queryClient,
         authSession: authStore,
         foregroundLifecycle: lifecycle.source,
@@ -639,6 +680,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores: createStoresForTest(server.baseUrl, storage.cache, authStore),
         queryClient,
         authSession: authStore,
         foregroundLifecycle: lifecycle.source,
@@ -726,6 +768,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores: createStoresForTest(server.baseUrl, storage.cache, authStore, gatedFetch),
         queryClient,
         authSession: authStore,
         foregroundLifecycle: lifecycle.source,
