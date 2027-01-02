@@ -21,12 +21,12 @@ import {
   createDiskFullGuard,
   openCacheDatabase,
   openDurableDatabase,
-  upsertDriveSearchItems,
   type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import {
   createMobileAppStores,
+  upsertDriveSearchItemsTx,
   writeCachedDriveTagsTx,
   writeCachedDriveTreeMetaTx,
   writeCachedDriveViewSnapshotTx,
@@ -731,32 +731,22 @@ describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1
 
     try {
       await stores.drive.upsertCachedItems([folderItem, ...bulkChildren]);
-      await upsertDriveSearchItems(cacheStore, [
-        {
-          itemId: 'fil_104',
-          parentId: 'fld_big',
-          kind: 'file',
-          name: 'File-104.txt',
-          path: 'Archive/File-104.txt',
-          sizeBytes: 512,
-          starred: false,
-          hidden: false,
-          tags: [],
-          modifiedAt: '2026-12-20T10:00:00Z',
-        },
-        {
-          itemId: 'fil_105',
-          parentId: 'fld_big',
-          kind: 'file',
-          name: 'File-105.txt',
-          path: 'Archive/File-105.txt',
-          sizeBytes: 512,
-          starred: false,
-          hidden: false,
-          tags: [],
-          modifiedAt: '2026-12-20T10:00:00Z',
-        },
-      ]);
+      await cacheStore.withTransaction(async (tx) => {
+        await upsertDriveSearchItemsTx(tx, [
+          makeItem('fil_104', 'File-104.txt', {
+            parent_id: 'fld_big',
+            path: 'Archive/File-104.txt',
+            size_bytes: 512,
+            tags: [],
+          }),
+          makeItem('fil_105', 'File-105.txt', {
+            parent_id: 'fld_big',
+            path: 'Archive/File-105.txt',
+            size_bytes: 512,
+            tags: [],
+          }),
+        ]);
+      });
 
       // 1) Offline overlay merges bulk + search fallback and paginates past 100 without repeating page 1.
       const offlineView = await render(
