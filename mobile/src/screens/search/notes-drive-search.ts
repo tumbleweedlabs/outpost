@@ -3,7 +3,7 @@ import { requireData, type components, type OutpostApiClient } from '@outpost/ap
 import type {
   DriveSearchHit as OfflineDriveSearchHit,
   NoteSearchHit as OfflineNoteSearchHit,
-} from '@/storage';
+} from '@/stores';
 
 type HighlightedText = components['schemas']['HighlightedText'];
 export type OnlineNoteSearchHit = components['schemas']['NoteSearchHit'];
