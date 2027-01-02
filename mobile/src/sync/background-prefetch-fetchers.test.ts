@@ -187,7 +187,7 @@ describe('createBackgroundPrefetchFetchers', () => {
     try {
       const { apiClient, calls } = createFakeApiClient();
       const stores = createTestStores(store, apiClient);
-      const fetcherFor = createBackgroundPrefetchFetchers({ apiClient, cacheStore: store, stores });
+      const fetcherFor = createBackgroundPrefetchFetchers({ stores });
 
       const calendarRange = await fetcherFor([
         'calendar',
@@ -214,9 +214,118 @@ describe('createBackgroundPrefetchFetchers', () => {
     }
   });
 
+  it('rejects when stores.mail.fetchListPage falls back to cached data on 503 instead of reporting a fresh refresh', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-prefetch-mail-503-'));
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    try {
+      const apiClient = {
+        GET: jest.fn(async () => ({
+          data: undefined,
+          response: new Response(null, { status: 503 }),
+        })),
+      } as unknown as OutpostApiClient;
+      const stores = createTestStores(store, apiClient);
+      // Warm SQLite cache so `fetchListPage` returns `{ fromCache: true }` on HTTP 503.
+      await stores.mail.writeAccounts([
+        {
+          id: 'acc_1',
+          email: 'ada@example.test',
+          include_in_all_inboxes: true,
+          local_copy_window: '90d',
+          state: 'ready',
+        } as never,
+      ]);
+      await stores.mail.writeFolders([
+        {
+          id: 'fld_inbox',
+          account_id: 'acc_1',
+          role: 'inbox',
+          display_name: 'Inbox',
+          imap_name: 'INBOX',
+          delimiter: '/',
+          selectable: true,
+          unread_count: 1,
+          total_count: 1,
+        },
+      ]);
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_warm',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'Cached before 503',
+          latestAt: '2026-12-20T10:00:00Z',
+          summary: {
+            id: 'thr_warm',
+            account_id: 'acc_1',
+            latest_message_id: 'msg_warm',
+            subject: 'Cached before 503',
+            snippet: 'Warm cache',
+            latest_at: '2026-12-20T10:00:00Z',
+            sort_at: '2026-12-20T10:00:00Z',
+            is_read: false,
+            is_flagged: false,
+            is_pinned: false,
+            has_attachments: false,
+            message_count: 1,
+            unread_count: 1,
+          },
+        },
+      ]);
+
+      const fetcherFor = createBackgroundPrefetchFetchers({ stores, queryClient });
+      const groupedKey = [
+        'mail',
+        'list',
+        DEFAULT_INBOX_SELECTION_KEY,
+        'grouped',
+        'default',
+      ] as const;
+      const grouped = fetcherFor(groupedKey);
+      expect(grouped).not.toBeNull();
+      await expect(grouped!(undefined)).rejects.toThrow(/503/i);
+      expect(getQuerySeq(queryClient, hashKey(groupedKey))).toBeUndefined();
+
+      // Also verify the explicit `fromCache: true` guard when a store returns cached fallback data.
+      const fallbackStores = createTestMobileAppStores({
+        mail: {
+          fetchListPage: jest.fn(async () => ({
+            page: { items: [], nextCursor: null, hasMore: false, totalCount: 0 },
+            latestSeq: null,
+            fromCache: true,
+            cacheWrite: {
+              status: 'none' as const,
+              committed: false,
+              writtenCount: 0,
+              skippedFencedCount: 0,
+              skippedStaleCount: 0,
+            },
+          })),
+        },
+      });
+      const fallbackFetcher = createBackgroundPrefetchFetchers({
+        stores: fallbackStores,
+        queryClient,
+      })(groupedKey);
+      expect(fallbackFetcher).not.toBeNull();
+      await expect(fallbackFetcher!(undefined)).rejects.toThrow(/cached data/i);
+      expect(getQuerySeq(queryClient, hashKey(groupedKey))).toBeUndefined();
+    } finally {
+      queryClient.clear();
+      await store.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('has no fetch code for anything else, including other mailboxes, mail/tasks/calendar without stores, and malformed keys', () => {
-    const { apiClient } = createFakeApiClient();
-    const fetcherFor = createBackgroundPrefetchFetchers({ apiClient });
+    const fetcherFor = createBackgroundPrefetchFetchers({});
     expect(
       fetcherFor(['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'grouped', 'default']),
     ).toBeNull();
@@ -1411,6 +1520,7 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
     });
     try {
       const inboxFlatNewestKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, false, 'newest');
+      const inboxMidFlightKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, false, 'default');
       const inboxScrolledKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, true, 'default');
       const vipViewKey = MAIL_QUERY_KEYS.list('mail_view:vip', false, 'default');
       const staleViewKey = MAIL_QUERY_KEYS.list('mail_view:mrl_1', false, 'default');
@@ -1420,6 +1530,10 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
         mail_hidden_views: ['newsletters'],
       });
       queryClient.setQueryData(inboxFlatNewestKey, {
+        pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
+        pageParams: [undefined],
+      });
+      queryClient.setQueryData(inboxMidFlightKey, {
         pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
         pageParams: [undefined],
       });
@@ -1491,6 +1605,22 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
           kind: 'inbox_page',
           grouping: false,
           sort: 'newest',
+          page: samplePage,
+          latestSeq: '20',
+        });
+        // Simulate a newer foreground mutation updating `inboxMidFlightKey` while prefetch was in flight.
+        queryClient.setQueryData(
+          inboxMidFlightKey,
+          {
+            pages: [{ items: [], nextCursor: 'live_inbox', hasMore: true, totalCount: 3 }],
+            pageParams: [undefined],
+          },
+          { updatedAt: Date.now() + 10_000 },
+        );
+        await opts?.onStep?.({
+          kind: 'inbox_page',
+          grouping: false,
+          sort: 'default',
           page: samplePage,
           latestSeq: '20',
         });
@@ -1579,6 +1709,7 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
           hiddenMailViews: ['newsletters'],
           inboxTargets: [
             { grouping: false, sort: 'newest' },
+            { grouping: false, sort: 'default' },
             { grouping: true, sort: 'default' },
           ],
         }),
@@ -1612,12 +1743,17 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
         queryClient.getQueryData(MAIL_QUERY_KEYS.list('mail_view:unvisited', false, 'default')),
       ).toBeUndefined();
 
-      // Multi-page scrolled Inbox stays at 2 pages (invalidated rather than collapsed).
+      // Multi-page scrolled Inbox stays at 2 pages (invalidated rather than collapsed),
+      // and single-page Inbox updated mid-flight is NOT clobbered.
       const scrolledAfter = queryClient.getQueryData<{ readonly pages: readonly unknown[] }>(
         inboxScrolledKey,
       );
       expect(scrolledAfter?.pages).toHaveLength(2);
       expect(queryClient.getQueryState(inboxScrolledKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryData(inboxMidFlightKey)).toEqual({
+        pages: [{ items: [], nextCursor: 'live_inbox', hasMore: true, totalCount: 3 }],
+        pageParams: [undefined],
+      });
 
       // Loaded single-page VIP view updated; view updated mid-flight was NOT clobbered.
       expect(queryClient.getQueryData(vipViewKey)).toEqual({

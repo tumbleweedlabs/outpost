@@ -151,7 +151,7 @@ function collectActiveInboxTargets(
   return targets.length > 0 ? targets : undefined;
 }
 
-function collectInitialMailViewUpdatedAt(
+function collectInitialMailListUpdatedAt(
   queryClient: QueryClient | undefined,
 ): ReadonlyMap<string, number> {
   const updatedAtByHash = new Map<string, number>();
@@ -165,7 +165,7 @@ function collectInitialMailViewUpdatedAt(
         root === 'mail' &&
         kind === 'list' &&
         typeof sel === 'string' &&
-        sel.startsWith('mail_view:')
+        (sel === DEFAULT_INBOX_KEY || sel.startsWith('mail_view:'))
       );
     },
   })) {
@@ -196,7 +196,7 @@ function createMailPrefetchStepBridge(
   queryClient: QueryClient | undefined,
   onPersistQueryKey: ((queryKey: QueryKey) => Promise<void>) | undefined,
   signal: AbortSignal | undefined,
-  initialMailViewUpdatedAt: ReadonlyMap<string, number>,
+  initialMailListUpdatedAt: ReadonlyMap<string, number>,
 ): ((step: MailBackgroundPrefetchStepEvent) => Promise<void>) | undefined {
   if (!queryClient) {
     return undefined;
@@ -275,12 +275,22 @@ function createMailPrefetchStepBridge(
         const existingInbox =
           queryClient.getQueryData<InfiniteData<MailListPageResult, string | undefined>>(inboxKey);
         if (existingInbox && Array.isArray(existingInbox.pages) && existingInbox.pages.length > 1) {
-          // Never collapse a scrolled multi-page Inbox already loaded in memory.
+          // Never collapse a scrolled multi-page Inbox already loaded in memory;
+          // intentionally skips `onPersistQueryKey` to preserve scrolled state in foreground.
           void queryClient.invalidateQueries({
             queryKey: inboxKey,
             exact: true,
             refetchType: 'none',
           });
+          return;
+        }
+        const initialUpdatedAt = initialMailListUpdatedAt.get(hashKey(inboxKey));
+        const currentUpdatedAt = queryClient.getQueryState(inboxKey)?.dataUpdatedAt ?? 0;
+        if (
+          (initialUpdatedAt !== undefined && currentUpdatedAt !== initialUpdatedAt) ||
+          (initialUpdatedAt === undefined && existingInbox !== undefined && currentUpdatedAt > 0)
+        ) {
+          // A newer foreground fetch or mutation updated the Inbox mid-flight; do not clobber it.
           return;
         }
         const infiniteData: InfiniteData<MailListPageResult, string | undefined> = {
@@ -293,7 +303,7 @@ function createMailPrefetchStepBridge(
 
       case 'mail_view_page': {
         const viewKey = MAIL_QUERY_KEYS.list(`mail_view:${step.viewId}`, step.grouping, step.sort);
-        const initialUpdatedAt = initialMailViewUpdatedAt.get(hashKey(viewKey));
+        const initialUpdatedAt = initialMailListUpdatedAt.get(hashKey(viewKey));
         if (initialUpdatedAt === undefined) {
           return;
         }
@@ -344,7 +354,7 @@ export interface RunMailBackgroundPrefetchOptions {
 export function runMailBackgroundPrefetch(
   options: RunMailBackgroundPrefetchOptions,
 ): Promise<MailBackgroundPrefetchResult> {
-  const initialMailViewUpdatedAt = collectInitialMailViewUpdatedAt(options.queryClient);
+  const initialMailListUpdatedAt = collectInitialMailListUpdatedAt(options.queryClient);
   return options.stores.mail.prefetchBackground({
     capabilities: options.capabilities,
     isGrouped: resolveGroupingHint(options.queryClient, options.isGrouped),
@@ -360,7 +370,7 @@ export function runMailBackgroundPrefetch(
       options.queryClient,
       options.onPersistQueryKey,
       options.signal,
-      initialMailViewUpdatedAt,
+      initialMailListUpdatedAt,
     ),
   });
 }

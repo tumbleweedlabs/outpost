@@ -1,11 +1,10 @@
-import { parseLatestSeq, recordQuerySeqValue, type OutpostApiClient } from '@outpost/api-client';
+import { parseLatestSeq, recordQuerySeqValue } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
 import type { CapabilitySource } from '../auth/capabilities';
 import type { MobileAppStores } from '../core/runtime/app-stores';
 import type { MailListPageResult, MailListSort } from '../mail/domain';
 import type { NotesSort } from '../notes';
-import type { CacheStore } from '../storage/cache-db';
 
 import {
   DEFAULT_INBOX_SELECTION_KEY,
@@ -45,8 +44,6 @@ import {
  * screen imports.
  */
 export interface BackgroundPrefetchFetcherDeps {
-  readonly apiClient?: OutpostApiClient;
-  readonly cacheStore?: CacheStore | null;
   readonly stores?: Pick<
     MobileAppStores,
     'mail' | 'tasks' | 'calendar' | 'contacts' | 'drive'
@@ -85,7 +82,10 @@ export function createBackgroundPrefetchFetchers(
           capabilities,
           client: 'background',
         });
-        if (queryClient && !res.fromCache && res.latestSeq !== null) {
+        if (res.fromCache) {
+          throw new Error('Mail Inbox background prefetch fell back to cached data.');
+        }
+        if (queryClient && res.latestSeq !== null) {
           const parsedSeq = parseLatestSeq(res.latestSeq);
           if (parsedSeq !== undefined) {
             recordQuerySeqValue(queryClient, queryKey, parsedSeq, { signal });
