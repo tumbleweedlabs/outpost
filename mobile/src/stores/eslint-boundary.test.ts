@@ -781,11 +781,46 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         code: 'export const El = () => <div />;\n',
         expectedRule: 'no-restricted-syntax',
       },
-      // html-pipeline temporary exemption allows ONLY storage/bulk-cache and storage/cache-db (until #1798)
+      // html-pipeline is a strict pure Mail domain module (no storage/bulk-cache or storage/cache-db, #1798)
       {
         file: 'src/mail/html-pipeline.ts',
         code: "import { openCacheDatabase } from '../storage';\nexport const o = openCacheDatabase;\n",
         expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import { getCachedMailSafeHtml } from '../storage/bulk-cache';\nexport const g = getCachedMailSafeHtml;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import type { CacheStore } from '../storage/cache-db';\nexport type C = CacheStore;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import { getCachedMailSafeHtml } from '@/storage/bulk-cache';\nexport const g = getCachedMailSafeHtml;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "import type { CacheStore } from '@/storage/cache-db';\nexport type C = CacheStore;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "export const load = () => import('../storage/bulk-cache');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "export const load = () => require('../storage/cache-db');\n",
+        expectedRule: 'no-restricted-syntax',
+      },
+      {
+        file: 'src/mail/html-pipeline.ts',
+        code: "export type C = import('../storage/cache-db').CacheStore;\n",
+        expectedRule: 'no-restricted-syntax',
       },
       {
         file: 'src/mail/html-pipeline.ts',
@@ -1084,12 +1119,9 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         file: 'src/mail/html-pipeline.ts',
         code: [
           "import { MOBILE_PROTOCOL_HEADER, normalizeInstanceUrl } from '../core/http';",
-          "import { getCachedMailSafeHtml, runWithDiskFullGuard, saveCachedMailSafeHtml, type DiskFullGuard } from '../storage/bulk-cache';",
-          "import type { CacheStore } from '../storage/cache-db';",
+          "import { mailHtmlCacheKey } from './query-keys';",
           "import { containsRemoteImageProxyUrl, isSafeBlockedMailHtmlDocument } from './safe-html-guard';",
-          'export type Store = CacheStore;',
-          'export type Guard = DiskFullGuard;',
-          'export const refs = [MOBILE_PROTOCOL_HEADER, normalizeInstanceUrl, getCachedMailSafeHtml, runWithDiskFullGuard, saveCachedMailSafeHtml, containsRemoteImageProxyUrl, isSafeBlockedMailHtmlDocument];',
+          'export const refs = [MOBILE_PROTOCOL_HEADER, normalizeInstanceUrl, mailHtmlCacheKey, containsRemoteImageProxyUrl, isSafeBlockedMailHtmlDocument];',
           '',
         ].join('\n'),
       },
@@ -1104,11 +1136,7 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
       },
       {
         file: 'src/mail/composer-engine/editor.ts',
-        code: [
-          "import React from 'react';",
-          'export const refs = [React];',
-          '',
-        ].join('\n'),
+        code: ["import React from 'react';", 'export const refs = [React];', ''].join('\n'),
       },
       {
         file: 'src/mail/index.ts',
