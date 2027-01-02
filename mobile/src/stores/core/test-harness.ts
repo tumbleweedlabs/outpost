@@ -26,14 +26,6 @@ import {
 } from './index';
 
 /**
- * Complete all-6 per-App store reconciliation delegate map where every pillar
- * is explicitly wired (forward-compatible with required `storeDelegates`).
- */
-export type StrictSyncReconcileStoreDelegates = Readonly<
-  Record<StoreAppId, StoreSyncReconcileDelegate>
->;
-
-/**
  * Builds an all-6 `SyncReconcileStoreDelegates` map for tests, keeping the
  * supplied per-App delegates and filling every unspecified pillar with a
  * throw-on-call guard so accidental cross-pillar changes fail loudly instead
@@ -41,7 +33,7 @@ export type StrictSyncReconcileStoreDelegates = Readonly<
  */
 export function createStrictSyncReconcileStoreDelegates(
   overrides: Partial<SyncReconcileStoreDelegates> = {},
-): StrictSyncReconcileStoreDelegates {
+): SyncReconcileStoreDelegates {
   const unexpectedDelegate =
     (pillar: StoreAppId): StoreSyncReconcileDelegate =>
     async (change) => {

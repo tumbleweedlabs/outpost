@@ -2157,8 +2157,6 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
         cache: h.env.cache,
         queue: h.env.core.queue,
         fences: h.env.core.fences,
-        onDiskFull: (err) => h.env.diskFullErrors.push(err),
-        teardownSignal: h.env.teardownAbortController.signal,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           drive: createDriveSyncReconcileDelegate(),
         }),

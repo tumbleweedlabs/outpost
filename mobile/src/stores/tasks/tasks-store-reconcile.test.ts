@@ -1421,7 +1421,6 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         cache: recCore.cache,
         queue: recCore.queue,
         fences: recCore.fences,
-        onDiskFull: recCore.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
         }),
@@ -1519,7 +1518,6 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
         }),
@@ -1697,7 +1695,6 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
         }),
@@ -1772,7 +1769,6 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
         }),
@@ -1967,7 +1963,6 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
         }),

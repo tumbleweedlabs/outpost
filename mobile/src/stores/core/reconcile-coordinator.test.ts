@@ -30,6 +30,7 @@ import {
   evictDriveAndNoteSubtreeInTx,
   type StoreCoreBundle,
   type StoreSyncChange,
+  type SyncReconcileStoreDelegates,
 } from './index';
 import {
   createDeferred,
@@ -37,7 +38,6 @@ import {
   createStrictSyncReconcileStoreDelegates,
   flushMicrotasks,
   type StoreCoreTestContext,
-  type StrictSyncReconcileStoreDelegates,
 } from './test-harness';
 
 function createRealStoresForCore(core: StoreCoreBundle, ctx: StoreCoreTestContext['ctx']) {
@@ -86,7 +86,7 @@ function createRealStoresForCore(core: StoreCoreBundle, ctx: StoreCoreTestContex
     registerSessionTeardown: ctx.registerSessionTeardown,
   });
   const search = createOfflineSearchStore({ cache: core.cache });
-  const storeDelegates: StrictSyncReconcileStoreDelegates = {
+  const storeDelegates: SyncReconcileStoreDelegates = {
     mail: mail.reconcileSyncChanges,
     calendar: calendar.reconcileSyncChanges,
     contacts: contacts.reconcileSyncChanges,
@@ -210,7 +210,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           storeDelegates: stores.storeDelegates,
         });
 
@@ -479,7 +478,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: recCore.cache,
           queue: recCore.queue,
           fences: recCore.fences,
-          onDiskFull: recCore.onDiskFull,
           storeDelegates: stores.storeDelegates,
         });
 
@@ -688,7 +686,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           defaultChunkSize: 2,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             tasks: stores.tasks.reconcileSyncChanges,
@@ -757,7 +754,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           defaultChunkSize: 2,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             tasks: stores.tasks.reconcileSyncChanges,
@@ -920,7 +916,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: stores.mail.reconcileSyncChanges,
           }),
@@ -1541,7 +1536,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             tasks: async (change, ctx) => {
               storeDelegateCalls.push(`${change.pillar}:${change.resource_id}:${change.op}`);
@@ -2093,8 +2087,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h1.core.cache,
           queue: h1.core.queue,
           fences: h1.core.fences,
-          onDiskFull: h1.core.onDiskFull,
-          teardownSignal: h1.core.teardownSignal,
           defaultChunkSize: 1,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: async () => {
@@ -2167,8 +2159,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h2.core.cache,
           queue: h2.core.queue,
           fences: h2.core.fences,
-          onDiskFull: h2.core.onDiskFull,
-          teardownSignal: h2.core.teardownSignal,
           defaultChunkSize: 1,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: async () => ({
@@ -2232,7 +2222,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             calendar: async (change, ctx) => {
               calendarDelegateCalls.push(`${change.resource_id}:${change.op}`);
@@ -2336,7 +2325,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             calendar: async (change, ctx) => {
               await ctx.tx.run(
@@ -4408,7 +4396,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: async (change) => {
               if (change.op === 'delete' && change.resource_id === 'msg_in_doomed') {
@@ -4497,7 +4484,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           defaultChunkSize: 2,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: async (change) => {
@@ -4602,7 +4588,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: async (change) => {
               if (change.op === 'delete' && change.resource_id === 'msg_a_in_thr_emptied') {
@@ -4676,7 +4661,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           defaultChunkSize: 2,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: async (change) => {
@@ -4806,7 +4790,6 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
           cache: h.core.cache,
           queue: h.core.queue,
           fences: h.core.fences,
-          onDiskFull: h.core.onDiskFull,
           defaultChunkSize: 2,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             mail: stores.mail.reconcileSyncChanges,
@@ -4916,6 +4899,129 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         expect(realDf.stoppedReason).toBe('disk_full');
         expect(realDf.chunksCommitted).toBe(1);
         expect(realDf.mailAffectedThreadIds).toEqual(['thr_real_df_keep']);
+      } finally {
+        await h.cleanup();
+      }
+    });
+  });
+
+  describe('required all-6 storeDelegates & deleted legacy fallbacks (#1801)', () => {
+    it('enforces required storeDelegates and all six per-App delegates at compile time and construction time', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const base = {
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+        };
+        const fullDelegates = createStrictSyncReconcileStoreDelegates();
+
+        // Compile-time proofs: omitting `storeDelegates` or omitting any of the six
+        // per-App delegates must fail `tsc`.
+        const _compileTimeChecks = () => {
+          // @ts-expect-error storeDelegates is required
+          createSyncReconcileCoordinator({ ...base });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error mail delegate is required
+            storeDelegates: {
+              calendar: fullDelegates.calendar,
+              contacts: fullDelegates.contacts,
+              tasks: fullDelegates.tasks,
+              drive: fullDelegates.drive,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error calendar delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              contacts: fullDelegates.contacts,
+              tasks: fullDelegates.tasks,
+              drive: fullDelegates.drive,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error contacts delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              calendar: fullDelegates.calendar,
+              tasks: fullDelegates.tasks,
+              drive: fullDelegates.drive,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error tasks delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              calendar: fullDelegates.calendar,
+              contacts: fullDelegates.contacts,
+              drive: fullDelegates.drive,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error drive delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              calendar: fullDelegates.calendar,
+              contacts: fullDelegates.contacts,
+              tasks: fullDelegates.tasks,
+              notes: fullDelegates.notes,
+            },
+          });
+
+          createSyncReconcileCoordinator({
+            ...base,
+            // @ts-expect-error notes delegate is required
+            storeDelegates: {
+              mail: fullDelegates.mail,
+              calendar: fullDelegates.calendar,
+              contacts: fullDelegates.contacts,
+              tasks: fullDelegates.tasks,
+              drive: fullDelegates.drive,
+            },
+          });
+        };
+        expect(typeof _compileTimeChecks).toBe('function');
+
+        // Runtime fail-fast proof if a caller bypasses TypeScript.
+        expect(() =>
+          createSyncReconcileCoordinator(
+            base as unknown as Parameters<typeof createSyncReconcileCoordinator>[0],
+          ),
+        ).toThrow('createSyncReconcileCoordinator requires a "mail" delegate in storeDelegates');
+
+        for (const omitted of [
+          'mail',
+          'calendar',
+          'contacts',
+          'tasks',
+          'drive',
+          'notes',
+        ] as const) {
+          const partial = { ...fullDelegates } as Record<string, unknown>;
+          delete partial[omitted];
+          expect(() =>
+            createSyncReconcileCoordinator({
+              ...base,
+              storeDelegates: partial as unknown as typeof fullDelegates,
+            }),
+          ).toThrow(
+            `createSyncReconcileCoordinator requires a "${omitted}" delegate in storeDelegates`,
+          );
+        }
       } finally {
         await h.cleanup();
       }

@@ -1084,8 +1084,6 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
       cache: env.cache,
       queue: env.core.queue,
       fences: env.core.fences,
-      onDiskFull: (err) => env.diskFullErrors.push(err),
-      teardownSignal: env.teardownAbortController.signal,
       storeDelegates: createStrictSyncReconcileStoreDelegates({
         notes: ops.reconcileSyncChanges,
       }),
@@ -1200,7 +1198,6 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
       cache: env.cache,
       queue: env.core.queue,
       fences: env.core.fences,
-      onDiskFull: (err) => env.diskFullErrors.push(err),
       storeDelegates: createStrictSyncReconcileStoreDelegates({
         notes: rbOps.reconcileSyncChanges,
         tasks: async () => {
