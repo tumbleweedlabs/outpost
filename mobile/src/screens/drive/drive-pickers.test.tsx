@@ -25,13 +25,13 @@ import {
   createDiskFullGuard,
   openCacheDatabase,
   openDurableDatabase,
-  upsertCachedDriveItems,
-  upsertDriveItemsFromListing,
   type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import {
   createMobileAppStores,
+  upsertDriveBulkItemsTx,
+  upsertDriveSearchItemsTx,
   type DriveReadThroughStore,
   type OfflineSearchStore,
 } from '@/stores';
@@ -74,24 +74,15 @@ function makeFile(id: string, name: string, sizeBytes: number, parentId?: string
 }
 
 async function seedBulkOnlyDriveItems(store: CacheStore, items: readonly Item[]): Promise<void> {
-  await upsertCachedDriveItems(
-    store,
-    items.map((item) => ({
-      itemId: item.id,
-      parentId: item.parent_id ?? null,
-      kind: item.kind,
-      name: item.name,
-      path: item.path,
-      mimeType: item.mime_type ?? '',
-      sizeBytes: item.size_bytes,
-      starred: item.starred,
-      hidden: item.hidden,
-      modifiedAt: item.modified_at ?? '',
-      etag: item.write_etag ?? null,
-      writeEtag: item.write_etag ?? null,
-      item,
-    })),
-  );
+  await store.withTransaction(async (tx) => {
+    await upsertDriveBulkItemsTx(tx, items);
+  });
+}
+
+async function seedSearchOnlyDriveItems(store: CacheStore, items: readonly Item[]): Promise<void> {
+  await store.withTransaction(async (tx) => {
+    await upsertDriveSearchItemsTx(tx, items);
+  });
 }
 
 function createFakeDriveClient(options?: {
@@ -177,10 +168,7 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
   let cacheStore: CacheStore;
   const storeTeardowns: (() => Promise<void>)[] = [];
 
-  function createPickerRuntime(
-    apiClient: OutpostApiClient | null,
-    extra: CreateStaticWorkspaceRuntimeOptions = {},
-  ) {
+  function createPickerStores(apiClient: OutpostApiClient | null) {
     const fallbackClient =
       apiClient ??
       ({
@@ -216,6 +204,14 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
       }
       teardowns.clear();
     });
+    return stores;
+  }
+
+  function createPickerRuntime(
+    apiClient: OutpostApiClient | null,
+    extra: CreateStaticWorkspaceRuntimeOptions = {},
+  ) {
+    const stores = createPickerStores(apiClient);
     return createStaticWorkspaceRuntime({
       ...extra,
       activeWorkspace: {
@@ -365,9 +361,8 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
   });
 
   it('reads offline Drive items from cacheStore even when TanStack Query is offline (networkMode: always)', async () => {
-    await upsertDriveItemsFromListing(cacheStore, [
-      makeFile('itm_offline_1', 'BoardingPass.pdf', 88_000),
-    ]);
+    const stores = createPickerStores(null);
+    await stores.drive.upsertCachedItems([makeFile('itm_offline_1', 'BoardingPass.pdf', 88_000)]);
     onlineManager.setOnline(false);
 
     const queryClient = new QueryClient({
@@ -661,7 +656,7 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     };
     const searchOnlyItem = makeFile('itm_search_only', 'SearchMemo.txt', 512);
     await seedBulkOnlyDriveItems(cacheStore, [bulkRichItem]);
-    await upsertDriveItemsFromListing(cacheStore, [searchOnlyItem]);
+    await seedSearchOnlyDriveItems(cacheStore, [searchOnlyItem]);
 
     function Probe(props: {
       readonly ids: readonly string[];
@@ -847,7 +842,7 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     };
     const searchLeafFolder = makeFolder('fld_search_leaf', 'Search Leaf', 'fld_bulk_mid');
     await seedBulkOnlyDriveItems(cacheStore, [bulkMidFolder, hiddenFolder]);
-    await upsertDriveItemsFromListing(cacheStore, [searchLeafFolder]);
+    await seedSearchOnlyDriveItems(cacheStore, [searchLeafFolder]);
 
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const onConfirm = jest.fn();
@@ -929,7 +924,7 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     };
 
     await seedBulkOnlyDriveItems(cacheStore, [bulkFolder, bulkFile, hiddenFile]);
-    await upsertDriveItemsFromListing(cacheStore, [searchChildFile, hiddenFile]);
+    await seedSearchOnlyDriveItems(cacheStore, [searchChildFile, hiddenFile]);
     onlineManager.setOnline(false);
 
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

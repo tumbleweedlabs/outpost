@@ -20,6 +20,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
 import type { CalendarResource } from '@/calendar-primitives';
+import type { ContactDetail } from '@/contacts';
 import { createStaticWorkspaceRuntime, WorkspaceRuntimeProvider } from '@/core';
 import { createTestMobileAppStores } from '@/core/runtime/test-harness';
 import {
@@ -38,15 +39,21 @@ import {
 } from '@/queue';
 import { buildDefaultSaveAsNewCalendarEventInput } from '@/queue/SyncIssuesSheet';
 import {
+  createDiskFullGuard,
   createDurableWave2StagingStore,
   openCacheDatabase,
   openDurableDatabase,
-  upsertContactSearchItems,
+  type CacheStore,
   type DurableStore,
   type DurableWave2StagingStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
-import { createOfflineSearchStore, type OfflineSearchStore } from '@/stores';
+import {
+  createContactsReadThroughStore,
+  createOfflineSearchStore,
+  createStoreCoreBundle,
+  type OfflineSearchStore,
+} from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import {
   ThemeProvider,
@@ -2955,6 +2962,25 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
   });
 });
 
+async function seedCachedContacts(
+  cache: CacheStore,
+  contacts: readonly ContactDetail[],
+): Promise<void> {
+  const unusedClient = {} as OutpostApiClient;
+  const contactsStore = createContactsReadThroughStore({
+    core: createStoreCoreBundle({
+      storage: { cache } as never,
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      registerSessionTeardown: () => () => undefined,
+    }),
+    apiClient: unusedClient,
+    backgroundApiClient: unusedClient,
+  });
+  for (const contact of contacts) {
+    await contactsStore.upsertFromDetail(contact, contact.etag ?? `"${contact.id}-v1"`);
+  }
+}
+
 describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via stores.search.searchContacts', () => {
   it('routes offline attendee lookup through activeWorkspace.stores.search.searchContacts with safe FTS5 escaping and diacritic folding (#1726)', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'outpost-cal-1726-'));
@@ -2968,33 +2994,39 @@ describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via sto
     });
 
     try {
-      await upsertContactSearchItems(seededCache, [
+      await seedCachedContacts(seededCache, [
         {
-          contactId: 'cnt_jose',
-          addressBookId: 'ab_work',
-          displayName: 'José Álvarez',
-          firstName: 'José',
-          lastName: 'Álvarez',
+          id: 'cnt_jose',
+          address_book_id: 'ab_work',
+          display_name: 'José Álvarez',
+          first_name: 'José',
+          last_name: 'Álvarez',
           organization: 'Fjord Labs',
-          emails: ['jose.alvarez@fjord.example'],
+          email: 'jose.alvarez@fjord.example',
+          etag: '"cnt_jose-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'jose.alvarez@fjord.example' }],
         },
         {
-          contactId: 'cnt_renee',
-          addressBookId: 'ab_work',
-          displayName: 'Renée Müller',
-          firstName: 'Renée',
-          lastName: 'Müller',
+          id: 'cnt_renee',
+          address_book_id: 'ab_work',
+          display_name: 'Renée Müller',
+          first_name: 'Renée',
+          last_name: 'Müller',
           organization: 'Café Nord',
-          emails: ['renee.muller@cafe.example'],
+          email: 'renee.muller@cafe.example',
+          etag: '"cnt_renee-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'renee.muller@cafe.example' }],
         },
         {
-          contactId: 'cnt_elodie',
-          addressBookId: 'ab_work',
-          displayName: '',
-          firstName: 'Élodie',
-          lastName: 'Gómez',
+          id: 'cnt_elodie',
+          address_book_id: 'ab_work',
+          display_name: '',
+          first_name: 'Élodie',
+          last_name: 'Gómez',
           organization: 'Nordic Ops',
-          emails: ['elodie@nordic.example'],
+          email: 'elodie@nordic.example',
+          etag: '"cnt_elodie-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'elodie@nordic.example' }],
         },
       ]);
 
@@ -3097,15 +3129,17 @@ describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via sto
     });
 
     try {
-      await upsertContactSearchItems(cache, [
+      await seedCachedContacts(cache, [
         {
-          contactId: 'cnt_chloe',
-          addressBookId: 'ab_personal',
-          displayName: 'Chloé Beaumont',
-          firstName: 'Chloé',
-          lastName: 'Beaumont',
+          id: 'cnt_chloe',
+          address_book_id: 'ab_personal',
+          display_name: 'Chloé Beaumont',
+          first_name: 'Chloé',
+          last_name: 'Beaumont',
           organization: 'Atelier',
-          emails: ['chloe@atelier.example'],
+          email: 'chloe@atelier.example',
+          etag: '"cnt_chloe-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Personal', value: 'chloe@atelier.example' }],
         },
       ]);
 
@@ -3150,15 +3184,17 @@ describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via sto
     });
 
     try {
-      await upsertContactSearchItems(cache, [
+      await seedCachedContacts(cache, [
         {
-          contactId: 'cnt_chloe',
-          addressBookId: 'ab_personal',
-          displayName: 'Chloé Beaumont',
-          firstName: 'Chloé',
-          lastName: 'Beaumont',
+          id: 'cnt_chloe',
+          address_book_id: 'ab_personal',
+          display_name: 'Chloé Beaumont',
+          first_name: 'Chloé',
+          last_name: 'Beaumont',
           organization: 'Atelier',
-          emails: ['chloe@atelier.example'],
+          email: 'chloe@atelier.example',
+          etag: '"cnt_chloe-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Personal', value: 'chloe@atelier.example' }],
         },
       ]);
 
@@ -3210,15 +3246,17 @@ describe('Ticket #1726: CalendarEventEditorSheet offline attendee lookup via sto
     });
 
     try {
-      await upsertContactSearchItems(cache, [
+      await seedCachedContacts(cache, [
         {
-          contactId: 'cnt_chloe',
-          addressBookId: 'ab_personal',
-          displayName: 'Chloé Beaumont',
-          firstName: 'Chloé',
-          lastName: 'Beaumont',
+          id: 'cnt_chloe',
+          address_book_id: 'ab_personal',
+          display_name: 'Chloé Beaumont',
+          first_name: 'Chloé',
+          last_name: 'Beaumont',
           organization: 'Atelier',
-          emails: ['chloe@atelier.example'],
+          email: 'chloe@atelier.example',
+          etag: '"cnt_chloe-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Personal', value: 'chloe@atelier.example' }],
         },
       ]);
 

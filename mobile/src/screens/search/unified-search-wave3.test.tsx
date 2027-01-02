@@ -25,8 +25,6 @@ import {
   createDiskFullGuard,
   listRecentOpenedItems,
   openCacheDatabase,
-  upsertMailSearchItems,
-  upsertNotesOfflineText,
   type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
@@ -509,7 +507,7 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
 
   it('searches this device while TanStack Query is offline: Mail snippets, Note text and Drive names all match', async () => {
     const { client, getCalls } = createWave3ApiClient();
-    await upsertMailSearchItems(cacheStore, [
+    await stores.mail.upsertSearchItems([
       {
         messageId: 'msg_ferry',
         threadId: 'thr_ferry',
@@ -525,7 +523,7 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
         hasAttachments: false,
       },
     ]);
-    await upsertNotesOfflineText(cacheStore, [
+    await stores.notes.upsertOfflineNotes([
       {
         noteId: 'itm_note_offline',
         title: 'Harbor checklist',

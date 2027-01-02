@@ -21,18 +21,12 @@ import { createTestMobileAppStores } from '@/core/runtime/test-harness';
 import { AppShell, buildDriveFolderHref } from '@/navigation';
 import { createNotesQueueHarness, type NotesQueueHarness } from '@/queue/notes-queue-test-harness';
 import { shareLinksQueryKeys } from '@/shares/share-links';
-import {
-  createDiskFullGuard,
-  getOfflineNoteText,
-  openCacheDatabase,
-  upsertNotesOfflineText,
-  type CacheStore,
-  type NoteSearchItemInput,
-} from '@/storage';
+import { createDiskFullGuard, openCacheDatabase, type CacheStore } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import {
   createNotesReadThroughStore,
   createStoreCoreBundle,
+  type NoteOfflineUpsertInput,
   type NotesReadThroughStore,
 } from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
@@ -619,7 +613,7 @@ const OPEN_LEFT_TRAY = {
   end: { translationX: -90, velocityX: -200 },
 };
 
-function offlineInput(note: ServerNote): NoteSearchItemInput {
+function offlineInput(note: ServerNote): NoteOfflineUpsertInput {
   return {
     noteId: note.id,
     title: note.title,
@@ -994,13 +988,15 @@ describe('NotesScreen (live Notes App)', () => {
     it('reads notes from the offline text store while onlineManager is offline, and queues pin + delete', async () => {
       onlineManager.setOnline(false);
       const notes = seedNotes();
-      await upsertNotesOfflineText(cacheStore, notes.map(offlineInput));
       const server = createFakeNotesServer();
+      const notesStore = makeNotesStore(cacheStore, server.apiClient);
+      await notesStore.upsertOfflineNotes(notes.map(offlineInput));
 
       await renderNotes(
         { width: 390, height: 844 },
         {
           apiClient: server.apiClient,
+          notesStore,
           isOffline: true,
           queueEngine: harness.engine,
           notesStagingStore: harness.notesStagingStore,
@@ -1041,7 +1037,7 @@ describe('NotesScreen (live Notes App)', () => {
       );
       const afterPin = await harness.engine.refreshSnapshot();
       expect(afterPin.items.map((item) => item.action)).toContain('notes.note.pin');
-      expect((await getOfflineNoteText(cacheStore, 'nte_groceries'))!.pinned).toBe(true);
+      expect((await notesStore.readNote('nte_groceries'))!.pinned).toBe(true);
 
       // Swipe left queues a delete with `· Offline` toast; Undo cancels it by ID and brings the note back.
       await simulatePan('note-row-pan-nte_pitch', OPEN_LEFT_TRAY);
@@ -1076,8 +1072,9 @@ describe('NotesScreen (live Notes App)', () => {
 
     it('builds each offline Tag edit on the last one and stamps queued deletes with their own Share Link count', async () => {
       onlineManager.setOnline(false);
-      await upsertNotesOfflineText(cacheStore, seedNotes().map(offlineInput));
       const server = createFakeNotesServer();
+      const notesStore = makeNotesStore(cacheStore, server.apiClient);
+      await notesStore.upsertOfflineNotes(seedNotes().map(offlineInput));
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
@@ -1101,6 +1098,7 @@ describe('NotesScreen (live Notes App)', () => {
         { width: 390, height: 844 },
         {
           apiClient: server.apiClient,
+          notesStore,
           isOffline: true,
           queueEngine: harness.engine,
           notesStagingStore: harness.notesStagingStore,
@@ -1119,13 +1117,13 @@ describe('NotesScreen (live Notes App)', () => {
       await fireEvent.press(await screen.findByTestId('notes-bulk-tag-picker-option-work'));
       await fireEvent.press(screen.getByTestId('notes-bulk-tag-picker-option-work/q4'));
       await waitFor(async () =>
-        expect((await getOfflineNoteText(cacheStore, 'nte_groceries'))!.tags).toEqual([
+        expect((await notesStore.readNote('nte_groceries'))!.tags).toEqual([
           'home',
           'work',
           'work/q4',
         ]),
       );
-      const record = (await getOfflineNoteText(cacheStore, 'nte_groceries'))!;
+      const record = (await notesStore.readNote('nte_groceries'))!;
       expect(record.content).toContain('#work');
       expect(record.content).toContain('#work/q4');
       const saves = (await harness.engine.refreshSnapshot()).items.filter(
@@ -1163,7 +1161,6 @@ describe('NotesScreen (live Notes App)', () => {
 
     it('restores via server Trash (onNeedsServerRestore) when an offline delete already landed after reconnect', async () => {
       onlineManager.setOnline(false);
-      await upsertNotesOfflineText(cacheStore, seedNotes().map(offlineInput));
       const server = createFakeNotesServer();
       const queryClient = newQueryClient();
 
@@ -1179,6 +1176,7 @@ describe('NotesScreen (live Notes App)', () => {
       } as typeof harness.engine;
 
       const sharedNotesStore = makeNotesStore(cacheStore, server.apiClient);
+      await sharedNotesStore.upsertOfflineNotes(seedNotes().map(offlineInput));
       const view = await renderNotes(
         { width: 390, height: 844 },
         {
@@ -1757,7 +1755,24 @@ describe('NotesScreen (live Notes App)', () => {
         ],
         pinned_count: 1,
       });
-      await upsertNotesOfflineText(cacheStore, [
+      const server = createFakeNotesServer();
+      const gate = new Promise<void>((resolve) => {
+        releaseLiveRequests = resolve;
+      });
+      const gatedApiClient = {
+        ...server.apiClient,
+        GET: jest.fn(async (route: string, init?: unknown) => {
+          if (route === '/api/v1/notes' || route === '/api/v1/notes/folders') {
+            await gate;
+          }
+          return (server.apiClient.GET as (r: string, i?: unknown) => Promise<unknown>)(
+            route,
+            init,
+          );
+        }),
+      } as unknown as NotesScreenProps['apiClient'];
+      const notesStore = makeNotesStore(cacheStore, gatedApiClient);
+      await notesStore.upsertOfflineNotes([
         {
           noteId: 'nte_cached_1',
           title: 'Cached Draft',
@@ -1790,26 +1805,9 @@ describe('NotesScreen (live Notes App)', () => {
         },
       ]);
 
-      const server = createFakeNotesServer();
-      const gate = new Promise<void>((resolve) => {
-        releaseLiveRequests = resolve;
-      });
-      const gatedApiClient = {
-        ...server.apiClient,
-        GET: jest.fn(async (route: string, init?: unknown) => {
-          if (route === '/api/v1/notes' || route === '/api/v1/notes/folders') {
-            await gate;
-          }
-          return (server.apiClient.GET as (r: string, i?: unknown) => Promise<unknown>)(
-            route,
-            init,
-          );
-        }),
-      } as unknown as NotesScreenProps['apiClient'];
-
       await renderNotes(
         { width: 390, height: 844 },
-        { apiClient: gatedApiClient, cacheStore, isOffline: false },
+        { apiClient: gatedApiClient, cacheStore, notesStore, isOffline: false },
       );
 
       // Cached rows appear immediately even though online GET /api/v1/notes & /notes/folders are still pending!
@@ -1846,25 +1844,6 @@ describe('NotesScreen (live Notes App)', () => {
         ],
         pinned_count: 0,
       });
-      // Only root note is cached; `itm_ideas` has no downloaded notes in `cache.db` yet.
-      await upsertNotesOfflineText(cacheStore, [
-        {
-          noteId: 'nte_cached_root',
-          title: 'Root Note',
-          name: 'Root Note.md',
-          path: 'Notes/Root Note.md',
-          relPath: 'Root Note.md',
-          parentId: 'itm_notes',
-          noteFolderId: 'itm_notes',
-          inNoteFolder: true,
-          pinned: false,
-          tags: [],
-          content: 'Root body',
-          etag: '"e1"',
-          modifiedAt: '2026-12-20T09:00:00Z',
-        },
-      ]);
-
       const server = createFakeNotesServer();
       const folderGate = new Promise<void>((resolve) => {
         releaseFolderList = resolve;
@@ -1883,10 +1862,29 @@ describe('NotesScreen (live Notes App)', () => {
           },
         ),
       } as unknown as NotesScreenProps['apiClient'];
+      // Only root note is cached; `itm_ideas` has no downloaded notes in `cache.db` yet.
+      const notesStore = makeNotesStore(cacheStore, gatedApiClient);
+      await notesStore.upsertOfflineNotes([
+        {
+          noteId: 'nte_cached_root',
+          title: 'Root Note',
+          name: 'Root Note.md',
+          path: 'Notes/Root Note.md',
+          relPath: 'Root Note.md',
+          parentId: 'itm_notes',
+          noteFolderId: 'itm_notes',
+          inNoteFolder: true,
+          pinned: false,
+          tags: [],
+          content: 'Root body',
+          etag: '"e1"',
+          modifiedAt: '2026-12-20T09:00:00Z',
+        },
+      ]);
 
       await renderNotes(
         { width: 390, height: 844 },
-        { apiClient: gatedApiClient, cacheStore, isOffline: false },
+        { apiClient: gatedApiClient, cacheStore, notesStore, isOffline: false },
       );
       await waitFor(() => expect(screen.getByTestId('note-row-nte_groceries')).toBeTruthy());
 
