@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient } from '@tanstack/react-query';
+import { getQuerySeq, type OutpostApiClient } from '@outpost/api-client';
+import { hashKey, QueryClient } from '@tanstack/react-query';
 
 import { MOBILE_CAPABILITIES, type CapabilitySource } from '../auth/capabilities';
 import { CALENDAR_QUERY_KEYS } from '../calendar-primitives/query-keys';
@@ -11,40 +11,23 @@ import { contactsQueryKeys } from '../contacts';
 import {
   DEFAULT_APP_PREFERENCES,
   type AppPreferencesSnapshot,
+  type AuthenticatedHttpTransport,
   type MobileAppStores,
 } from '../core/runtime/app-stores';
 import { NOTES_QUERY_KEYS, noteItemFromOffline, type NoteOfflineSummary } from '../notes';
 import { createTestMobileAppStores } from '../core/runtime/test-harness';
-import {
-  createDiskFullGuard,
-  getCachedDriveBreadcrumbs,
-  getCachedDriveItem,
-  getCachedMailConversation,
-  getCachedMailMessage,
-  getCachedMailSafeHtml,
-  listCachedDriveChildren,
-  listCachedMailConversations,
-  openCacheDatabase,
-  upsertCachedDriveItems,
-  upsertCachedMailConversations,
-  upsertCachedMailMessages,
-  type CacheStore,
-} from '../storage';
-import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
-import { createMobileAppStores, DEFAULT_PAGED_TASKS_LIMIT } from '../stores';
-import { TASKS_QUERY_KEYS } from '../tasks';
 import {
   DRIVE_PREFERENCES_QUERY_KEY,
   driveQueryKeys,
   type DriveItem,
   type DriveListing,
 } from '../drive';
-import {
-  MAIL_QUERY_KEYS,
-  fetchMailConversation,
-  fetchMailListPage,
-  readCachedMailListPage,
-} from '../screens/email/mail-queries';
+import { MAIL_QUERY_KEYS } from '../mail/domain';
+import { openCacheDatabase, type CacheStore } from '../storage/cache-db';
+import { createDiskFullGuard } from '../storage/disk-full';
+import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import { createMobileAppStores, DEFAULT_PAGED_TASKS_LIMIT, readCacheValue } from '../stores';
+import { TASKS_QUERY_KEYS } from '../tasks';
 import { DEFAULT_INBOX_SELECTION_KEY } from './background-prefetch';
 import {
   createBackgroundPrefetchFetchers,
@@ -89,6 +72,7 @@ function createTestStores(
   options?: {
     readonly getCapabilities?: () => CapabilitySource;
     readonly getPreferences?: () => Promise<AppPreferencesSnapshot>;
+    readonly httpTransport?: Partial<AuthenticatedHttpTransport>;
   },
 ): MobileAppStores {
   return createMobileAppStores({
@@ -98,10 +82,12 @@ function createTestStores(
     backgroundApiClient: apiClient,
     getCapabilities: options?.getCapabilities ?? (() => []),
     httpTransport: {
-      instanceUrl: 'https://outpost.test',
-      getAccessToken: () => 'tok_1',
-      fetchImpl: globalThis.fetch,
-      protocolRevision: 1,
+      instanceUrl: options?.httpTransport?.instanceUrl ?? 'https://outpost.test',
+      // Default to `null` so mock `apiClient.GET('/api/v1/mail/messages/{id}/html')`
+      // tests do not hit real `globalThis.fetch` unless a test injects `fetchImpl` + token.
+      getAccessToken: options?.httpTransport?.getAccessToken ?? (() => null),
+      fetchImpl: options?.httpTransport?.fetchImpl ?? globalThis.fetch,
+      protocolRevision: options?.httpTransport?.protocolRevision ?? 1,
     },
     createDiskFullGuard: (opts) => createDiskFullGuard(opts),
     getPreferences: options?.getPreferences ?? (async () => DEFAULT_APP_PREFERENCES),
@@ -124,38 +110,72 @@ function createFakeApiClient() {
           : url === '/api/v1/calendar/occurrences'
             ? { items: [], has_more: false, next_cursor: null }
             : { items: [], has_more: false, next_cursor: null };
-      return { data: body, response: new Response(null, { status: 200 }) };
+      const headers =
+        url === '/api/v1/mail/conversations'
+          ? { 'X-Outpost-Latest-Seq': '42' }
+          : url === '/api/v1/mail/messages'
+            ? { 'X-Outpost-Latest-Seq': '43' }
+            : undefined;
+      return { data: body, response: new Response(null, { status: 200, headers }) };
     }),
   } as unknown as OutpostApiClient;
   return { apiClient, calls };
 }
 
 describe('createBackgroundPrefetchFetchers', () => {
-  it('refetches the All Inboxes list as one fresh page in the shape the Inbox stores', async () => {
-    const { apiClient, calls } = createFakeApiClient();
-    const fetcherFor = createBackgroundPrefetchFetchers({ apiClient });
-
-    const grouped = fetcherFor(['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'grouped', 'default']);
-    const flat = fetcherFor(['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'flat', 'newest']);
-    expect(grouped).not.toBeNull();
-    expect(flat).not.toBeNull();
-
-    await expect(grouped!(undefined)).resolves.toEqual({
-      pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
-      pageParams: [undefined],
+  it('refetches the All Inboxes list via stores.mail as one fresh page and records latestSeq on QueryClient', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-prefetch-mail-fetcher-'));
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
     });
-    await flat!(undefined);
-    expect(calls).toEqual([
-      {
-        url: '/api/v1/mail/conversations',
-        query: expect.objectContaining({ view: 'all_inboxes' }),
-      },
-      {
-        url: '/api/v1/mail/messages',
-        query: expect.objectContaining({ view: 'all_inboxes', sort: 'newest' }),
-      },
-    ]);
-    expect(calls[0]?.query).not.toHaveProperty('cursor');
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    try {
+      const { apiClient, calls } = createFakeApiClient();
+      const stores = createTestStores(store, apiClient);
+      const fetcherFor = createBackgroundPrefetchFetchers({ stores, queryClient });
+
+      const groupedKey = [
+        'mail',
+        'list',
+        DEFAULT_INBOX_SELECTION_KEY,
+        'grouped',
+        'default',
+      ] as const;
+      const flatKey = ['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'flat', 'newest'] as const;
+      const grouped = fetcherFor(groupedKey);
+      const flat = fetcherFor(flatKey);
+      expect(grouped).not.toBeNull();
+      expect(flat).not.toBeNull();
+
+      await expect(grouped!(undefined)).resolves.toEqual({
+        pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
+        pageParams: [undefined],
+      });
+      await expect(flat!(undefined)).resolves.toEqual({
+        pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
+        pageParams: [undefined],
+      });
+      expect(getQuerySeq(queryClient, hashKey(groupedKey))).toBe(42n);
+      expect(getQuerySeq(queryClient, hashKey(flatKey))).toBe(43n);
+      expect(calls).toEqual([
+        {
+          url: '/api/v1/mail/conversations',
+          query: expect.objectContaining({ view: 'all_inboxes' }),
+        },
+        {
+          url: '/api/v1/mail/messages',
+          query: expect.objectContaining({ view: 'all_inboxes', sort: 'newest' }),
+        },
+      ]);
+      expect(calls[0]?.query).not.toHaveProperty('cursor');
+    } finally {
+      queryClient.clear();
+      await store.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('refetches Calendar ranges and open Task lists with the parameters in their keys', async () => {
@@ -167,7 +187,7 @@ describe('createBackgroundPrefetchFetchers', () => {
     try {
       const { apiClient, calls } = createFakeApiClient();
       const stores = createTestStores(store, apiClient);
-      const fetcherFor = createBackgroundPrefetchFetchers({ apiClient, cacheStore: store, stores });
+      const fetcherFor = createBackgroundPrefetchFetchers({ stores });
 
       const calendarRange = await fetcherFor([
         'calendar',
@@ -194,9 +214,121 @@ describe('createBackgroundPrefetchFetchers', () => {
     }
   });
 
-  it('has no fetch code for anything else, including other mailboxes, tasks/calendar without stores, and malformed keys', () => {
-    const { apiClient } = createFakeApiClient();
-    const fetcherFor = createBackgroundPrefetchFetchers({ apiClient });
+  it('rejects when stores.mail.fetchListPage falls back to cached data on 503 instead of reporting a fresh refresh', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-prefetch-mail-503-'));
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    try {
+      const apiClient = {
+        GET: jest.fn(async () => ({
+          data: undefined,
+          response: new Response(null, { status: 503 }),
+        })),
+      } as unknown as OutpostApiClient;
+      const stores = createTestStores(store, apiClient);
+      // Warm SQLite cache so `fetchListPage` returns `{ fromCache: true }` on HTTP 503.
+      await stores.mail.writeAccounts([
+        {
+          id: 'acc_1',
+          email: 'ada@example.test',
+          include_in_all_inboxes: true,
+          local_copy_window: '90d',
+          state: 'ready',
+        } as never,
+      ]);
+      await stores.mail.writeFolders([
+        {
+          id: 'fld_inbox',
+          account_id: 'acc_1',
+          role: 'inbox',
+          display_name: 'Inbox',
+          imap_name: 'INBOX',
+          delimiter: '/',
+          selectable: true,
+          unread_count: 1,
+          total_count: 1,
+        },
+      ]);
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_warm',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'Cached before 503',
+          latestAt: '2026-12-20T10:00:00Z',
+          summary: {
+            id: 'thr_warm',
+            account_id: 'acc_1',
+            latest_message_id: 'msg_warm',
+            subject: 'Cached before 503',
+            snippet: 'Warm cache',
+            latest_at: '2026-12-20T10:00:00Z',
+            sort_at: '2026-12-20T10:00:00Z',
+            is_read: false,
+            is_flagged: false,
+            is_pinned: false,
+            has_attachments: false,
+            message_count: 1,
+            unread_count: 1,
+          },
+        },
+      ]);
+
+      const fetcherFor = createBackgroundPrefetchFetchers({ stores, queryClient });
+      const groupedKey = [
+        'mail',
+        'list',
+        DEFAULT_INBOX_SELECTION_KEY,
+        'grouped',
+        'default',
+      ] as const;
+      const grouped = fetcherFor(groupedKey);
+      expect(grouped).not.toBeNull();
+      await expect(grouped!(undefined)).rejects.toThrow(/503/i);
+      expect(getQuerySeq(queryClient, hashKey(groupedKey))).toBeUndefined();
+
+      // Also verify the explicit `fromCache: true` guard when a store returns cached fallback data.
+      const fallbackStores = createTestMobileAppStores({
+        mail: {
+          fetchListPage: jest.fn(async () => ({
+            page: { items: [], nextCursor: null, hasMore: false, totalCount: 0 },
+            latestSeq: null,
+            fromCache: true,
+            cacheWrite: {
+              status: 'none' as const,
+              committed: false,
+              writtenCount: 0,
+              skippedFencedCount: 0,
+              skippedStaleCount: 0,
+            },
+          })),
+        },
+      });
+      const fallbackFetcher = createBackgroundPrefetchFetchers({
+        stores: fallbackStores,
+        queryClient,
+      })(groupedKey);
+      expect(fallbackFetcher).not.toBeNull();
+      await expect(fallbackFetcher!(undefined)).rejects.toThrow(/cached data/i);
+      expect(getQuerySeq(queryClient, hashKey(groupedKey))).toBeUndefined();
+    } finally {
+      queryClient.clear();
+      await store.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('has no fetch code for anything else, including other mailboxes, mail/tasks/calendar without stores, and malformed keys', () => {
+    const fetcherFor = createBackgroundPrefetchFetchers({});
+    expect(
+      fetcherFor(['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'grouped', 'default']),
+    ).toBeNull();
     expect(fetcherFor(['mail', 'list', 'folder:mfl_archive', 'grouped', 'default'])).toBeNull();
     expect(
       fetcherFor(['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'grouped', 'oldest']),
@@ -438,12 +570,13 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
     } as unknown as OutpostApiClient;
 
     try {
+      const stores = createTestStores(store, apiClient, {
+        httpTransport: { instanceUrl: 'https://mail.outpost.test' },
+      });
       const persistedKeys: unknown[] = [];
       const runMailPrefetch = createMailBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
-        instanceUrl: 'https://mail.outpost.test',
         onPersistQueryKey: async (key) => {
           persistedKeys.push(key);
         },
@@ -470,9 +603,9 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
       expect(persistedKeys.length).toBeGreaterThanOrEqual(3);
 
       // Newest conversation JSON, message JSON, and safe HTML cached in indexed bulk tables.
-      expect((await getCachedMailConversation(store, 'thr_new'))?.detail).toBeTruthy();
-      expect((await getCachedMailMessage(store, 'msg_new'))?.detail).toBeTruthy();
-      expect((await getCachedMailSafeHtml(store, 'msg_new'))?.html).toContain('Safe daytime HTML');
+      expect((await stores.mail.readCachedConversation('thr_new'))?.detail).toBeTruthy();
+      expect((await stores.mail.readCachedMessage('msg_new'))?.detail).toBeTruthy();
+      expect((await stores.mail.readSafeHtml('msg_new'))?.html).toContain('Safe daytime HTML');
 
       // Short burst did NOT crawl Archive folder or download attachments.
       expect(requestedUrls.some((u) => u.includes('folder=fld_archive'))).toBe(false);
@@ -492,28 +625,6 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
-
-    // Seed an out-of-window cached row (> 1 year old) to verify pruning.
-    await upsertCachedMailConversations(store, [
-      {
-        threadId: 'thr_ancient',
-        accountId: 'acc_all',
-        primaryFolderId: 'fld_all_archive',
-        folderIds: ['fld_all_archive'],
-        subject: '2024 receipt',
-        latestAt: '2024-06-01T10:00:00.000Z',
-        summary: { id: 'thr_ancient' },
-      },
-    ]);
-    await upsertCachedMailMessages(store, [
-      {
-        messageId: 'msg_ancient',
-        threadId: 'thr_ancient',
-        accountId: 'acc_all',
-        folderId: 'fld_all_archive',
-        dateIso: '2024-06-01T10:00:00.000Z',
-      },
-    ]);
 
     const recentIso = new Date(NOW - 5 * DAY_MS).toISOString();
     const withinYearIso = new Date(NOW - 200 * DAY_MS).toISOString();
@@ -836,11 +947,35 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
     } as unknown as OutpostApiClient;
 
     try {
+      const stores = createTestStores(store, apiClient, {
+        httpTransport: { instanceUrl: 'https://mail.outpost.test' },
+      });
+
+      // Seed an out-of-window cached row (> 1 year old) to verify pruning.
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_ancient',
+          accountId: 'acc_all',
+          primaryFolderId: 'fld_all_archive',
+          folderIds: ['fld_all_archive'],
+          subject: '2024 receipt',
+          latestAt: '2024-06-01T10:00:00.000Z',
+          summary: { id: 'thr_ancient' },
+        },
+      ]);
+      await stores.mail.upsertMessages([
+        {
+          messageId: 'msg_ancient',
+          threadId: 'thr_ancient',
+          accountId: 'acc_all',
+          folderId: 'fld_all_archive',
+          dateIso: '2024-06-01T10:00:00.000Z',
+        },
+      ]);
+
       const runMailPrefetch = createMailBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
-        instanceUrl: 'https://mail.outpost.test',
       });
 
       const result = await runMailPrefetch({
@@ -851,27 +986,27 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
 
       expect(result.stoppedOnDiskFull).toBe(false);
       // Out-of-window ancient row pruned.
-      expect(await getCachedMailConversation(store, 'thr_ancient')).toBeNull();
-      expect(await getCachedMailMessage(store, 'msg_ancient')).toBeNull();
+      expect(await stores.mail.readCachedConversation('thr_ancient')).toBeNull();
+      expect(await stores.mail.readCachedMessage('msg_ancient')).toBeNull();
 
       // In-window conversations & messages cached across Inbox and Archive.
-      expect((await getCachedMailConversation(store, 'thr_all_1'))?.detail).toBeTruthy();
-      expect((await getCachedMailConversation(store, 'thr_all_2'))?.detail).toBeTruthy();
-      expect((await getCachedMailConversation(store, 'thr_30d_1'))?.detail).toBeTruthy();
+      expect((await stores.mail.readCachedConversation('thr_all_1'))?.detail).toBeTruthy();
+      expect((await stores.mail.readCachedConversation('thr_all_2'))?.detail).toBeTruthy();
+      expect((await stores.mail.readCachedConversation('thr_30d_1'))?.detail).toBeTruthy();
       expect(
-        (await listCachedMailConversations(store, { folderId: 'fld_all_archive' })).map(
+        (await stores.mail.listCachedConversations({ folderId: 'fld_all_archive' })).map(
           (c) => c.threadId,
         ),
       ).toEqual(['thr_all_2']);
 
       // Strictly stopped at 1y cap for "all" account and 30d window for "30d" account.
-      expect(await getCachedMailConversation(store, 'thr_over_year')).toBeNull();
-      expect(await getCachedMailConversation(store, 'thr_30d_too_old')).toBeNull();
+      expect(await stores.mail.readCachedConversation('thr_over_year')).toBeNull();
+      expect(await stores.mail.readCachedConversation('thr_30d_too_old')).toBeNull();
 
       // Safe blocked HTML persisted for msg_all_1 & msg_30d_1; signed proxy HTML refused for msg_all_2!
-      expect((await getCachedMailSafeHtml(store, 'msg_all_1'))?.html).toContain('Safe msg_all_1');
-      expect((await getCachedMailSafeHtml(store, 'msg_30d_1'))?.html).toContain('Safe msg_30d_1');
-      expect(await getCachedMailSafeHtml(store, 'msg_all_2')).toBeNull();
+      expect((await stores.mail.readSafeHtml('msg_all_1'))?.html).toContain('Safe msg_all_1');
+      expect((await stores.mail.readSafeHtml('msg_30d_1'))?.html).toContain('Safe msg_30d_1');
+      expect(await stores.mail.readSafeHtml('msg_all_2')).toBeNull();
       expect(result.skippedUnsafeHtmlCount).toBe(1);
     } finally {
       queryClient.clear();
@@ -889,14 +1024,11 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
 
-    const failingStore = {
-      ...store,
-      withTransaction: jest.fn(async () => {
-        throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
-          code: 'SQLITE_FULL',
-        });
-      }),
-    } as typeof store;
+    jest.spyOn(store, 'withTransaction').mockImplementation(async () => {
+      throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
+        code: 'SQLITE_FULL',
+      });
+    });
 
     const apiClient = {
       GET: jest.fn(async (url: string) => {
@@ -966,11 +1098,12 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
 
     try {
       const diskFullGuard = createDiskFullGuard();
+      const stores = createTestStores(store, apiClient, {
+        httpTransport: { instanceUrl: 'https://mail.outpost.test' },
+      });
       const runMailPrefetch = createMailBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: failingStore,
+        stores,
         queryClient,
-        instanceUrl: 'https://mail.outpost.test',
       });
 
       const result = await runMailPrefetch({
@@ -1001,45 +1134,6 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
     const midIso = new Date(NOW - 20 * DAY_MS).toISOString();
     const olderIso = new Date(NOW - 40 * DAY_MS).toISOString();
     const ancientIso = new Date(NOW - 500 * DAY_MS).toISOString();
-
-    // Pre-cache:
-    // 1. thr_reply with only msg_r1 (so wakeup must detect new reply msg_r2!)
-    // 2. thr_archived_away in fld_inbox (no longer in Inbox on server -> must drop fld_inbox link!)
-    await upsertCachedMailConversations(store, [
-      {
-        threadId: 'thr_reply',
-        accountId: 'acc_1',
-        primaryFolderId: 'fld_inbox',
-        folderIds: ['fld_inbox'],
-        subject: 'Ongoing thread',
-        latestAt: midIso,
-        summary: { id: 'thr_reply', latest_message_id: 'msg_r1', message_count: 1 },
-        detail: {
-          id: 'thr_reply',
-          account_id: 'acc_1',
-          subject: 'Ongoing thread',
-          drafts: [],
-          messages: [
-            {
-              id: 'msg_r1',
-              thread_id: 'thr_reply',
-              account_id: 'acc_1',
-              folder_id: 'fld_inbox',
-              received_at: midIso,
-            },
-          ],
-        },
-      },
-      {
-        threadId: 'thr_archived_away',
-        accountId: 'acc_1',
-        primaryFolderId: 'fld_inbox',
-        folderIds: ['fld_inbox'],
-        subject: 'Archived on Web',
-        latestAt: recentIso,
-        summary: { id: 'thr_archived_away', latest_message_id: 'msg_arch' },
-      },
-    ]);
 
     const controller1 = new AbortController();
     let abortedOnce = false;
@@ -1312,11 +1406,52 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
     } as unknown as OutpostApiClient;
 
     try {
+      const stores = createTestStores(store, apiClient, {
+        httpTransport: { instanceUrl: 'https://mail.outpost.test' },
+      });
+
+      // Pre-cache:
+      // 1. thr_reply with only msg_r1 (so wakeup must detect new reply msg_r2!)
+      // 2. thr_archived_away in fld_inbox (no longer in Inbox on server -> must drop fld_inbox link!)
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_reply',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'Ongoing thread',
+          latestAt: midIso,
+          summary: { id: 'thr_reply', latest_message_id: 'msg_r1', message_count: 1 },
+          detail: {
+            id: 'thr_reply',
+            account_id: 'acc_1',
+            subject: 'Ongoing thread',
+            drafts: [],
+            messages: [
+              {
+                id: 'msg_r1',
+                thread_id: 'thr_reply',
+                account_id: 'acc_1',
+                folder_id: 'fld_inbox',
+                received_at: midIso,
+              },
+            ],
+          },
+        },
+        {
+          threadId: 'thr_archived_away',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'Archived on Web',
+          latestAt: recentIso,
+          summary: { id: 'thr_archived_away', latest_message_id: 'msg_arch' },
+        },
+      ]);
+
       const runMailPrefetch = createMailBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
-        instanceUrl: 'https://mail.outpost.test',
       });
 
       // Wakeup 1:
@@ -1332,26 +1467,27 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
       expect(first.aborted).toBe(true);
 
       // Finding #3: cached thread picked up new reply msg_r2!
-      const updatedReply = await getCachedMailConversation<
+      const updatedReply = await stores.mail.readCachedConversation<
         { id: string },
         { messages: { id: string }[] }
-      >(store, 'thr_reply');
+      >('thr_reply');
       expect(updatedReply?.detail?.messages.map((m) => m.id)).toEqual(['msg_r2', 'msg_r1']);
-      expect(await getCachedMailMessage(store, 'msg_r2')).not.toBeNull();
+      expect(await stores.mail.readCachedMessage('msg_r2')).not.toBeNull();
 
       // Finding #6: archived thread was removed from fld_inbox!
       expect(
-        (await listCachedMailConversations(store, { folderId: 'fld_inbox' })).map(
+        (await stores.mail.listCachedConversations({ folderId: 'fld_inbox' })).map(
           (c) => c.threadId,
         ),
       ).toEqual(['thr_reply']);
 
       // Finding #8 & #17: cur_page_2 was saved before abort, and page 3 hasn't been cached yet.
-      const savedState = await store.getValue<{ resumeCursor: string | null }>(
+      const savedState = await readCacheValue<{ resumeCursor: string | null }>(
+        store,
         'mail:prefetch:folder:fld_archive',
       );
       expect(savedState?.resumeCursor).toBe('cur_page_2');
-      expect(await getCachedMailConversation(store, 'thr_p3')).toBeNull();
+      expect(await stores.mail.readCachedConversation('thr_p3')).toBeNull();
 
       // Wakeup 2: head scan stops on already-cached page 1 without overwriting cur_page_2,
       // then resumes at cur_page_2 -> cur_page_3 and completes backfill!
@@ -1362,19 +1498,283 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
         diskFullGuard: createDiskFullGuard(),
       });
       expect(second.aborted).toBe(false);
-      expect(await getCachedMailConversation(store, 'thr_p3')).not.toBeNull();
+      expect(await stores.mail.readCachedConversation('thr_p3')).not.toBeNull();
       const secondRunCursors = observedArchiveCursors.slice(cursorsBeforeSecond);
       expect(secondRunCursors).toEqual([undefined, 'cur_page_2', 'cur_page_3']);
 
-      const completedState = await store.getValue<{
+      const completedState = await readCacheValue<{
         resumeCursor: string | null;
         completedWindowDays: number | null;
-      }>('mail:prefetch:folder:fld_archive');
+      }>(store, 'mail:prefetch:folder:fld_archive');
       expect(completedState?.resumeCursor).toBeNull();
       expect(completedState?.completedWindowDays).toBe(90);
     } finally {
       queryClient.clear();
       await store.close();
+    }
+  });
+
+  it('bridges incremental stores.mail.prefetchBackground onStep snapshots into QueryClient with latestSeq, preserves multi-page Inbox, guards stale Mail View updates, and surfaces staleGeneration (#1789)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    try {
+      const inboxFlatNewestKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, false, 'newest');
+      const inboxMidFlightKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, false, 'default');
+      const inboxScrolledKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, true, 'default');
+      const vipViewKey = MAIL_QUERY_KEYS.list('mail_view:vip', false, 'default');
+      const staleViewKey = MAIL_QUERY_KEYS.list('mail_view:mrl_1', false, 'default');
+
+      queryClient.setQueryData(['me', 'preferences'], {
+        mail_conversation_grouping: false,
+        mail_hidden_views: ['newsletters'],
+      });
+      queryClient.setQueryData(inboxFlatNewestKey, {
+        pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
+        pageParams: [undefined],
+      });
+      queryClient.setQueryData(inboxMidFlightKey, {
+        pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
+        pageParams: [undefined],
+      });
+      queryClient.setQueryData(inboxScrolledKey, {
+        pages: [
+          { items: [], nextCursor: 'cur_2', hasMore: true, totalCount: 50 },
+          { items: [], nextCursor: null, hasMore: false, totalCount: 25 },
+        ],
+        pageParams: [undefined, 'cur_2'],
+      });
+      queryClient.setQueryData(vipViewKey, {
+        pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
+        pageParams: [undefined],
+      });
+      queryClient.setQueryData(staleViewKey, {
+        pages: [{ items: [], nextCursor: null, hasMore: false, totalCount: 0 }],
+        pageParams: [undefined],
+      });
+      queryClient.setQueryData(MAIL_QUERY_KEYS.followUps, { due: [], waiting: [] });
+
+      const samplePage = {
+        items: [],
+        nextCursor: 'cur_next',
+        hasMore: true,
+        totalCount: 1,
+      };
+      const persistedKeys: unknown[] = [];
+      let returnStaleGeneration = false;
+      const prefetchBackground = jest.fn(async (opts) => {
+        await opts?.onStep?.({ kind: 'accounts', items: [], latestSeq: '10' });
+        await opts?.onStep?.({ kind: 'folders', items: [], latestSeq: '11' });
+        await opts?.onStep?.({ kind: 'views', items: [], latestSeq: '12' });
+        await opts?.onStep?.({
+          kind: 'follow_up_counts',
+          counts: { due_count: 2, waiting_count: 1 },
+          latestSeq: '13',
+        });
+        await opts?.onStep?.({
+          kind: 'snooze_counts',
+          counts: { conversation_count: 1, message_count: 1 },
+          latestSeq: '14',
+        });
+        await opts?.onStep?.({
+          kind: 'vips',
+          vips: { items: [], resolved_emails: ['boss@example.test'] },
+          latestSeq: '15',
+        });
+        await opts?.onStep?.({
+          kind: 'follow_ups',
+          followUps: { due: [], waiting: [] },
+          latestSeq: '16',
+        });
+        await opts?.onStep?.({
+          kind: 'drafts_view',
+          page: { items: [], has_more: false, next_cursor: null },
+          latestSeq: '17',
+        });
+        await opts?.onStep?.({
+          kind: 'scheduled',
+          page: { items: [], has_more: false, next_cursor: null },
+          latestSeq: '18',
+        });
+        await opts?.onStep?.({
+          kind: 'outbox',
+          items: [],
+          latestSeq: '19',
+        });
+        await opts?.onStep?.({
+          kind: 'inbox_page',
+          grouping: false,
+          sort: 'newest',
+          page: samplePage,
+          latestSeq: '20',
+        });
+        // Simulate a newer foreground mutation updating `inboxMidFlightKey` while prefetch was in flight.
+        queryClient.setQueryData(
+          inboxMidFlightKey,
+          {
+            pages: [{ items: [], nextCursor: 'live_inbox', hasMore: true, totalCount: 3 }],
+            pageParams: [undefined],
+          },
+          { updatedAt: Date.now() + 10_000 },
+        );
+        await opts?.onStep?.({
+          kind: 'inbox_page',
+          grouping: false,
+          sort: 'default',
+          page: samplePage,
+          latestSeq: '20',
+        });
+        await opts?.onStep?.({
+          kind: 'inbox_page',
+          grouping: true,
+          sort: 'default',
+          page: samplePage,
+          latestSeq: '21',
+        });
+        // Simulate a concurrent foreground update to `staleViewKey` mid-flight.
+        queryClient.setQueryData(
+          staleViewKey,
+          {
+            pages: [{ items: [], nextCursor: 'live', hasMore: true, totalCount: 5 }],
+            pageParams: [undefined],
+          },
+          { updatedAt: Date.now() + 10_000 },
+        );
+        await opts?.onStep?.({
+          kind: 'mail_view_page',
+          viewId: 'vip',
+          grouping: false,
+          sort: 'default',
+          page: samplePage,
+          latestSeq: '22',
+        });
+        await opts?.onStep?.({
+          kind: 'mail_view_page',
+          viewId: 'mrl_1',
+          grouping: false,
+          sort: 'default',
+          page: samplePage,
+          latestSeq: '23',
+        });
+        await opts?.onStep?.({
+          kind: 'mail_view_page',
+          viewId: 'unvisited',
+          grouping: false,
+          sort: 'default',
+          page: samplePage,
+          latestSeq: '24',
+        });
+        return {
+          budget: opts?.budget ?? 'full',
+          accountsProcessed: 1,
+          foldersScanned: 1,
+          mailViewsPrefetched: 3,
+          conversationsCached: 0,
+          messagesCached: 0,
+          safeHtmlCached: 0,
+          skippedUnsafeHtmlCount: 0,
+          prunedConversations: 0,
+          prunedMessages: 0,
+          sweptOrphanLegacyHtmlKeys: 0,
+          stoppedOnDiskFull: false,
+          aborted: false,
+          staleGeneration: returnStaleGeneration,
+          failedSteps: [],
+        };
+      });
+
+      const stores = createTestMobileAppStores({
+        mail: { prefetchBackground },
+      });
+      const runner = createMailBackgroundPrefetchRunner({
+        stores,
+        queryClient,
+        capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+
+      const res = await runner({
+        budget: 'short',
+        nowMs: NOW,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(res.failedSteps).toEqual([]);
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          budget: 'short',
+          capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+          isGrouped: false,
+          hiddenMailViews: ['newsletters'],
+          inboxTargets: [
+            { grouping: false, sort: 'newest' },
+            { grouping: false, sort: 'default' },
+            { grouping: true, sort: 'default' },
+          ],
+        }),
+      );
+
+      // Compact launch snapshots persisted in step order with latestSeq recorded.
+      expect(persistedKeys).toEqual([
+        MAIL_QUERY_KEYS.accounts,
+        MAIL_QUERY_KEYS.folders,
+        MAIL_QUERY_KEYS.views,
+        MAIL_QUERY_KEYS.followUpCounts,
+        MAIL_QUERY_KEYS.snoozeCounts,
+        MAIL_QUERY_KEYS.vips,
+        inboxFlatNewestKey,
+      ]);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.accounts))).toBe(10n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.folders))).toBe(11n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.views))).toBe(12n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.followUpCounts))).toBe(13n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.snoozeCounts))).toBe(14n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.vips))).toBe(15n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.followUps))).toBe(16n);
+      expect(getQuerySeq(queryClient, hashKey(inboxFlatNewestKey))).toBe(20n);
+      expect(getQuerySeq(queryClient, hashKey(vipViewKey))).toBe(22n);
+
+      // Unloaded secondary lists (draftsView, scheduled, outbox) and unvisited Mail Views stay unseeded.
+      expect(queryClient.getQueryData(MAIL_QUERY_KEYS.draftsView)).toBeUndefined();
+      expect(queryClient.getQueryData(MAIL_QUERY_KEYS.scheduled)).toBeUndefined();
+      expect(queryClient.getQueryData(MAIL_QUERY_KEYS.outbox)).toBeUndefined();
+      expect(
+        queryClient.getQueryData(MAIL_QUERY_KEYS.list('mail_view:unvisited', false, 'default')),
+      ).toBeUndefined();
+
+      // Multi-page scrolled Inbox stays at 2 pages (invalidated rather than collapsed),
+      // and single-page Inbox updated mid-flight is NOT clobbered.
+      const scrolledAfter = queryClient.getQueryData<{ readonly pages: readonly unknown[] }>(
+        inboxScrolledKey,
+      );
+      expect(scrolledAfter?.pages).toHaveLength(2);
+      expect(queryClient.getQueryState(inboxScrolledKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryData(inboxMidFlightKey)).toEqual({
+        pages: [{ items: [], nextCursor: 'live_inbox', hasMore: true, totalCount: 3 }],
+        pageParams: [undefined],
+      });
+
+      // Loaded single-page VIP view updated; view updated mid-flight was NOT clobbered.
+      expect(queryClient.getQueryData(vipViewKey)).toEqual({
+        pages: [samplePage],
+        pageParams: [undefined],
+      });
+      expect(queryClient.getQueryData(staleViewKey)).toEqual({
+        pages: [{ items: [], nextCursor: 'live', hasMore: true, totalCount: 5 }],
+        pageParams: [undefined],
+      });
+
+      // Runner surfaces staleGeneration as `mail:stale_generation` when failedSteps is empty.
+      returnStaleGeneration = true;
+      const staleRes = await runner({
+        budget: 'full',
+        nowMs: NOW,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(staleRes.failedSteps).toEqual(['mail:stale_generation']);
+    } finally {
+      queryClient.clear();
     }
   });
 });
@@ -3516,13 +3916,11 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(recursiveQueries).toHaveLength(2);
 
       // Reconciled tree reflects mid-pagination move/rename, add, and delete!
-      expect(await getCachedDriveItem(store, 'itm_06_trashed_midpage')).toBeNull();
-      expect((await getCachedDriveItem<DriveItem>(store, 'itm_03_stale_child'))?.path).toBe(
+      expect(await stores.drive.readItem('itm_06_trashed_midpage')).toBeNull();
+      expect((await stores.drive.readItem('itm_03_stale_child'))?.path).toBe(
         'Projects/2026/RenamedMoved.md',
       );
-      expect((await getCachedDriveItem<DriveItem>(store, 'itm_07_added_midpage'))?.name).toBe(
-        'RootReadme.md',
-      );
+      expect((await stores.drive.readItem('itm_07_added_midpage'))?.name).toBe('RootReadme.md');
 
       // Derived per-folder counts & breadcrumbs work offline without server summary subqueries.
       const { listing: rootListing } = await stores.drive.readListing({
@@ -3748,8 +4146,9 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         ),
       } as unknown as OutpostApiClient;
 
+      const bfsInitialStores = createTestStores(store, apiClient);
       const res = await runDriveBackgroundPrefetch({
-        stores: createTestStores(store, apiClient),
+        stores: bfsInitialStores,
         capabilities: [MOBILE_CAPABILITIES.MOBILE_OAUTH], // no drive_recursive_list
         bfsConcurrency: 2,
         budget: 'full',
@@ -3764,11 +4163,21 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(res.foldersVisited).toBe(7); // root + f1..f5 + f1a
 
       // Deep nested file and its full breadcrumb trail are cached; 404 folder f5 was removed.
-      expect(await getCachedDriveItem(store, 'fil_deep')).not.toBeNull();
-      expect(await getCachedDriveItem(store, 'f5')).toBeNull();
-      expect(await getCachedDriveBreadcrumbs(store, 'f1a')).toEqual([
-        { id: 'f1', name: 'Folder-f1', path: 'Folder-f1' },
-        { id: 'f1a', name: 'NestedA', path: 'Folder-f1/NestedA' },
+      expect(await bfsInitialStores.drive.readItem('fil_deep')).not.toBeNull();
+      expect(await bfsInitialStores.drive.readItem('f5')).toBeNull();
+      expect(
+        (
+          await bfsInitialStores.drive.readListing({
+            view: 'folder',
+            folderId: 'f1a',
+            sort: 'name',
+            order: 'asc',
+            showHidden: false,
+          })
+        ).listing.breadcrumbs,
+      ).toEqual([
+        { id: 'f1', name: 'Folder-f1', hidden: false },
+        { id: 'f1a', name: 'NestedA', hidden: false },
       ]);
 
       // Partial BFS capped by maxBfsFolders persists a checkpoint so the next run
@@ -3819,7 +4228,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(pass1.foldersVisited).toBe(3);
       expect(visitedInResumeTest).toEqual(['root', 'f1', 'f2']);
       // Previously cached deep file is still preserved during partial pass.
-      expect(await getCachedDriveItem(store, 'fil_deep')).not.toBeNull();
+      expect(await resumeStores.drive.readItem('fil_deep')).not.toBeNull();
 
       visitedInResumeTest.length = 0;
       const pass2 = await runDriveBackgroundPrefetch({
@@ -3834,7 +4243,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(visitedInResumeTest).not.toContain('root');
       expect(visitedInResumeTest).toContain('f3');
       expect(visitedInResumeTest).toContain('f1a');
-      expect(await getCachedDriveItem(store, 'fil_deep')).not.toBeNull();
+      expect(await resumeStores.drive.readItem('fil_deep')).not.toBeNull();
     } finally {
       await store.close();
     }
@@ -3847,66 +4256,45 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
     });
 
     try {
-      // 1. Unlisted folder in an incomplete cache must NOT report hasCachedData=true ("empty"),
-      // and partial child rows must NOT override a server-provided item_count.
-      await upsertCachedDriveItems(store, [
-        {
-          itemId: 'fld_big',
-          parentId: null,
-          kind: 'folder',
-          name: 'BigFolder',
-          path: 'BigFolder',
-          item: {
-            id: 'fld_big',
-            kind: 'folder',
-            name: 'BigFolder',
-            path: 'BigFolder',
-            hidden: false,
-            starred: false,
-            size_bytes: 0,
-            item_count: 200,
-            has_subfolders: true,
-          },
-        },
-        {
-          itemId: 'fld_unlisted',
-          parentId: null,
-          kind: 'folder',
-          name: 'NeverOpened',
-          path: 'NeverOpened',
-          item: {
-            id: 'fld_unlisted',
-            kind: 'folder',
-            name: 'NeverOpened',
-            path: 'NeverOpened',
-            hidden: false,
-            starred: false,
-            size_bytes: 0,
-            item_count: 15,
-          },
-        },
-        {
-          itemId: 'fil_partial_one',
-          parentId: 'fld_big',
-          kind: 'file',
-          name: 'One.txt',
-          path: 'BigFolder/One.txt',
-          item: {
-            id: 'fil_partial_one',
-            parent_id: 'fld_big',
-            kind: 'file',
-            name: 'One.txt',
-            path: 'BigFolder/One.txt',
-            hidden: false,
-            starred: false,
-            size_bytes: 10,
-          },
-        },
-      ]);
-
       const inspectStores = createTestStores(store, {
         GET: jest.fn(),
       } as unknown as OutpostApiClient);
+      // 1. Unlisted folder in an incomplete cache must NOT report hasCachedData=true ("empty"),
+      // and partial child rows must NOT override a server-provided item_count.
+      await inspectStores.drive.upsertCachedItems([
+        {
+          id: 'fld_big',
+          kind: 'folder',
+          name: 'BigFolder',
+          path: 'BigFolder',
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
+          item_count: 200,
+          has_subfolders: true,
+        },
+        {
+          id: 'fld_unlisted',
+          kind: 'folder',
+          name: 'NeverOpened',
+          path: 'NeverOpened',
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
+          item_count: 15,
+        },
+        {
+          id: 'fil_partial_one',
+          parent_id: 'fld_big',
+          kind: 'file',
+          name: 'One.txt',
+          path: 'BigFolder/One.txt',
+          hidden: false,
+          starred: false,
+          size_bytes: 10,
+        },
+      ]);
+
       const unlistedMeta = await inspectStores.drive.readListing({
         view: 'folder',
         folderId: 'fld_unlisted',
@@ -4001,7 +4389,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(abortedRes.treeComplete).toBe(false);
       expect(abortedRes.aborted).toBe(true);
       expect(abortedRes.recentCount).toBe(1);
-      expect(await getCachedDriveItem(store, 'fil_page1_saved')).not.toBeNull();
+      expect(await abortStores.drive.readItem('fil_page1_saved')).not.toBeNull();
       const { listing: recentAfterAbort } = await abortStores.drive.readListing({
         view: 'recent',
         folderId: null,
@@ -4081,24 +4469,16 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
               }
               if (parentId === 'fld_a') {
                 // Simulate a newer foreground write + a mid-run delete while BFS is running.
-                await upsertCachedDriveItems(
-                  store,
+                await bfsStores.drive.upsertCachedItems(
                   [
                     {
-                      itemId: 'fil_fg_newer',
-                      parentId: null,
+                      id: 'fil_fg_newer',
                       kind: 'file',
                       name: 'NewForeground.txt',
                       path: 'NewForeground.txt',
-                      item: {
-                        id: 'fil_fg_newer',
-                        kind: 'file',
-                        name: 'NewForeground.txt',
-                        path: 'NewForeground.txt',
-                        hidden: false,
-                        starred: false,
-                        size_bytes: 42,
-                      },
+                      hidden: false,
+                      starred: false,
+                      size_bytes: 42,
                     },
                   ],
                   { now: '2026-12-20T12:00:05.000Z' },
@@ -4184,9 +4564,9 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(bfsRes1.deltaChangesReplayed).toBe(1);
       expect(bfsRes2.treeComplete).toBe(true);
       // Moved file caught by BFS delta replay; foreground write preserved; mid-run delete not resurrected!
-      expect((await getCachedDriveItem<DriveItem>(store, 'fil_moved_bfs'))?.parentId).toBe('fld_a');
-      expect(await getCachedDriveItem(store, 'fil_fg_newer')).not.toBeNull();
-      expect(await getCachedDriveItem(store, 'fil_deleted_midrun')).toBeNull();
+      expect((await bfsStores.drive.readItem('fil_moved_bfs'))?.parent_id).toBe('fld_a');
+      expect(await bfsStores.drive.readItem('fil_fg_newer')).not.toBeNull();
+      expect(await bfsStores.drive.readItem('fil_deleted_midrun')).toBeNull();
 
       // 4. Short-budget quiet delta on a complete tree fetches ONLY targetItemIds (no tree re-list!).
       const incrementalCalls: string[] = [];
@@ -4216,8 +4596,9 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         ),
       } as unknown as OutpostApiClient;
 
+      const incStores = createTestStores(store, incrementalApi);
       const incRes = await runDriveBackgroundPrefetch({
-        stores: createTestStores(store, incrementalApi),
+        stores: incStores,
         capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
         budget: 'short',
         targetItemIds: ['fil_moved_bfs'],
@@ -4226,7 +4607,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(incRes.recursivePagesFetched).toBe(0);
       expect(incRes.foldersVisited).toBe(0);
       expect(incrementalCalls.some((c) => c.includes('"recursive":true'))).toBe(false);
-      expect((await getCachedDriveItem<DriveItem>(store, 'fil_moved_bfs'))?.name).toBe(
+      expect((await incStores.drive.readItem('fil_moved_bfs'))?.name).toBe(
         'RenamedIncrementally.txt',
       );
     } finally {
@@ -4244,74 +4625,47 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
     });
 
     try {
-      await upsertCachedDriveItems(store, [
+      const apiStub = { GET: jest.fn() } as unknown as OutpostApiClient;
+      const stores = createTestStores(store, apiStub);
+
+      await stores.drive.upsertCachedItems([
         {
-          itemId: 'fld_alpha',
-          parentId: null,
+          id: 'fld_alpha',
           kind: 'folder',
           name: 'Alpha',
           path: 'Alpha',
-          item: {
-            id: 'fld_alpha',
-            kind: 'folder',
-            name: 'Alpha',
-            path: 'Alpha',
-            hidden: false,
-            starred: false,
-            size_bytes: 0,
-          },
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
         },
         {
-          itemId: 'fld_sub',
-          parentId: 'fld_alpha',
+          id: 'fld_sub',
+          parent_id: 'fld_alpha',
           kind: 'folder',
           name: 'Sub',
           path: 'Alpha/Sub',
-          item: {
-            id: 'fld_sub',
-            parent_id: 'fld_alpha',
-            kind: 'folder',
-            name: 'Sub',
-            path: 'Alpha/Sub',
-            hidden: false,
-            starred: false,
-            size_bytes: 0,
-          },
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
         },
         {
-          itemId: 'fil_grandchild',
-          parentId: 'fld_sub',
+          id: 'fil_grandchild',
+          parent_id: 'fld_sub',
           kind: 'file',
           name: 'Grandchild.pdf',
           path: 'Alpha/Sub/Grandchild.pdf',
+          hidden: false,
           starred: true,
-          item: {
-            id: 'fil_grandchild',
-            parent_id: 'fld_sub',
-            kind: 'file',
-            name: 'Grandchild.pdf',
-            path: 'Alpha/Sub/Grandchild.pdf',
-            hidden: false,
-            starred: true,
-            size_bytes: 100,
-          },
+          size_bytes: 100,
         },
         {
-          itemId: 'fil_keep',
-          parentId: null,
+          id: 'fil_keep',
           kind: 'file',
           name: 'Keep.txt',
           path: 'Keep.txt',
+          hidden: false,
           starred: true,
-          item: {
-            id: 'fil_keep',
-            kind: 'file',
-            name: 'Keep.txt',
-            path: 'Keep.txt',
-            hidden: false,
-            starred: true,
-            size_bytes: 50,
-          },
+          size_bytes: 50,
         },
       ]);
       await store.setValue('drive:cached:view:starred:visible', {
@@ -4339,16 +4693,13 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         cachedAt: '2026-12-20T00:00:00Z',
       });
 
-      const apiStub = { GET: jest.fn() } as unknown as OutpostApiClient;
-      const stores = createTestStores(store, apiStub);
-
       // Deleting parent folder `fld_alpha` deletes nested grandchildren AND prunes Starred snapshot.
       await stores.reconcileSyncChanges([
         { seq: 10, pillar: 'drive', resource_type: 'item', resource_id: 'fld_alpha', op: 'delete' },
       ]);
-      expect(await getCachedDriveItem(store, 'fld_alpha')).toBeNull();
-      expect(await getCachedDriveItem(store, 'fil_grandchild')).toBeNull();
-      expect(await getCachedDriveItem(store, 'fil_keep')).not.toBeNull();
+      expect(await stores.drive.readItem('fld_alpha')).toBeNull();
+      expect(await stores.drive.readItem('fil_grandchild')).toBeNull();
+      expect(await stores.drive.readItem('fil_keep')).not.toBeNull();
       const { listing: starredAfterDelete } = await stores.drive.readListing({
         view: 'starred',
         folderId: null,
@@ -4371,7 +4722,15 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(fullOutcome.stoppedOnDiskFull).toBe(true);
       expect(apiStub.GET).not.toHaveBeenCalled();
       expect(
-        (await listCachedDriveChildren(store, { parentId: null })).map((r) => r.itemId),
+        (
+          await stores.drive.readListing({
+            view: 'folder',
+            folderId: null,
+            sort: 'name',
+            order: 'asc',
+            showHidden: true,
+          })
+        ).listing.items?.map((item) => item.id),
       ).toEqual(['fil_keep']);
 
       // Quiet inactive-tab registry coalesces Drive deltas when Drive is inactive and skips when active.
@@ -4860,15 +5219,16 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         params: { path: { id: 'prf_newmail_001' }, query: { type: 'mail' } },
       });
 
+      const readStores = createTestStores(store, apiClient);
       // Verify cache.db holds the Inbox list conversation, full message JSON, conversation JSON, and safe HTML.
-      const cachedMsg = await getCachedMailMessage(store, 'msg_push_1');
+      const cachedMsg = await readStores.mail.readCachedMessage('msg_push_1');
       expect(cachedMsg?.detail).toMatchObject({
         id: 'msg_push_1',
         text_body: 'Flight leaves at 9am',
       });
-      const cachedConv = await getCachedMailConversation(store, 'thr_push_1');
+      const cachedConv = await readStores.mail.readCachedConversation('thr_push_1');
       expect(cachedConv?.detail).toMatchObject({ id: 'thr_push_1', subject: 'Updated itinerary' });
-      const cachedHtml = await getCachedMailSafeHtml(store, 'msg_push_1');
+      const cachedHtml = await readStores.mail.readSafeHtml('msg_push_1');
       expect(cachedHtml).not.toBeNull();
       expect(cachedHtml?.remoteImagesLoaded).toBe(false);
       expect(cachedHtml?.html).toContain('Flight leaves at');
@@ -4976,10 +5336,11 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         cacheStore: store,
         instanceUrl: 'https://mail.example.test',
       });
+      const readStores = createTestStores(store, apiClient);
       expect(unsafeResult.status).toBe('completed');
       expect(unsafeResult.safeHtmlCached).toBe(0);
       expect(unsafeResult.skippedUnsafeHtmlCount).toBe(1);
-      expect(await getCachedMailSafeHtml(store, 'msg_proxy_1')).toBeNull();
+      expect(await readStores.mail.readSafeHtml('msg_proxy_1')).toBeNull();
 
       // Immediate foreground deferral skips all network/DB calls.
       const fgApi = { GET: jest.fn() } as unknown as OutpostApiClient;
@@ -5773,7 +6134,7 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
               };
             }
             // Transient 503 on thr_from_additive_summary ensures detail_json stays null,
-            // proving readCachedMailListPage reads mail_cached_conversation_views from
+            // proving stores.mail.readListPage reads mail_cached_conversation_views from
             // additive summary.views alone without needing detail_json.
             return { response: new Response(null, { status: 503 }) };
           }
@@ -5813,11 +6174,12 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
     } as unknown as OutpostApiClient;
 
     try {
+      const stores = createTestStores(store, apiClient, {
+        httpTransport: { instanceUrl: 'https://mail.outpost.test' },
+      });
       const runMailPrefetch = createMailBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
-        instanceUrl: 'https://mail.outpost.test',
       });
 
       // Daytime short budget prefetches page 1 of every visible built-in & rule view, skipping hidden ones.
@@ -5829,35 +6191,35 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
       expect(shortRes.stoppedOnDiskFull).toBe(false);
       expect(requestedViews).toEqual(['grouped:vip', 'grouped:mrl_finance']);
 
-      // Indexed readCachedMailListPage serves VIP, rule view, and additive summary views even without detail_json or folders!
-      const vipPage = await readCachedMailListPage(store, {
+      // Indexed stores.mail.readListPage serves VIP, rule view, and additive summary views even without detail_json or folders!
+      const vipPage = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'vip' },
         grouping: true,
       });
       expect(vipPage.items.map((i) => i.id)).toEqual(['thr_vip_summary', 'thr_vip_stale']);
 
-      const rulePage = await readCachedMailListPage(store, {
+      const rulePage = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'mrl_finance' },
         grouping: true,
       });
       expect(rulePage.items.map((i) => i.id)).toEqual(['thr_rule_1']);
 
-      const additivePage = await readCachedMailListPage(store, {
+      const additivePage = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'invites' },
         grouping: true,
       });
       expect(additivePage.items.map((i) => i.id)).toEqual(['thr_from_additive_summary']);
       expect(
-        (await getCachedMailConversation(store, 'thr_from_additive_summary'))?.detail,
+        (await stores.mail.readCachedConversation('thr_from_additive_summary'))?.detail,
       ).toBeNull();
 
       // Detail hydration also populates both mail_cached_conversation_views and mail_cached_message_views!
-      const detailViewPage = await readCachedMailListPage(store, {
+      const detailViewPage = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'purchases' },
         grouping: true,
       });
       expect(detailViewPage.items.map((i) => i.id)).toEqual(['thr_from_detail']);
-      const detailFlatViewPage = await readCachedMailListPage(store, {
+      const detailFlatViewPage = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'purchases' },
         grouping: false,
       });
@@ -5874,7 +6236,7 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
       expect(fullRes.stoppedOnDiskFull).toBe(false);
       expect(requestedViews).toEqual(['grouped:vip', 'grouped:mrl_finance']);
 
-      const vipAfterReconcile = await readCachedMailListPage(store, {
+      const vipAfterReconcile = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'vip' },
         grouping: true,
       });
@@ -5893,7 +6255,7 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
       });
       expect(requestedViews).toEqual(['flat:vip', 'flat:mrl_finance']);
 
-      const flatVipPage = await readCachedMailListPage(store, {
+      const flatVipPage = await stores.mail.readListPage({
         selection: { kind: 'mail_view', id: 'vip' },
         grouping: false,
       });
@@ -5915,8 +6277,7 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
 
       requestedViews.length = 0;
       const targetedDeltaRes = await runMailBackgroundPrefetch({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
         budget: 'short',
         targetThreadIds: ['thr_from_detail'],
@@ -5938,25 +6299,6 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
     });
 
     try {
-      await upsertCachedMailConversations(store, [
-        {
-          threadId: 'thr_legacy_1',
-          accountId: 'acc_1',
-          primaryFolderId: 'fld_inbox',
-          latestAt: '2026-12-23T09:00:00Z',
-          viewIds: ['vip'],
-          summary: { id: 'thr_legacy_1', subject: 'Legacy VIP' },
-        },
-        {
-          threadId: 'thr_page2_deep',
-          accountId: 'acc_1',
-          primaryFolderId: 'fld_inbox',
-          latestAt: '2026-12-10T09:00:00Z',
-          viewIds: ['vip'],
-          summary: { id: 'thr_page2_deep', subject: 'Deep VIP' },
-        },
-      ]);
-
       const legacyApi = {
         GET: jest.fn(async (route: string) => {
           if (route === '/api/v1/mail/conversations/{id}') {
@@ -6002,34 +6344,51 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
         }),
       } as unknown as OutpostApiClient;
 
+      const stores = createTestStores(store, legacyApi);
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_legacy_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          latestAt: '2026-12-23T09:00:00Z',
+          viewIds: ['vip'],
+          summary: { id: 'thr_legacy_1', subject: 'Legacy VIP' },
+        },
+        {
+          threadId: 'thr_page2_deep',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          latestAt: '2026-12-10T09:00:00Z',
+          viewIds: ['vip'],
+          summary: { id: 'thr_page2_deep', subject: 'Deep VIP' },
+        },
+      ]);
+
       // Without mail_view_summaries, fetching a thread without `views` keeps its cached VIP link.
-      await fetchMailConversation(legacyApi, {
+      await stores.mail.fetchConversation({
         threadId: 'thr_legacy_1',
-        cacheStore: store,
         capabilities: [MOBILE_CAPABILITIES.MOBILE_OAUTH],
       });
       expect(
-        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+        (await stores.mail.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
       ).toEqual(['thr_legacy_1', 'thr_page2_deep']);
 
       // All-pinned page 1 with has_more: true keeps deep page-2 view links intact.
-      await fetchMailListPage(legacyApi, {
+      await stores.mail.fetchListPage({
         selection: { kind: 'mail_view', id: 'vip' },
         grouping: true,
-        cacheStore: store,
       });
       expect(
-        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+        (await stores.mail.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
       ).toEqual(['thr_legacy_1', 'thr_page2_deep']);
 
       // With mail_view_summaries advertised, omitted `views` authoritatively clears the link.
-      await fetchMailConversation(legacyApi, {
+      await stores.mail.fetchConversation({
         threadId: 'thr_legacy_1',
-        cacheStore: store,
         capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
       });
       expect(
-        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+        (await stores.mail.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
       ).toEqual(['thr_page2_deep']);
     } finally {
       await store.close();
@@ -6177,12 +6536,17 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
     }) as unknown as typeof fetch;
 
     try {
+      const stores = createTestStores(store, apiClient, {
+        getCapabilities: () => [MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID],
+        httpTransport: {
+          instanceUrl: 'https://mail.outpost.test',
+          getAccessToken: async () => 'tok-1',
+          fetchImpl,
+          protocolRevision: 1,
+        },
+      });
       const result = await runMailBackgroundPrefetch({
-        apiClient,
-        cacheStore: store,
-        instanceUrl: 'https://mail.outpost.test',
-        getAccessToken: async () => 'tok-1',
-        fetchImpl,
+        stores,
         capabilities: [MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID],
         budget: 'short',
         now: () => Date.parse('2026-12-24T12:00:00Z'),
@@ -6192,7 +6556,7 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
       expect(seenFetchUrls).toEqual([
         'https://mail.outpost.test/api/v1/mail/messages/msg_cid_1/html?inline_cid=true',
       ]);
-      const cachedSafeHtml = (await getCachedMailSafeHtml(store, 'msg_cid_1')) as {
+      const cachedSafeHtml = (await stores.mail.readSafeHtml('msg_cid_1')) as {
         html?: string;
         inlineImagesEmbedded?: number;
       } | null;
