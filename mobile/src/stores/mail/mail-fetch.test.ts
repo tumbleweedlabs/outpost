@@ -2013,5 +2013,447 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(stale404.notFound).toBe(true);
       expect((await h.reader.readConversation('thr_epoch'))?.subject).toBe('Newest Subject');
     });
+
+    it('blocks older Mail View pages from resurrecting cleared view links while allowing deeper page-2 links after a page-1 refresh (M1, L4)', async () => {
+      const h = await setup();
+
+      const oldPage1Token = h.env.core.fences.captureFetchToken();
+      const oldPage2Token = h.env.core.fences.captureFetchToken();
+      const newPage1Token = h.env.core.fences.captureFetchToken();
+
+      // Newer page-1 grouped & flat Mail View refreshes commit first (containing only live items).
+      h.setHandler((url) => {
+        if (url.pathname === '/api/v1/mail/views/vip/conversations') {
+          return jsonResponse({
+            items: [makeConvSummary('thr_live', 'mac_1', '2026-04-13T10:00:00.000Z')],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        if (url.pathname === '/api/v1/mail/views/vip/messages') {
+          return jsonResponse({
+            items: [
+              makeMessageSummary('msg_live', 'thr_live', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+            ],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        return jsonResponse({ detail: 'Not Found' }, { status: 404 });
+      });
+
+      await h.fetches.fetchListPage({
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: true,
+        fenceToken: newPage1Token,
+      });
+      await h.fetches.fetchListPage({
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: false,
+        fenceToken: newPage1Token,
+      });
+
+      // Older page-1 responses arrive late with stale items not in the newer page-1 -> MUST NOT link them to 'vip'!
+      h.setHandler((url) => {
+        if (url.pathname === '/api/v1/mail/views/vip/conversations') {
+          return jsonResponse({
+            items: [makeConvSummary('thr_removed_from_vip', 'mac_1', '2026-04-12T10:00:00.000Z')],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        if (url.pathname === '/api/v1/mail/views/vip/messages') {
+          return jsonResponse({
+            items: [
+              makeMessageSummary(
+                'msg_removed_from_vip',
+                'thr_removed_from_vip',
+                'mac_1',
+                'mfl_in',
+                '2026-04-12T10:00:00.000Z',
+              ),
+            ],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        return jsonResponse({ detail: 'Not Found' }, { status: 404 });
+      });
+
+      await h.fetches.fetchListPage({
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: true,
+        fenceToken: oldPage1Token,
+      });
+      await h.fetches.fetchListPage({
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: false,
+        fenceToken: oldPage1Token,
+      });
+
+      expect((await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toEqual([
+        'thr_live',
+      ]);
+      expect((await h.reader.listCachedMessages({ viewId: 'vip' })).map((m) => m.messageId)).toEqual([
+        'msg_live',
+      ]);
+
+      // Older page 2+ (with cursor) STILL links deeper items after a page-1 refresh (not a 404 delete).
+      h.setHandler((url) => {
+        if (url.pathname === '/api/v1/mail/views/vip/conversations') {
+          return jsonResponse({
+            items: [makeConvSummary('thr_page2_deep', 'mac_1', '2026-04-01T10:00:00.000Z')],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        return jsonResponse({ detail: 'Not Found' }, { status: 404 });
+      });
+      await h.fetches.fetchListPage({
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: true,
+        cursor: 'srv_page_2',
+        fenceToken: oldPage2Token,
+      });
+      expect((await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toEqual([
+        'thr_live',
+        'thr_page2_deep',
+      ]);
+
+      // Confirmed view 404 in grouped mode clears BOTH conversation AND message links (L4),
+      // even for items with newer unrelated writes, AND blocks an older page 2+ from re-linking!
+      const stalePage2AfterDeleteToken = h.env.core.fences.captureFetchToken();
+      const deleteToken = h.env.core.fences.captureFetchToken();
+      h.setHandler(() => jsonResponse({ detail: 'View deleted' }, { status: 404 }));
+      await expect(
+        h.fetches.fetchListPage({
+          selection: { kind: 'mail_view', id: 'vip' },
+          grouping: true,
+          fenceToken: deleteToken,
+        }),
+      ).rejects.toMatchObject({ name: 'MailRequestError', status: 404 });
+
+      expect(await h.reader.listCachedConversations({ viewId: 'vip' })).toEqual([]);
+      expect(await h.reader.listCachedMessages({ viewId: 'vip' })).toEqual([]);
+
+      h.setHandler(() =>
+        jsonResponse({
+          items: [makeConvSummary('thr_zombie_page2', 'mac_1', '2026-03-01T10:00:00.000Z')],
+          has_more: false,
+          next_cursor: null,
+        }),
+      );
+      await h.fetches.fetchListPage({
+        selection: { kind: 'mail_view', id: 'vip' },
+        grouping: true,
+        cursor: 'srv_page_2',
+        fenceToken: stalePage2AfterDeleteToken,
+      });
+      expect(await h.reader.listCachedConversations({ viewId: 'vip' })).toEqual([]);
+    });
+
+    it('skips message writes on a stale conversation response, confirms include_trash on 404, cleans merged thread aliases, and isolates throwing onNotFound (M2, M3, L2, L3, L5)', async () => {
+      const h = await setup();
+
+      // M2: Newer conversation has only [msg_kept]; stale older response also contains [msg_removed].
+      const oldConvToken = h.env.core.fences.captureFetchToken();
+      const newConvToken = h.env.core.fences.captureFetchToken();
+      h.setHandler(() =>
+        jsonResponse(
+          makeConversation('thr_m2', 'mac_1', [
+            makeConvMessage('msg_kept', 'thr_m2', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+          ]),
+        ),
+      );
+      await h.fetches.fetchConversation({ threadId: 'thr_m2', fenceToken: newConvToken });
+
+      h.setHandler(() =>
+        jsonResponse(
+          makeConversation('thr_m2', 'mac_1', [
+            makeConvMessage('msg_kept', 'thr_m2', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+            makeConvMessage('msg_removed', 'thr_m2', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
+          ]),
+        ),
+      );
+      const staleM2 = await h.fetches.fetchConversation({
+        threadId: 'thr_m2',
+        fenceToken: oldConvToken,
+      });
+      expect(staleM2.cacheWrite.committed).toBe(false);
+      expect(await h.reader.readCachedMessage('msg_removed')).toBeNull();
+
+      // M3: Thread moved to Trash returns 404 without include_trash, 200 with include_trash=true -> NOT evicted/fenced!
+      await h.writer.upsertConversations([
+        {
+          threadId: 'thr_trash_only',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_in',
+          folderIds: ['mfl_in'],
+          latestAt: '2026-04-12T10:00:00.000Z',
+          detail: makeConversation('thr_trash_only', 'mac_1', [
+            makeConvMessage('msg_trashed', 'thr_trash_only', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
+          ]),
+        },
+      ]);
+      const preTrashToken = h.env.core.fences.captureFetchToken();
+      h.setHandler((url) => {
+        if (
+          url.pathname === '/api/v1/mail/conversations/thr_trash_only' &&
+          url.searchParams.get('include_trash') === 'true'
+        ) {
+          return jsonResponse(
+            makeConversation('thr_trash_only', 'mac_1', [
+              makeConvMessage(
+                'msg_trashed',
+                'thr_trash_only',
+                'mac_1',
+                'mfl_trash',
+                '2026-04-12T10:00:00.000Z',
+              ),
+            ]),
+            { headers: { [LATEST_SEQ_HEADER]: '801' } },
+          );
+        }
+        return jsonResponse({ detail: 'Not Found' }, { status: 404 });
+      });
+
+      const trash404 = await h.fetches.fetchConversation({
+        threadId: 'thr_trash_only',
+        includeTrash: false,
+      });
+      expect(trash404).toMatchObject({ conversation: null, notFound: true, latestSeq: '801' });
+      expect(h.env.core.fences.isIdFenced('mail', 'thr_trash_only', preTrashToken)).toBe(false);
+      const cachedTrash = await h.reader.readCachedConversation('thr_trash_only');
+      expect(cachedTrash?.folderIds).toEqual(['mfl_trash']);
+      expect(cachedTrash?.primaryFolderId).toBe('mfl_trash');
+
+      // L2: A throwing onNotFound callback STILL completes eviction & fencing.
+      await h.writer.upsertConversations([
+        {
+          threadId: 'thr_throw_cb',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_in',
+          folderIds: ['mfl_in'],
+          latestAt: '2026-04-12T10:00:00.000Z',
+          detail: makeConversation('thr_throw_cb', 'mac_1', [
+            makeConvMessage('msg_throw_cb', 'thr_throw_cb', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
+          ]),
+        },
+      ]);
+      h.setHandler(() => jsonResponse({ detail: 'Not Found' }, { status: 404 }));
+      const throwCbRes = await h.fetches.fetchConversation({
+        threadId: 'thr_throw_cb',
+        includeTrash: true,
+        onNotFound: () => {
+          throw new Error('UI callback boom');
+        },
+      });
+      expect(throwCbRes.notFound).toBe(true);
+      expect(await h.reader.readCachedConversation('thr_throw_cb')).toBeNull();
+      expect(h.backgroundErrors.length).toBeGreaterThanOrEqual(1);
+
+      // L3: Single message 404 prunes the deleted message from mail_cached_conversations.detail_json.
+      await h.writer.upsertConversations([
+        {
+          threadId: 'thr_l3',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_in',
+          folderIds: ['mfl_in'],
+          latestAt: '2026-04-12T10:00:00.000Z',
+          detail: makeConversation('thr_l3', 'mac_1', [
+            makeConvMessage('msg_l3_gone', 'thr_l3', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
+            makeConvMessage('msg_l3_stay', 'thr_l3', 'mac_1', 'mfl_in', '2026-04-11T10:00:00.000Z'),
+          ]),
+        },
+      ]);
+      await h.writer.upsertMessages([
+        {
+          messageId: 'msg_l3_gone',
+          threadId: 'thr_l3',
+          accountId: 'mac_1',
+          folderId: 'mfl_in',
+          dateIso: '2026-04-12T10:00:00.000Z',
+          detail: makeMessageDetail('msg_l3_gone', 'thr_l3', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
+        },
+      ]);
+      const msgL3Res = await h.fetches.fetchMessageDetail({ messageId: 'msg_l3_gone' });
+      expect(msgL3Res.notFound).toBe(true);
+      expect((await h.reader.readConversation('thr_l3'))?.messages?.map((m) => m.id)).toEqual([
+        'msg_l3_stay',
+      ]);
+
+      // L5: Merged thread alias (GET /conversations/thr_old returns id: thr_merged) removes obsolete thr_old row.
+      await h.writer.upsertConversations([
+        {
+          threadId: 'thr_old_alias',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_in',
+          folderIds: ['mfl_in'],
+          latestAt: '2026-04-12T10:00:00.000Z',
+          summary: makeConvSummary('thr_old_alias', 'mac_1', '2026-04-12T10:00:00.000Z'),
+        },
+      ]);
+      h.setHandler(() =>
+        jsonResponse(
+          makeConversation('thr_merged_target', 'mac_1', [
+            makeConvMessage('msg_merged', 'thr_merged_target', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+          ]),
+        ),
+      );
+      await h.fetches.fetchConversation({ threadId: 'thr_old_alias' });
+      expect(await h.reader.readCachedConversation('thr_old_alias')).toBeNull();
+      expect(await h.reader.readCachedConversation('thr_merged_target')).not.toBeNull();
+    });
+
+    it('blocks orphan safe-HTML save on folder delete without caller parent IDs, protects against transient inline-image failures, preserves 2xx parse errors, and reports partial chunk commits (M4, M5, L1, L6, L7)', async () => {
+      const h = await setup();
+
+      // M4: fetchMessageHtml called with NO parent IDs while folder delete evicts the message row mid-flight.
+      await h.writer.upsertMessages([
+        {
+          messageId: 'msg_m4_no_parents',
+          threadId: 'thr_m4',
+          accountId: 'mac_1',
+          folderId: 'mfl_m4_gone',
+          dateIso: '2026-04-13T10:00:00.000Z',
+          detail: makeMessageDetail('msg_m4_no_parents', 'thr_m4', 'mac_1', 'mfl_m4_gone', '2026-04-13T10:00:00.000Z'),
+        },
+      ]);
+      const m4Entered = createDeferred<void>();
+      const releaseM4 = createDeferred<Response>();
+      h.setHandler(() => {
+        m4Entered.resolve();
+        return releaseM4.promise;
+      });
+      const pM4 = h.fetches.fetchMessageHtml({
+        messageId: 'msg_m4_no_parents',
+        loadRemote: false,
+      });
+      await m4Entered.promise;
+      await h.writer.evictByFolder('mfl_m4_gone', { fence: true });
+      releaseM4.resolve(jsonResponse(makeRawHtmlResource('msg_m4_no_parents')));
+      const m4Res = await pM4;
+      expect(m4Res.cacheWrite.committed).toBe(false);
+      expect(m4Res.cacheWrite.rejectedReason).toBe('fenced');
+      expect(await h.reader.readSafeHtml('msg_m4_no_parents')).toBeNull();
+      expect(
+        await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_m4_no_parents')),
+      ).toBeNull();
+
+      // M5: Transient 503 on inline cid: image skips persistence (preserving complete cached copy),
+      // while permanent 404 on inline cid: image still saves.
+      await h.writer.saveSafeHtml(
+        'msg_m5_transient',
+        makeSafeHtmlDoc('msg_m5_transient', '<p>Complete cached M5</p>'),
+      );
+      h.setHandler((url) => {
+        if (url.pathname === '/api/v1/mail/messages/msg_m5_transient/html') {
+          return jsonResponse(
+            makeRawHtmlResource('msg_m5_transient', {
+              html: '<p><img src="/api/v1/mail/messages/msg_m5_transient/inline?cid=pic"></p>',
+              inline_images: [
+                { content_id: 'pic', url: '/api/v1/mail/messages/msg_m5_transient/inline?cid=pic' },
+              ],
+            }),
+          );
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_m5_transient/inline') {
+          return new Response('temporary failure', { status: 503 });
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_m5_perm404/html') {
+          return jsonResponse(
+            makeRawHtmlResource('msg_m5_perm404', {
+              html: '<p><img src="/api/v1/mail/messages/msg_m5_perm404/inline?cid=missing"></p>',
+              inline_images: [
+                { content_id: 'missing', url: '/api/v1/mail/messages/msg_m5_perm404/inline?cid=missing' },
+              ],
+            }),
+          );
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_m5_perm404/inline') {
+          return new Response('not found', { status: 404 });
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_l6_badjson/html') {
+          return new Response('not-valid-json{', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return jsonResponse({ detail: 'Not Found' }, { status: 404 });
+      });
+
+      const transientRes = await h.fetches.fetchMessageHtml({
+        messageId: 'msg_m5_transient',
+        loadRemote: false,
+      });
+      expect(transientRes.hasUnresolvedInlineImages).toBe(true);
+      expect(transientRes.cacheWrite.committed).toBe(false);
+      expect((await h.reader.readSafeHtml('msg_m5_transient'))?.html).toBe('<p>Complete cached M5</p>');
+
+      const permSkipRes = await h.fetches.fetchMessageHtml({
+        messageId: 'msg_m5_perm404',
+        loadRemote: false,
+      });
+      expect(permSkipRes.hasUnresolvedInlineImages).toBe(false);
+      expect(permSkipRes.cacheWrite.committed).toBe(true);
+
+      // L6: 200 response with invalid JSON rethrows original SyntaxError (NOT MailRequestError(200)).
+      let badJsonErr: unknown;
+      try {
+        await h.fetches.fetchMessageHtml({ messageId: 'msg_l6_badjson', loadRemote: false });
+      } catch (err) {
+        badJsonErr = err;
+      }
+      expect(badJsonErr).not.toBeInstanceOf(MailRequestError);
+      expect(badJsonErr).toMatchObject({ name: 'SyntaxError' });
+
+      // L1: Older folder 404 does NOT evict a folder loaded by a newer list fetch.
+      const oldFolder404Token = h.env.core.fences.captureFetchToken();
+      const newFolderOkToken = h.env.core.fences.captureFetchToken();
+      h.setHandler(() =>
+        jsonResponse({
+          items: [makeConvSummary('thr_l1_keep', 'mac_1', '2026-04-13T10:00:00.000Z')],
+          has_more: false,
+          next_cursor: null,
+        }),
+      );
+      await h.fetches.fetchListPage({
+        selection: { kind: 'folder', id: 'mfl_l1' },
+        grouping: true,
+        fenceToken: newFolderOkToken,
+      });
+      h.setHandler(() => jsonResponse({ detail: 'Not Found' }, { status: 404 }));
+      await expect(
+        h.fetches.fetchListPage({
+          selection: { kind: 'folder', id: 'mfl_l1' },
+          grouping: true,
+          fenceToken: oldFolder404Token,
+        }),
+      ).rejects.toMatchObject({ name: 'MailRequestError', status: 404 });
+      expect(await h.reader.readCachedConversation('thr_l1_keep')).not.toBeNull();
+
+      // L7: Partial chunked write that commits chunk 1 and hits disk_full on chunk 2 reports committed: true + skipReason.
+      h.setHandler(() =>
+        jsonResponse({
+          items: [
+            makeConvSummary('thr_l7_1', 'mac_1', '2026-04-13T10:00:00.000Z'),
+            makeConvSummary('thr_l7_2', 'mac_1', '2026-04-13T09:00:00.000Z'),
+          ],
+          has_more: false,
+          next_cursor: null,
+        }),
+      );
+      const nextTxNum = h.env.sqlite.getTransactionCount() + 2;
+      h.env.sqlite.failOnTransactionNumber(nextTxNum, makeSqliteFullError());
+      const partialRes = await h.fetches.fetchListPage({
+        selection: { kind: 'folder', id: 'mfl_l7' },
+        grouping: true,
+        chunkSize: 1,
+      });
+      expect(partialRes.cacheWrite.committed).toBe(true);
+      expect(partialRes.cacheWrite.writtenCount).toBe(1);
+      expect(partialRes.cacheWrite.skipReason).toBe('disk_full');
+      expect(partialRes.cacheWrite.status).toBe('skipped');
+    });
   });
 });

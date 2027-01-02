@@ -88,6 +88,7 @@ import {
   evictMailMessagesTx,
   reconcileMailConversationViewLinksTx,
   reconcileMailMessageViewLinksTx,
+  safeJsonParse,
   saveMailSafeHtmlTx,
   upsertMailConversationsTx,
   upsertMailMessagesTx,
@@ -441,7 +442,7 @@ function toCacheWriteResult(
   }
   const step = persisted.outcome.value;
   return {
-    status: step.committed ? 'committed' : 'skipped',
+    status: step.skipReason ? 'skipped' : step.committed ? 'committed' : 'skipped',
     committed: step.committed,
     ...(step.skipReason ? { skipReason: step.skipReason } : {}),
     writtenCount: step.writtenCount,
@@ -458,6 +459,36 @@ function mailConversationViewReconcileKey(viewId: string): string {
 
 function mailMessageViewReconcileKey(viewId: string): string {
   return `mail:reconcile:view:msg:${viewId}`;
+}
+
+function mailViewDeletedEpochKey(viewId: string): string {
+  return `mail:view:deleted:${viewId}`;
+}
+
+function mailViewListSuccessKey(viewId: string): string {
+  return `mail:list:view:${viewId}`;
+}
+
+function mailFolderListSuccessKey(folderId: string): string {
+  return `mail:list:folder:${folderId}`;
+}
+
+function invokeOnNotFoundSafely(
+  onNotFound: (() => void) | undefined,
+  onBackgroundError: ((error: unknown) => void) | undefined,
+): void {
+  if (!onNotFound) {
+    return;
+  }
+  try {
+    onNotFound();
+  } catch (error) {
+    onBackgroundError?.(error);
+  }
+}
+
+function isTransientInlineImageStatus(status: number): boolean {
+  return status >= 500 || status === 408 || status === 429;
 }
 
 function isMessageHtmlEndpointUrl(rawUrl: string, messageId: string): boolean {
@@ -946,6 +977,114 @@ function buildMessageSummaryUpserts(
   });
 }
 
+function stripActiveViewFromChunk<
+  T extends { readonly viewIds?: readonly string[]; readonly mergeViewIds?: boolean },
+>(chunk: readonly T[], activeViewId: string): T[] {
+  return chunk.map((item) => {
+    if (item.viewIds === undefined) {
+      return item;
+    }
+    const filtered = item.viewIds.filter((id) => id !== activeViewId);
+    if (item.mergeViewIds) {
+      if (filtered.length === 0) {
+        const rest = { ...item };
+        delete (rest as { viewIds?: readonly string[] }).viewIds;
+        delete (rest as { mergeViewIds?: boolean }).mergeViewIds;
+        return rest;
+      }
+      return { ...item, viewIds: filtered };
+    }
+    return { ...item, viewIds: filtered };
+  });
+}
+
+async function clearMailViewLinksOn404(
+  deps: MailFetchDeps,
+  viewId: string,
+  writeToken: FenceToken,
+  expectedGeneration: number,
+  options: MailFetchBaseOptions,
+): Promise<void> {
+  const convKey = mailConversationViewReconcileKey(viewId);
+  const msgKey = mailMessageViewReconcileKey(viewId);
+  const deletedKey = mailViewDeletedEpochKey(viewId);
+  const successKey = mailViewListSuccessKey(viewId);
+
+  await persistMailCacheWriteSafely(
+    deps,
+    false,
+    async (scope) => {
+      const outcome = await scope.runTransaction(async (tx) => {
+        if (deps.writeEpoch.isMetadataStale(successKey, writeToken)) {
+          return { skippedStale: true };
+        }
+        // View 404 means the Mail View itself no longer exists in either mode:
+        // clear both conversation & message link tables without per-item stale filtering.
+        await reconcileMailConversationViewLinksTx(tx, viewId, [], { minLatestAtMs: null });
+        await reconcileMailMessageViewLinksTx(tx, viewId, [], { minDateMs: null });
+        return { skippedStale: false };
+      });
+      if (outcome.ok && !outcome.value.skippedStale) {
+        deps.writeEpoch.recordMetadataCommitted(convKey, writeToken);
+        deps.writeEpoch.recordMetadataCommitted(msgKey, writeToken);
+        deps.writeEpoch.recordMetadataCommitted(deletedKey, writeToken);
+      }
+    },
+    {
+      expectedGeneration,
+      priority: resolveWritePriority(options, 'normal'),
+      diskFullGuard: options.diskFullGuard,
+    },
+  );
+}
+
+async function evictMailFolderOn404(
+  deps: MailFetchDeps,
+  folderId: string,
+  writeToken: FenceToken,
+  expectedGeneration: number,
+  options: MailFetchBaseOptions,
+): Promise<void> {
+  const listSuccessKey = mailFolderListSuccessKey(folderId);
+  if (
+    deps.writeEpoch.isFolderStale(folderId, writeToken) ||
+    deps.writeEpoch.isMetadataStale(listSuccessKey, writeToken)
+  ) {
+    return;
+  }
+  const fenceEpoch = deps.core.fences.fenceId('mail', folderId);
+  await persistMailCacheWriteSafely(
+    deps,
+    false,
+    async (scope) => {
+      const outcome = await scope.runTransaction(
+        async (tx) => {
+          if (
+            deps.writeEpoch.isFolderStale(folderId, fenceEpoch) ||
+            deps.writeEpoch.isMetadataStale(listSuccessKey, writeToken)
+          ) {
+            return { evicted: false };
+          }
+          await evictMailByFolderTx(tx, deps.userId, folderId, {
+            clearSearch: true,
+            clearRecents: true,
+          });
+          return { evicted: true };
+        },
+        { useFtsLane: true },
+      );
+      if (outcome.ok && outcome.value.evicted) {
+        deps.writeEpoch.recordFolderCommitted(folderId, fenceEpoch);
+      }
+    },
+    {
+      expectedGeneration,
+      priority: resolveWritePriority(options, 'normal'),
+      diskFullGuard: options.diskFullGuard,
+    },
+  );
+}
+
 async function runMailListPersistenceInScope(
   deps: MailFetchDeps,
   scope: StoreWriteLaneScope,
@@ -955,6 +1094,7 @@ async function runMailListPersistenceInScope(
         readonly conversations: readonly MailConversationSummary[];
         readonly folderId: string;
         readonly viewId: string;
+        readonly isFirstPage: boolean;
         readonly reconcileViewLinks: boolean;
         readonly minReconcileMs: number | null;
         readonly hasMailViewSummaries: boolean;
@@ -965,6 +1105,7 @@ async function runMailListPersistenceInScope(
         readonly messages: readonly MailMessageSummary[];
         readonly folderId: string;
         readonly viewId: string;
+        readonly isFirstPage: boolean;
         readonly reconcileViewLinks: boolean;
         readonly minReconcileMs: number | null;
         readonly hasMailViewSummaries: boolean;
@@ -983,7 +1124,18 @@ async function runMailListPersistenceInScope(
   let skippedStaleCount = 0;
   let didCommitAnyStep = false;
 
+  const isActiveViewStaleForWrite = (reconcileEpochKey: string): boolean => {
+    if (!input.viewId) {
+      return false;
+    }
+    if (deps.writeEpoch.isMetadataStale(mailViewDeletedEpochKey(input.viewId), writeToken)) {
+      return true;
+    }
+    return input.isFirstPage && deps.writeEpoch.isMetadataStale(reconcileEpochKey, writeToken);
+  };
+
   if (input.mode === 'grouped') {
+    const viewReconcileKey = input.viewId ? mailConversationViewReconcileKey(input.viewId) : '';
     if (input.conversations.length > 0) {
       const bulkItems = buildConversationSummaryUpserts(
         input.conversations,
@@ -998,7 +1150,11 @@ async function runMailListPersistenceInScope(
         items: bulkItems,
         writeChunk: async (tx, chunk) => {
           pendingBulk = null;
-          pendingBulk = await upsertMailConversationsTx(tx, chunk, {
+          const effectiveChunk =
+            input.viewId && isActiveViewStaleForWrite(viewReconcileKey)
+              ? stripActiveViewFromChunk(chunk, input.viewId)
+              : chunk;
+          pendingBulk = await upsertMailConversationsTx(tx, effectiveChunk, {
             fences: deps.core.fences,
             writeEpoch: deps.writeEpoch,
             writeToken,
@@ -1027,7 +1183,7 @@ async function runMailListPersistenceInScope(
       });
       if (!bulkRes.ok) {
         return {
-          committed: false,
+          committed: didCommitAnyStep || writtenCount > 0,
           skipReason: bulkRes.stoppedReason ?? undefined,
           writtenCount,
           skippedFencedCount,
@@ -1064,7 +1220,7 @@ async function runMailListPersistenceInScope(
       });
       if (!ftsRes.ok) {
         return {
-          committed: false,
+          committed: didCommitAnyStep || writtenCount > 0,
           skipReason: ftsRes.stoppedReason ?? undefined,
           writtenCount,
           skippedFencedCount,
@@ -1074,9 +1230,11 @@ async function runMailListPersistenceInScope(
     }
 
     if (input.viewId && input.reconcileViewLinks) {
-      const epochKey = mailConversationViewReconcileKey(input.viewId);
       const reconcileOutcome = await scope.runTransaction(async (tx) => {
-        if (deps.writeEpoch.isMetadataStale(epochKey, writeToken)) {
+        if (
+          deps.writeEpoch.isMetadataStale(viewReconcileKey, writeToken) ||
+          deps.writeEpoch.isMetadataStale(mailViewDeletedEpochKey(input.viewId), writeToken)
+        ) {
           return { skippedStale: true };
         }
         await reconcileMailConversationViewLinksTx(
@@ -1093,7 +1251,7 @@ async function runMailListPersistenceInScope(
       });
       if (!reconcileOutcome.ok) {
         return {
-          committed: false,
+          committed: didCommitAnyStep || writtenCount > 0,
           skipReason: reconcileOutcome.reason,
           writtenCount,
           skippedFencedCount,
@@ -1101,11 +1259,12 @@ async function runMailListPersistenceInScope(
         };
       }
       if (!reconcileOutcome.value.skippedStale) {
-        deps.writeEpoch.recordMetadataCommitted(epochKey, writeToken);
+        deps.writeEpoch.recordMetadataCommitted(viewReconcileKey, writeToken);
         didCommitAnyStep = true;
       }
     }
   } else {
+    const viewReconcileKey = input.viewId ? mailMessageViewReconcileKey(input.viewId) : '';
     if (input.messages.length > 0) {
       const bulkItems = buildMessageSummaryUpserts(
         input.messages,
@@ -1120,7 +1279,11 @@ async function runMailListPersistenceInScope(
         items: bulkItems,
         writeChunk: async (tx, chunk) => {
           pendingBulk = null;
-          pendingBulk = await upsertMailMessagesTx(tx, chunk, {
+          const effectiveChunk =
+            input.viewId && isActiveViewStaleForWrite(viewReconcileKey)
+              ? stripActiveViewFromChunk(chunk, input.viewId)
+              : chunk;
+          pendingBulk = await upsertMailMessagesTx(tx, effectiveChunk, {
             userId: deps.userId,
             fences: deps.core.fences,
             writeEpoch: deps.writeEpoch,
@@ -1153,7 +1316,7 @@ async function runMailListPersistenceInScope(
       });
       if (!bulkRes.ok) {
         return {
-          committed: false,
+          committed: didCommitAnyStep || writtenCount > 0,
           skipReason: bulkRes.stoppedReason ?? undefined,
           writtenCount,
           skippedFencedCount,
@@ -1187,7 +1350,7 @@ async function runMailListPersistenceInScope(
       });
       if (!ftsRes.ok) {
         return {
-          committed: false,
+          committed: didCommitAnyStep || writtenCount > 0,
           skipReason: ftsRes.stoppedReason ?? undefined,
           writtenCount,
           skippedFencedCount,
@@ -1197,9 +1360,11 @@ async function runMailListPersistenceInScope(
     }
 
     if (input.viewId && input.reconcileViewLinks) {
-      const epochKey = mailMessageViewReconcileKey(input.viewId);
       const reconcileOutcome = await scope.runTransaction(async (tx) => {
-        if (deps.writeEpoch.isMetadataStale(epochKey, writeToken)) {
+        if (
+          deps.writeEpoch.isMetadataStale(viewReconcileKey, writeToken) ||
+          deps.writeEpoch.isMetadataStale(mailViewDeletedEpochKey(input.viewId), writeToken)
+        ) {
           return { skippedStale: true };
         }
         await reconcileMailMessageViewLinksTx(
@@ -1216,7 +1381,7 @@ async function runMailListPersistenceInScope(
       });
       if (!reconcileOutcome.ok) {
         return {
-          committed: false,
+          committed: didCommitAnyStep || writtenCount > 0,
           skipReason: reconcileOutcome.reason,
           writtenCount,
           skippedFencedCount,
@@ -1224,7 +1389,7 @@ async function runMailListPersistenceInScope(
         };
       }
       if (!reconcileOutcome.value.skippedStale) {
-        deps.writeEpoch.recordMetadataCommitted(epochKey, writeToken);
+        deps.writeEpoch.recordMetadataCommitted(viewReconcileKey, writeToken);
         didCommitAnyStep = true;
       }
     }
@@ -1319,32 +1484,7 @@ export async function fetchMailListPage(
 
         if (!res.response.ok || !res.data) {
           if (res.response.status === 404) {
-            const epochKey = mailConversationViewReconcileKey(selection.id);
-            await persistMailCacheWriteSafely(
-              deps,
-              false,
-              async (scope) => {
-                const outcome = await scope.runTransaction(async (tx) => {
-                  if (deps.writeEpoch.isMetadataStale(epochKey, writeToken)) {
-                    return { skippedStale: true };
-                  }
-                  await reconcileMailConversationViewLinksTx(tx, selection.id, [], {
-                    minLatestAtMs: null,
-                    writeEpoch: deps.writeEpoch,
-                    writeToken,
-                  });
-                  return { skippedStale: false };
-                });
-                if (outcome.ok && !outcome.value.skippedStale) {
-                  deps.writeEpoch.recordMetadataCommitted(epochKey, writeToken);
-                }
-              },
-              {
-                expectedGeneration,
-                priority: resolveWritePriority(options, 'normal'),
-                diskFullGuard: options.diskFullGuard,
-              },
-            );
+            await clearMailViewLinksOn404(deps, selection.id, writeToken, expectedGeneration, options);
           } else if (res.response.status >= 500) {
             const cachedPage = await readOfflineFallback().catch(() => null);
             if (cachedPage && cachedPage.items.length > 0) {
@@ -1359,6 +1499,7 @@ export async function fetchMailListPage(
           throw toMailRequestError(res, `Could not load Mail View (${res.response.status}).`);
         }
 
+        deps.writeEpoch.recordMetadataCommitted(mailViewListSuccessKey(selection.id), writeToken);
         const latestSeq = extractLatestSeq(res.response);
         const raw = res.data.items ?? [];
         const hasMore = Boolean(res.data.has_more);
@@ -1379,6 +1520,7 @@ export async function fetchMailListPage(
                   conversations: raw,
                   folderId: '',
                   viewId: selection.id,
+                  isFirstPage: !serverCursor,
                   reconcileViewLinks: shouldReconcile,
                   minReconcileMs: minLatestAtMs,
                   hasMailViewSummaries,
@@ -1423,32 +1565,7 @@ export async function fetchMailListPage(
 
       if (!res.response.ok || !res.data) {
         if (res.response.status === 404) {
-          const epochKey = mailMessageViewReconcileKey(selection.id);
-          await persistMailCacheWriteSafely(
-            deps,
-            false,
-            async (scope) => {
-              const outcome = await scope.runTransaction(async (tx) => {
-                if (deps.writeEpoch.isMetadataStale(epochKey, writeToken)) {
-                  return { skippedStale: true };
-                }
-                await reconcileMailMessageViewLinksTx(tx, selection.id, [], {
-                  minDateMs: null,
-                  writeEpoch: deps.writeEpoch,
-                  writeToken,
-                });
-                return { skippedStale: false };
-              });
-              if (outcome.ok && !outcome.value.skippedStale) {
-                deps.writeEpoch.recordMetadataCommitted(epochKey, writeToken);
-              }
-            },
-            {
-              expectedGeneration,
-              priority: resolveWritePriority(options, 'normal'),
-              diskFullGuard: options.diskFullGuard,
-            },
-          );
+          await clearMailViewLinksOn404(deps, selection.id, writeToken, expectedGeneration, options);
         } else if (res.response.status >= 500) {
           const cachedPage = await readOfflineFallback().catch(() => null);
           if (cachedPage && cachedPage.items.length > 0) {
@@ -1463,6 +1580,7 @@ export async function fetchMailListPage(
         throw toMailRequestError(res, `Could not load Mail View (${res.response.status}).`);
       }
 
+      deps.writeEpoch.recordMetadataCommitted(mailViewListSuccessKey(selection.id), writeToken);
       const latestSeq = extractLatestSeq(res.response);
       const raw = res.data.items ?? [];
       const hasMore = Boolean(res.data.has_more);
@@ -1483,6 +1601,7 @@ export async function fetchMailListPage(
                 messages: raw,
                 folderId: '',
                 viewId: selection.id,
+                isFirstPage: !serverCursor,
                 reconcileViewLinks: shouldReconcile,
                 minReconcileMs: minDateMs,
                 hasMailViewSummaries,
@@ -1529,35 +1648,8 @@ export async function fetchMailListPage(
       });
 
       if (!res.response.ok || !res.data) {
-        if (res.response.status === 404 && folderId && !deps.writeEpoch.isFolderStale(folderId, writeToken)) {
-          const fenceEpoch = fences.fenceId('mail', folderId);
-          await persistMailCacheWriteSafely(
-            deps,
-            false,
-            async (scope) => {
-              const outcome = await scope.runTransaction(
-                async (tx) => {
-                  if (deps.writeEpoch.isFolderStale(folderId, fenceEpoch)) {
-                    return { evicted: false };
-                  }
-                  await evictMailByFolderTx(tx, deps.userId, folderId, {
-                    clearSearch: true,
-                    clearRecents: true,
-                  });
-                  return { evicted: true };
-                },
-                { useFtsLane: true },
-              );
-              if (outcome.ok && outcome.value.evicted) {
-                deps.writeEpoch.recordFolderCommitted(folderId, fenceEpoch);
-              }
-            },
-            {
-              expectedGeneration,
-              priority: resolveWritePriority(options, 'normal'),
-              diskFullGuard: options.diskFullGuard,
-            },
-          );
+        if (res.response.status === 404 && folderId) {
+          await evictMailFolderOn404(deps, folderId, writeToken, expectedGeneration, options);
         } else if (res.response.status >= 500) {
           const cachedPage = await readOfflineFallback().catch(() => null);
           if (cachedPage && cachedPage.items.length > 0) {
@@ -1572,6 +1664,9 @@ export async function fetchMailListPage(
         throw toMailRequestError(res, `Could not load conversations (${res.response.status}).`);
       }
 
+      if (folderId) {
+        deps.writeEpoch.recordMetadataCommitted(mailFolderListSuccessKey(folderId), writeToken);
+      }
       const latestSeq = extractLatestSeq(res.response);
       const raw = res.data.items ?? [];
       let cacheWrite = makeEmptyCacheWrite('none');
@@ -1588,6 +1683,7 @@ export async function fetchMailListPage(
                 conversations: raw,
                 folderId,
                 viewId: '',
+                isFirstPage: !serverCursor,
                 reconcileViewLinks: false,
                 minReconcileMs: null,
                 hasMailViewSummaries,
@@ -1632,35 +1728,8 @@ export async function fetchMailListPage(
     });
 
     if (!res.response.ok || !res.data) {
-      if (res.response.status === 404 && folderId && !deps.writeEpoch.isFolderStale(folderId, writeToken)) {
-        const fenceEpoch = fences.fenceId('mail', folderId);
-        await persistMailCacheWriteSafely(
-          deps,
-          false,
-          async (scope) => {
-            const outcome = await scope.runTransaction(
-              async (tx) => {
-                if (deps.writeEpoch.isFolderStale(folderId, fenceEpoch)) {
-                  return { evicted: false };
-                }
-                await evictMailByFolderTx(tx, deps.userId, folderId, {
-                  clearSearch: true,
-                  clearRecents: true,
-                });
-                return { evicted: true };
-              },
-              { useFtsLane: true },
-            );
-            if (outcome.ok && outcome.value.evicted) {
-              deps.writeEpoch.recordFolderCommitted(folderId, fenceEpoch);
-            }
-          },
-          {
-            expectedGeneration,
-            priority: resolveWritePriority(options, 'normal'),
-            diskFullGuard: options.diskFullGuard,
-          },
-        );
+      if (res.response.status === 404 && folderId) {
+        await evictMailFolderOn404(deps, folderId, writeToken, expectedGeneration, options);
       } else if (res.response.status >= 500) {
         const cachedPage = await readOfflineFallback().catch(() => null);
         if (cachedPage && cachedPage.items.length > 0) {
@@ -1675,6 +1744,9 @@ export async function fetchMailListPage(
       throw toMailRequestError(res, `Could not load messages (${res.response.status}).`);
     }
 
+    if (folderId) {
+      deps.writeEpoch.recordMetadataCommitted(mailFolderListSuccessKey(folderId), writeToken);
+    }
     const latestSeq = extractLatestSeq(res.response);
     const raw = res.data.items ?? [];
     let cacheWrite = makeEmptyCacheWrite('none');
@@ -1691,6 +1763,7 @@ export async function fetchMailListPage(
               messages: raw,
               folderId,
               viewId: '',
+              isFirstPage: !serverCursor,
               reconcileViewLinks: false,
               minReconcileMs: null,
               hasMailViewSummaries,
@@ -1741,6 +1814,200 @@ export async function fetchMailListPage(
 // 3. fetchConversation & fetchMessageDetail
 // -----------------------------------------------------------------------------
 
+async function persistMailConversationInStore(
+  deps: MailFetchDeps,
+  conv: MailConversation,
+  cleanThreadId: string,
+  params: {
+    readonly writeToken: FenceToken;
+    readonly expectedGeneration: number;
+    readonly hasMailViewSummaries: boolean;
+    readonly options: FetchMailConversationOptions;
+  },
+): Promise<MailStoreCacheWriteResult> {
+  const { writeToken, expectedGeneration, hasMailViewSummaries, options } = params;
+  const { fences } = deps.core;
+  const convMsgs = conv.messages ?? [];
+  const folderIds = Array.from(
+    new Set(
+      convMsgs
+        .map((m) => m.folder_id)
+        .filter((fid): fid is string => Boolean(fid && fid.trim())),
+    ),
+  );
+  const newestMsg = convMsgs[0];
+  const convViewIds = Array.isArray(conv.views)
+    ? conv.views
+    : hasMailViewSummaries
+      ? []
+      : undefined;
+  const now = options.now ?? new Date().toISOString();
+  const chunkSize = normalizePositiveInt(options.chunkSize, DEFAULT_MAIL_WRITE_CHUNK_SIZE);
+  const targetThreadId = conv.id.trim() || cleanThreadId;
+
+  const convInput: MailCachedConversationInput = {
+    threadId: targetThreadId,
+    accountId: conv.account_id,
+    primaryFolderId: folderIds[0] ?? '',
+    folderIds,
+    mergeFolderIds: false,
+    ...(convViewIds !== undefined ? { viewIds: convViewIds, mergeViewIds: false } : {}),
+    subject: conv.subject,
+    latestAt: newestMsg?.received_at,
+    isRead: convMsgs.length > 0 ? convMsgs.every((m) => m.is_read) : undefined,
+    isFlagged: convMsgs.length > 0 ? convMsgs.some((m) => m.is_flagged) : undefined,
+    detail: conv,
+  };
+
+  const msgInputs: MailCachedMessageInput[] = convMsgs.map((msg) => {
+    const msgViewIds = Array.isArray(msg.views)
+      ? msg.views
+      : hasMailViewSummaries
+        ? []
+        : undefined;
+    return {
+      messageId: msg.id,
+      threadId: msg.thread_id || targetThreadId,
+      accountId: msg.account_id || conv.account_id,
+      folderId: msg.folder_id,
+      dateIso: msg.received_at,
+      isRead: msg.is_read,
+      isFlagged: msg.is_flagged,
+      ...(msgViewIds !== undefined ? { viewIds: msgViewIds, mergeViewIds: false } : {}),
+      summary: msg,
+    };
+  });
+
+  const persisted = await persistMailCacheWriteSafely<InternalWriteStepResult>(
+    deps,
+    options.backgroundCacheWrite,
+    async (scope) => {
+      const convOutcome = await scope.runTransaction(async (tx) => {
+        const res = await upsertMailConversationsTx(tx, [convInput], {
+          fences,
+          writeEpoch: deps.writeEpoch,
+          writeToken,
+          cachedAt: now,
+        });
+        let removedMergedAlias = false;
+        if (
+          res.writtenCount > 0 &&
+          targetThreadId !== cleanThreadId &&
+          !deps.writeEpoch.isThreadStale(cleanThreadId, writeToken)
+        ) {
+          await tx.run('DELETE FROM mail_cached_conversation_folders WHERE thread_id = ?', [
+            cleanThreadId,
+          ]);
+          await tx.run('DELETE FROM mail_cached_conversation_views WHERE thread_id = ?', [
+            cleanThreadId,
+          ]);
+          await tx.run('DELETE FROM mail_cached_conversations WHERE thread_id = ?', [cleanThreadId]);
+          await tx.run("DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?", [
+            cleanThreadId,
+          ]);
+          removedMergedAlias = true;
+        }
+        return { ...res, removedMergedAlias };
+      });
+      if (!convOutcome.ok) {
+        return {
+          committed: false,
+          skipReason: convOutcome.reason,
+          writtenCount: 0,
+          skippedFencedCount: 0,
+          skippedStaleCount: 0,
+        };
+      }
+
+      let writtenCount = convOutcome.value.writtenCount;
+      let skippedFencedCount = convOutcome.value.skippedFencedCount;
+      let skippedStaleCount = convOutcome.value.skippedStaleCount;
+
+      if (convOutcome.value.committedThreadIds.length > 0) {
+        deps.writeEpoch.recordThreadsCommitted(convOutcome.value.committedThreadIds, writeToken);
+        fences.supersedeEntities(
+          'mail',
+          convOutcome.value.committedThreadIds.map((id) => ({ id })),
+          writeToken,
+        );
+      }
+      if (convOutcome.value.removedMergedAlias) {
+        deps.writeEpoch.recordThreadCommitted(cleanThreadId, writeToken);
+      }
+
+      // Skip message chunks if the conversation itself was stale or fenced so
+      // removed messages from an older/fenced response are never resurrected.
+      if (
+        msgInputs.length > 0 &&
+        convOutcome.value.skippedStaleCount === 0 &&
+        convOutcome.value.skippedFencedCount === 0
+      ) {
+        let pendingMsgRes: UpsertMailMessagesTxResult | null = null;
+        const msgChunked = await scope.runChunked({
+          chunkSize,
+          items: msgInputs,
+          writeChunk: async (tx, chunk) => {
+            pendingMsgRes = null;
+            pendingMsgRes = await upsertMailMessagesTx(tx, chunk, {
+              userId: deps.userId,
+              fences,
+              writeEpoch: deps.writeEpoch,
+              writeToken,
+              cachedAt: now,
+            });
+          },
+          onChunkCommitted: () => {
+            const committed = pendingMsgRes;
+            pendingMsgRes = null;
+            if (!committed) {
+              return;
+            }
+            writtenCount += committed.writtenCount;
+            skippedFencedCount += committed.skippedFencedCount;
+            skippedStaleCount += committed.skippedStaleCount;
+            if (committed.committedMessageIds.length > 0) {
+              deps.writeEpoch.recordMessagesCommitted(committed.committedMessageIds, writeToken);
+              fences.supersedeEntities(
+                'mail',
+                committed.committedMessageIds.map((id) => ({ id })),
+                writeToken,
+              );
+            }
+            if (committed.committedSafeHtmlIds.length > 0) {
+              deps.writeEpoch.recordSafeHtmlsCommitted(committed.committedSafeHtmlIds, writeToken);
+            }
+          },
+        });
+
+        if (!msgChunked.ok) {
+          return {
+            committed: writtenCount > 0,
+            skipReason: msgChunked.stoppedReason ?? undefined,
+            writtenCount,
+            skippedFencedCount,
+            skippedStaleCount,
+          };
+        }
+      }
+
+      return {
+        committed: writtenCount > 0,
+        writtenCount,
+        skippedFencedCount,
+        skippedStaleCount,
+      };
+    },
+    {
+      expectedGeneration,
+      priority: resolveWritePriority(options, 'background'),
+      signal: options.signal,
+      diskFullGuard: options.diskFullGuard,
+    },
+  );
+
+  return toCacheWriteResult(persisted);
+}
+
 export async function fetchMailConversation(
   deps: MailFetchDeps,
   options: FetchMailConversationOptions,
@@ -1787,9 +2054,51 @@ export async function fetchMailConversation(
 
     if (!res.response.ok) {
       if (res.response.status === 404) {
-        options.onNotFound?.();
+        let confirmedPermanentlyDeleted = Boolean(options.includeTrash);
+        let trashConversation: MailConversation | null = null;
+        let effectiveLatestSeq = extractLatestSeq(res.response);
+
+        // Server omits Trash/Spam copies unless `include_trash=true` is set.
+        // Confirm before evicting & fencing so a trashed/spammed thread stays
+        // accessible offline in Trash/Spam rather than being wrongly evicted.
+        if (!options.includeTrash) {
+          try {
+            const confirmRes = await apiClient.GET('/api/v1/mail/conversations/{id}', {
+              signal: options.signal,
+              params: {
+                path: { id: cleanThreadId },
+                query: { include_trash: true },
+              },
+            });
+            const confirmSeq = extractLatestSeq(confirmRes.response);
+            if (confirmSeq !== null) {
+              effectiveLatestSeq = confirmSeq;
+            }
+            if (confirmRes.response.status === 404) {
+              confirmedPermanentlyDeleted = true;
+            } else if (confirmRes.response.ok && confirmRes.data) {
+              trashConversation = confirmRes.data;
+            }
+          } catch (confirmErr) {
+            if (isAbortError(confirmErr) || options.signal?.aborted) {
+              throw confirmErr;
+            }
+            // Cannot confirm deletion on transient error; skip eviction & fencing.
+          }
+        }
+
         let cacheWrite = makeEmptyCacheWrite('none');
-        if (!deps.writeEpoch.isThreadStale(cleanThreadId, writeToken)) {
+        if (trashConversation && options.persist !== false) {
+          cacheWrite = await persistMailConversationInStore(deps, trashConversation, cleanThreadId, {
+            writeToken,
+            expectedGeneration,
+            hasMailViewSummaries,
+            options,
+          });
+        } else if (
+          confirmedPermanentlyDeleted &&
+          !deps.writeEpoch.isThreadStale(cleanThreadId, writeToken)
+        ) {
           // Synchronously fence `'mail'` BEFORE awaiting atomic eviction so any
           // concurrent in-flight fetch/safe-HTML save captured prior to this 404
           // cannot resurrect the deleted thread or its messages.
@@ -1857,9 +2166,14 @@ export async function fetchMailConversation(
           );
           cacheWrite = toCacheWriteResult(persisted);
         }
+
+        // Invoke `onNotFound` strictly after fencing/eviction with errors isolated
+        // so a throwing UI callback can never skip eviction or return stale cache.
+        invokeOnNotFoundSafely(options.onNotFound, deps.onBackgroundError);
+
         return {
           conversation: null,
-          latestSeq: extractLatestSeq(res.response),
+          latestSeq: effectiveLatestSeq,
           fromCache: false,
           notFound: true,
           status: 404,
@@ -1894,161 +2208,12 @@ export async function fetchMailConversation(
     let cacheWrite = makeEmptyCacheWrite('none');
 
     if (conv && options.persist !== false) {
-      const convMsgs = conv.messages ?? [];
-      const folderIds = Array.from(
-        new Set(
-          convMsgs
-            .map((m) => m.folder_id)
-            .filter((fid): fid is string => Boolean(fid && fid.trim())),
-        ),
-      );
-      const newestMsg = convMsgs[0];
-      const convViewIds = Array.isArray(conv.views)
-        ? conv.views
-        : hasMailViewSummaries
-          ? []
-          : undefined;
-      const now = options.now ?? new Date().toISOString();
-      const chunkSize = normalizePositiveInt(options.chunkSize, DEFAULT_MAIL_WRITE_CHUNK_SIZE);
-
-      const convInput: MailCachedConversationInput = {
-        threadId: conv.id.trim() || cleanThreadId,
-        accountId: conv.account_id,
-        primaryFolderId: folderIds[0] ?? '',
-        folderIds,
-        mergeFolderIds: false,
-        ...(convViewIds !== undefined ? { viewIds: convViewIds, mergeViewIds: false } : {}),
-        subject: conv.subject,
-        latestAt: newestMsg?.received_at,
-        isRead: convMsgs.length > 0 ? convMsgs.every((m) => m.is_read) : undefined,
-        isFlagged: convMsgs.length > 0 ? convMsgs.some((m) => m.is_flagged) : undefined,
-        detail: conv,
-      };
-
-      const msgInputs: MailCachedMessageInput[] = convMsgs.map((msg) => {
-        const msgViewIds = Array.isArray(msg.views)
-          ? msg.views
-          : hasMailViewSummaries
-            ? []
-            : undefined;
-        return {
-          messageId: msg.id,
-          threadId: msg.thread_id || conv.id,
-          accountId: msg.account_id || conv.account_id,
-          folderId: msg.folder_id,
-          dateIso: msg.received_at,
-          isRead: msg.is_read,
-          isFlagged: msg.is_flagged,
-          ...(msgViewIds !== undefined ? { viewIds: msgViewIds, mergeViewIds: false } : {}),
-          summary: msg,
-        };
+      cacheWrite = await persistMailConversationInStore(deps, conv, cleanThreadId, {
+        writeToken,
+        expectedGeneration,
+        hasMailViewSummaries,
+        options,
       });
-
-      const persisted = await persistMailCacheWriteSafely<InternalWriteStepResult>(
-        deps,
-        options.backgroundCacheWrite,
-        async (scope) => {
-          const convOutcome = await scope.runTransaction((tx) =>
-            upsertMailConversationsTx(tx, [convInput], {
-              fences,
-              writeEpoch: deps.writeEpoch,
-              writeToken,
-              cachedAt: now,
-            }),
-          );
-          if (!convOutcome.ok) {
-            return {
-              committed: false,
-              skipReason: convOutcome.reason,
-              writtenCount: 0,
-              skippedFencedCount: 0,
-              skippedStaleCount: 0,
-            };
-          }
-
-          let writtenCount = convOutcome.value.writtenCount;
-          let skippedFencedCount = convOutcome.value.skippedFencedCount;
-          let skippedStaleCount = convOutcome.value.skippedStaleCount;
-
-          if (convOutcome.value.committedThreadIds.length > 0) {
-            deps.writeEpoch.recordThreadsCommitted(convOutcome.value.committedThreadIds, writeToken);
-            fences.supersedeEntities(
-              'mail',
-              convOutcome.value.committedThreadIds.map((id) => ({ id })),
-              writeToken,
-            );
-          }
-
-          if (msgInputs.length > 0) {
-            let pendingMsgRes: UpsertMailMessagesTxResult | null = null;
-            const msgChunked = await scope.runChunked({
-              chunkSize,
-              items: msgInputs,
-              writeChunk: async (tx, chunk) => {
-                pendingMsgRes = null;
-                pendingMsgRes = await upsertMailMessagesTx(tx, chunk, {
-                  userId: deps.userId,
-                  fences,
-                  writeEpoch: deps.writeEpoch,
-                  writeToken,
-                  cachedAt: now,
-                });
-              },
-              onChunkCommitted: () => {
-                const committed = pendingMsgRes;
-                pendingMsgRes = null;
-                if (!committed) {
-                  return;
-                }
-                writtenCount += committed.writtenCount;
-                skippedFencedCount += committed.skippedFencedCount;
-                skippedStaleCount += committed.skippedStaleCount;
-                if (committed.committedMessageIds.length > 0) {
-                  deps.writeEpoch.recordMessagesCommitted(
-                    committed.committedMessageIds,
-                    writeToken,
-                  );
-                  fences.supersedeEntities(
-                    'mail',
-                    committed.committedMessageIds.map((id) => ({ id })),
-                    writeToken,
-                  );
-                }
-                if (committed.committedSafeHtmlIds.length > 0) {
-                  deps.writeEpoch.recordSafeHtmlsCommitted(
-                    committed.committedSafeHtmlIds,
-                    writeToken,
-                  );
-                }
-              },
-            });
-
-            if (!msgChunked.ok) {
-              return {
-                committed: false,
-                skipReason: msgChunked.stoppedReason ?? undefined,
-                writtenCount,
-                skippedFencedCount,
-                skippedStaleCount,
-              };
-            }
-          }
-
-          return {
-            committed: writtenCount > 0,
-            writtenCount,
-            skippedFencedCount,
-            skippedStaleCount,
-          };
-        },
-        {
-          expectedGeneration,
-          priority: resolveWritePriority(options, 'background'),
-          signal: options.signal,
-          diskFullGuard: options.diskFullGuard,
-        },
-      );
-      cacheWrite = toCacheWriteResult(persisted);
     }
 
     return {
@@ -2120,7 +2285,6 @@ export async function fetchMailMessageDetail(
 
     if (!res.response.ok) {
       if (res.response.status === 404) {
-        options.onNotFound?.();
         let cacheWrite = makeEmptyCacheWrite('none');
         if (!deps.writeEpoch.isMessageStale(cleanMessageId, writeToken)) {
           // Synchronously fence `'mail'` BEFORE awaiting atomic eviction so any
@@ -2135,10 +2299,62 @@ export async function fetchMailMessageDetail(
                   if (deps.writeEpoch.isMessageStale(cleanMessageId, fenceEpoch)) {
                     return { skippedStale: true };
                   }
+                  const msgRow = await tx.getFirst<{ readonly thread_id: string }>(
+                    'SELECT thread_id FROM mail_cached_messages WHERE message_id = ?',
+                    [cleanMessageId],
+                  );
+                  const searchRow = msgRow
+                    ? null
+                    : await tx.getFirst<{ readonly thread_id: string }>(
+                        'SELECT thread_id FROM mail_search_items WHERE message_id = ?',
+                        [cleanMessageId],
+                      );
+                  const parentThreadId = (msgRow?.thread_id ?? searchRow?.thread_id ?? '').trim();
+
                   await evictMailMessagesTx(tx, deps.userId, [cleanMessageId], {
                     clearSearch: true,
                     clearRecents: true,
                   });
+
+                  // Prune the evicted message from `mail_cached_conversations.detail_json`
+                  // so offline conversation reads never return the deleted message.
+                  if (parentThreadId) {
+                    const convRow = await tx.getFirst<{ readonly detail_json: string | null }>(
+                      'SELECT detail_json FROM mail_cached_conversations WHERE thread_id = ?',
+                      [parentThreadId],
+                    );
+                    const parsedDetail = safeJsonParse<Record<string, unknown>>(
+                      convRow?.detail_json,
+                    );
+                    if (
+                      parsedDetail &&
+                      typeof parsedDetail === 'object' &&
+                      Array.isArray(parsedDetail.messages)
+                    ) {
+                      const beforeCount = parsedDetail.messages.length;
+                      const remaining = parsedDetail.messages.filter((entry) => {
+                        if (typeof entry === 'string') {
+                          return entry.trim() !== cleanMessageId;
+                        }
+                        if (entry && typeof entry === 'object' && 'id' in entry) {
+                          const entryId = (entry as { readonly id?: unknown }).id;
+                          return typeof entryId !== 'string' || entryId.trim() !== cleanMessageId;
+                        }
+                        return true;
+                      });
+                      if (remaining.length !== beforeCount) {
+                        const nextDetailJson =
+                          remaining.length > 0
+                            ? JSON.stringify({ ...parsedDetail, messages: remaining })
+                            : null;
+                        await tx.run(
+                          'UPDATE mail_cached_conversations SET detail_json = ? WHERE thread_id = ?',
+                          [nextDetailJson, parentThreadId],
+                        );
+                      }
+                    }
+                  }
+
                   return { skippedStale: false };
                 },
                 { useFtsLane: true },
@@ -2177,6 +2393,7 @@ export async function fetchMailMessageDetail(
           );
           cacheWrite = toCacheWriteResult(persisted);
         }
+        invokeOnNotFoundSafely(options.onNotFound, deps.onBackgroundError);
         return {
           message: null,
           latestSeq: extractLatestSeq(res.response),
@@ -2368,6 +2585,47 @@ export async function fetchMailMessageHtml(
   const transport = deps.httpTransport;
   const resolvedInstanceUrl = transport?.instanceUrl?.trim() || 'https://outpost.local';
 
+  // Snapshot parent IDs from SQLite BEFORE network I/O when omitted by caller so
+  // a concurrent folder/account/thread eviction that deletes the message row while
+  // HTML is in flight still trips parent-aware `'mail'` fencing on save (no orphan
+  // `mail:html:*` leaks).
+  let resolvedThreadId = options.threadId?.trim() || null;
+  let resolvedFolderId = options.folderId?.trim() || null;
+  let resolvedAccountId = options.accountId?.trim() || null;
+  if (
+    !loadRemote &&
+    options.persist !== false &&
+    (!resolvedThreadId || !resolvedFolderId || !resolvedAccountId)
+  ) {
+    const knownParents = await deps.core.cache
+      .withDatabase(async (db) => {
+        const msgRow = await db.getFirst<{
+          readonly thread_id: string;
+          readonly account_id: string;
+          readonly folder_id: string;
+        }>(
+          'SELECT thread_id, account_id, folder_id FROM mail_cached_messages WHERE message_id = ?',
+          [cleanMessageId],
+        );
+        if (msgRow) {
+          return msgRow;
+        }
+        return db.getFirst<{
+          readonly thread_id: string;
+          readonly account_id: string;
+          readonly folder_id: string;
+        }>('SELECT thread_id, account_id, folder_id FROM mail_search_items WHERE message_id = ?', [
+          cleanMessageId,
+        ]);
+      })
+      .catch(() => null);
+    if (knownParents) {
+      resolvedThreadId = resolvedThreadId || knownParents.thread_id.trim() || null;
+      resolvedFolderId = resolvedFolderId || knownParents.folder_id.trim() || null;
+      resolvedAccountId = resolvedAccountId || knownParents.account_id.trim() || null;
+    }
+  }
+
   let prepared: PreparedMailHtml | null = null;
   let latestSeq: string | null = null;
   let hasUnresolvedInlineImages = false;
@@ -2379,18 +2637,30 @@ export async function fetchMailMessageHtml(
     if (accessToken) {
       let htmlResponseStatus: number | null = null;
       let htmlLatestSeq: string | null = null;
+      let hasTransientInlineImageFailure = false;
 
       const observingFetch: typeof fetch = async (input, init) => {
-        const response = await transport.fetchImpl(input, init);
         const rawUrl =
           typeof input === 'string'
             ? input
             : input instanceof URL
               ? input.toString()
               : input.url;
-        if (htmlResponseStatus === null && isMessageHtmlEndpointUrl(rawUrl, cleanMessageId)) {
+        const isHtmlEndpoint = isMessageHtmlEndpointUrl(rawUrl, cleanMessageId);
+        let response: Response;
+        try {
+          response = await transport.fetchImpl(input, init);
+        } catch (fetchErr) {
+          if (!isHtmlEndpoint && !options.signal?.aborted && !isAbortError(fetchErr)) {
+            hasTransientInlineImageFailure = true;
+          }
+          throw fetchErr;
+        }
+        if (htmlResponseStatus === null && isHtmlEndpoint) {
           htmlResponseStatus = response.status;
           htmlLatestSeq = extractLatestSeq(response);
+        } else if (!isHtmlEndpoint && isTransientInlineImageStatus(response.status)) {
+          hasTransientInlineImageFailure = true;
         }
         return response;
       };
@@ -2410,6 +2680,9 @@ export async function fetchMailMessageHtml(
           fetchImpl: observingFetch,
         });
         latestSeq = htmlLatestSeq;
+        if (hasTransientInlineImageFailure) {
+          hasUnresolvedInlineImages = true;
+        }
       } catch (error) {
         if (isAbortError(error) || options.signal?.aborted) {
           throw error;
@@ -2427,10 +2700,14 @@ export async function fetchMailMessageHtml(
           };
         }
         if (htmlResponseStatus !== null) {
-          throw new MailRequestError(
-            htmlResponseStatus,
-            `Failed to fetch message HTML (${htmlResponseStatus}).`,
-          );
+          if (htmlResponseStatus < 200 || htmlResponseStatus >= 300) {
+            throw new MailRequestError(
+              htmlResponseStatus,
+              `Failed to fetch message HTML (${htmlResponseStatus}).`,
+            );
+          }
+          // Preserve original JSON parse / pipeline errors on 2xx responses.
+          throw error;
         }
         // Transport failed before obtaining an HTTP response — fall through to `apiClient`.
         prepared = null;
@@ -2542,9 +2819,9 @@ export async function fetchMailMessageHtml(
           writeEpoch: deps.writeEpoch,
           writeToken,
           cachedAt: now,
-          threadId: options.threadId,
-          folderId: options.folderId,
-          accountId: options.accountId,
+          threadId: resolvedThreadId,
+          folderId: resolvedFolderId,
+          accountId: resolvedAccountId,
         }),
       );
 
