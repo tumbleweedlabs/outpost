@@ -6,7 +6,11 @@ import {
   createSyncReconcileCoordinator,
   type SyncReconcileCoordinator,
 } from '../core/reconcile-coordinator';
-import { createStoreCoreTestContext, type StoreCoreTestContext } from '../core/test-harness';
+import {
+  createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
+  type StoreCoreTestContext,
+} from '../core/test-harness';
 import { createDriveReadThroughStore } from '../drive/drive-store';
 import { readNoteForLinkLookupFromStore, readNoteFromStore } from './notes-reads';
 import {
@@ -1082,9 +1086,9 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
       fences: env.core.fences,
       onDiskFull: (err) => env.diskFullErrors.push(err),
       teardownSignal: env.teardownAbortController.signal,
-      storeDelegates: {
+      storeDelegates: createStrictSyncReconcileStoreDelegates({
         notes: ops.reconcileSyncChanges,
-      },
+      }),
     });
   });
 
@@ -1197,12 +1201,12 @@ describe('Notes store Phase 1 sync-reconciliation delegate: reconcileSyncChanges
       queue: env.core.queue,
       fences: env.core.fences,
       onDiskFull: (err) => env.diskFullErrors.push(err),
-      storeDelegates: {
+      storeDelegates: createStrictSyncReconcileStoreDelegates({
         notes: rbOps.reconcileSyncChanges,
         tasks: async () => {
           throw new Error('SQLITE_FULL: simulated mid-chunk failure');
         },
-      },
+      }),
     });
     const rbRes = await rbCoordinator.reconcileSyncChanges([
       {

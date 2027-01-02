@@ -4,7 +4,11 @@ import {
   createSyncReconcileCoordinator,
   type SyncReconcileCoordinator,
 } from '../core/reconcile-coordinator';
-import { createStoreCoreTestContext, type StoreCoreTestContext } from '../core/test-harness';
+import {
+  createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
+  type StoreCoreTestContext,
+} from '../core/test-harness';
 import { DEFAULT_TOMBSTONE_FENCE_MAX_ENTRIES } from '../core/tombstone-fence';
 import type { StoreSyncChange } from '../core/types';
 import { createMailSyncReconcileDelegate } from './mail-reconcile';
@@ -64,9 +68,9 @@ async function createMailReconcileFixture(options?: {
     onDiskFull: harness.ctx.onDiskFull,
     teardownSignal: harness.ctx.teardownSignal,
     defaultChunkSize: options?.defaultChunkSize,
-    storeDelegates: {
+    storeDelegates: createStrictSyncReconcileStoreDelegates({
       mail: mailDelegate,
-    },
+    }),
   });
 
   return { harness, writeEpoch, writer, searchIndexer, coordinator };
@@ -909,9 +913,7 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
         )
       ).map((r) => r.message_id),
       search: (
-        await db.getAll<{ readonly message_id: string }>(
-          'SELECT message_id FROM mail_search_items',
-        )
+        await db.getAll<{ readonly message_id: string }>('SELECT message_id FROM mail_search_items')
       ).map((r) => r.message_id),
       convFolders: (
         await db.getAll<{ readonly thread_id: string }>(
@@ -1111,9 +1113,9 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
 
     // Fence table has ONLY 2 entries (`msg_unrelated_fenced` + `fld_deleted`) — zero overflow!
     expect(harness.core.fences.sizeForApp('mail')).toBe(2);
-    expect(harness.core.fences.isIdFenced('mail', 'msg_unrelated_fenced', preUnrelatedFenceToken)).toBe(
-      true,
-    );
+    expect(
+      harness.core.fences.isIdFenced('mail', 'msg_unrelated_fenced', preUnrelatedFenceToken),
+    ).toBe(true);
     expect(harness.core.fences.isIdFenced('mail', 'fld_deleted', preDeleteToken)).toBe(true);
 
     // Write-epoch table recorded ONLY the folder epoch — zero per-message/thread LRU overflow!
@@ -1152,13 +1154,18 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
     expect(multiConv?.primary_folder_id).toBe('fld_keep');
     expect(JSON.parse(multiConv?.folder_ids_json ?? '[]')).toEqual(['fld_keep']);
     expect(JSON.parse(multiConv?.summary_json ?? '{}')).toMatchObject({ message_count: 1 });
-    const patchedMultiDetail = JSON.parse(multiConv?.detail_json ?? '{}') as Record<string, unknown>;
+    const patchedMultiDetail = JSON.parse(multiConv?.detail_json ?? '{}') as Record<
+      string,
+      unknown
+    >;
     expect(patchedMultiDetail.views).toBeUndefined();
     expect(patchedMultiDetail.messages).toEqual([{ id: 'msg_multi_keep', folder_id: 'fld_keep' }]);
 
     // Legacy HTML cleaned for deleted folder messages (including detail-only and search-only),
     // preserved for `msg_multi_keep` in `fld_keep`.
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_single_bulk'))).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_single_bulk')),
+    ).toBeNull();
     expect(
       await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_single_detail_only')),
     ).toBeNull();
@@ -1172,14 +1179,10 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
 
     // Remaining messages, search rows, and recents belong strictly to `fld_keep`.
     const remainingMsgs = await harness.cache.withDatabase((db) =>
-      db.getAll<{ readonly message_id: string }>(
-        'SELECT message_id FROM mail_cached_messages',
-      ),
+      db.getAll<{ readonly message_id: string }>('SELECT message_id FROM mail_cached_messages'),
     );
     const remainingSearch = await harness.cache.withDatabase((db) =>
-      db.getAll<{ readonly message_id: string }>(
-        'SELECT message_id FROM mail_search_items',
-      ),
+      db.getAll<{ readonly message_id: string }>('SELECT message_id FROM mail_search_items'),
     );
     const remainingRecents = await harness.cache.withDatabase((db) =>
       db.getAll<{ readonly item_id: string }>(
@@ -1352,9 +1355,9 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
 
     // Fence table has ONLY 2 entries (`msg_existing_fence` + `acc_deleted`) — zero overflow!
     expect(harness.core.fences.sizeForApp('mail')).toBe(2);
-    expect(harness.core.fences.isIdFenced('mail', 'msg_existing_fence', preExistingFenceToken)).toBe(
-      true,
-    );
+    expect(
+      harness.core.fences.isIdFenced('mail', 'msg_existing_fence', preExistingFenceToken),
+    ).toBe(true);
     expect(harness.core.fences.isIdFenced('mail', 'acc_deleted', preDeleteToken)).toBe(true);
 
     // Write-epoch table recorded ONLY the account epoch!
@@ -1393,9 +1396,7 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
         )
       ).map((r) => r.message_id),
       search: (
-        await db.getAll<{ readonly message_id: string }>(
-          'SELECT message_id FROM mail_search_items',
-        )
+        await db.getAll<{ readonly message_id: string }>('SELECT message_id FROM mail_search_items')
       ).map((r) => r.message_id),
       recents: (
         await db.getAll<{ readonly item_id: string }>(
@@ -1608,16 +1609,76 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
     // Chunk 3 (seq 7-9): final msg delete for thr_final_msg, folder delete for fld_evict, account delete for acc_evict
     // Chunk 4 (seq 10): conversation delete for thr_conv_evict
     const res = await coordinator.reconcileSyncChanges([
-      { seq: 1, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_fm_1', op: 'delete' },
-      { seq: 2, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_fe_1', op: 'delete' },
-      { seq: 3, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_ae_1', op: 'delete' },
-      { seq: 4, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_ce_1', op: 'delete' },
-      { seq: 5, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_sv_1', op: 'delete' },
-      { seq: 6, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_mo_1', op: 'delete' },
-      { seq: 7, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_fm_2', op: 'delete' },
-      { seq: 8, pillar: 'mail', resource_type: 'mail_folder', resource_id: 'fld_evict', op: 'delete' },
-      { seq: 9, pillar: 'mail', resource_type: 'mail_account', resource_id: 'acc_evict', op: 'delete' },
-      { seq: 10, pillar: 'mail', resource_type: 'mail_conversation', resource_id: 'thr_conv_evict', op: 'delete' },
+      {
+        seq: 1,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_fm_1',
+        op: 'delete',
+      },
+      {
+        seq: 2,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_fe_1',
+        op: 'delete',
+      },
+      {
+        seq: 3,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_ae_1',
+        op: 'delete',
+      },
+      {
+        seq: 4,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_ce_1',
+        op: 'delete',
+      },
+      {
+        seq: 5,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_sv_1',
+        op: 'delete',
+      },
+      {
+        seq: 6,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_mo_1',
+        op: 'delete',
+      },
+      {
+        seq: 7,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_fm_2',
+        op: 'delete',
+      },
+      {
+        seq: 8,
+        pillar: 'mail',
+        resource_type: 'mail_folder',
+        resource_id: 'fld_evict',
+        op: 'delete',
+      },
+      {
+        seq: 9,
+        pillar: 'mail',
+        resource_type: 'mail_account',
+        resource_id: 'acc_evict',
+        op: 'delete',
+      },
+      {
+        seq: 10,
+        pillar: 'mail',
+        resource_type: 'mail_conversation',
+        resource_id: 'thr_conv_evict',
+        op: 'delete',
+      },
     ]);
 
     expect(res).toMatchObject({
@@ -1668,7 +1729,13 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
     harness.sqlite.failOnTransactionNumber(nextTx, makeSqliteFullError());
 
     const res = await coordinator.reconcileSyncChanges([
-      { seq: 1, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_rb_1', op: 'delete' },
+      {
+        seq: 1,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_rb_1',
+        op: 'delete',
+      },
       { seq: 2, pillar: 'mail', resource_type: 'mail_folder', resource_id: 'fld_rb', op: 'delete' },
     ]);
 
@@ -1699,14 +1766,14 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
       onDiskFull: harness.ctx.onDiskFull,
       teardownSignal: harness.ctx.teardownSignal,
       defaultChunkSize: 2,
-      storeDelegates: {
+      storeDelegates: createStrictSyncReconcileStoreDelegates({
         mail: async (change, ctx) => {
           if (change.resource_id === 'acc_mid_rb') {
             throw makeSqliteFullError();
           }
           return realMailDelegate(change, ctx);
         },
-      },
+      }),
     });
 
     await writer.upsertConversations([
@@ -2153,7 +2220,13 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
     ]);
 
     const res = await coordinator.reconcileSyncChanges([
-      { seq: 1, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_f1', op: 'delete' },
+      {
+        seq: 1,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_f1',
+        op: 'delete',
+      },
       { seq: 2, pillar: 'mail', resource_type: 'mail_folder', resource_id: 'fld_f', op: 'delete' },
     ]);
 

@@ -15,6 +15,7 @@ import {
 import {
   createDeferred,
   createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
   type StoreCoreTestContext,
 } from '../core/test-harness';
 import { createOfflineSearchStore } from '../search';
@@ -1421,9 +1422,9 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         queue: recCore.queue,
         fences: recCore.fences,
         onDiskFull: recCore.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       try {
@@ -1519,9 +1520,9 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       const subPromotedSameEtag = makeTask({
@@ -1697,9 +1698,9 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       const tMismatch = makeTask({
@@ -1772,9 +1773,9 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       const stages: TaskColumnResource[] = [
@@ -1967,9 +1968,9 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           tasks: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       const task = makeTask({ id: 'tsk_df', task_number: 110, ref: 'T-110', title: 'Disk Full' });

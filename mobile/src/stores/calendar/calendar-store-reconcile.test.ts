@@ -19,6 +19,7 @@ import {
 import {
   createDeferred,
   createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
   flushMicrotasks,
   type StoreCoreTestContext,
 } from '../core/test-harness';
@@ -1127,9 +1128,9 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         queue: recCore.queue,
         fences: recCore.fences,
         onDiskFull: recCore.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       try {
@@ -1282,9 +1283,9 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       // Seed calendars in legacy format to verify cache_values pruning handles legacy too.
@@ -1505,9 +1506,9 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       await env.cache.setValue(CALENDAR_CACHED_CALENDARS_KEY, {
@@ -1669,9 +1670,9 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       // 1. In-flight fetchEventDetail overtaken by cache.rebuild()
@@ -1836,9 +1837,9 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         fences: recCore.fences,
         onDiskFull: recCore.onDiskFull,
         teardownSignal: env.ctx.teardownSignal,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       // Start an active `stores.calendar` SQLite transaction and pause mid-transaction.
@@ -1936,9 +1937,9 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       const events: string[] = [];
@@ -2055,9 +2056,9 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         queue: env.core.queue,
         fences: env.core.fences,
         onDiskFull: env.core.onDiskFull,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
-        },
+        }),
       });
 
       const diskFullErr = Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
@@ -2212,9 +2213,9 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
           fences: env.core.fences,
           onDiskFull: env.core.onDiskFull,
           teardownSignal: env.ctx.teardownSignal,
-          storeDelegates: {
+          storeDelegates: createStrictSyncReconcileStoreDelegates({
             calendar: store.reconcileSyncChanges,
-          },
+          }),
         });
         return { env, store, search, coordinator };
       };

@@ -15,6 +15,7 @@ import {
 import {
   createDeferred,
   createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
   type StoreCoreTestContext,
 } from '../core/test-harness';
 import { createNotesReadThroughStore, type NotesReadThroughStore } from '../notes';
@@ -154,14 +155,14 @@ async function createDrivePrefetchHarness(options?: {
     fences: env.core.fences,
     onDiskFull: env.ctx.onDiskFull,
     teardownSignal: env.core.teardownSignal,
-    storeDelegates: {
+    storeDelegates: createStrictSyncReconcileStoreDelegates({
       drive: async (change, context) => {
         if (!driveStoreRef) {
           return;
         }
         return driveStoreRef.reconcileSyncChanges(change, context);
       },
-    },
+    }),
   });
 
   const wireHooks = options?.wireCoordinatorHooks !== false;

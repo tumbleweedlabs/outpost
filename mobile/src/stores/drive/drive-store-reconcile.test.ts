@@ -7,7 +7,11 @@ import type { SqliteDatabase, SqliteDatabaseDriver } from '../../storage/types';
 import { createStoreCoreBundle, type FenceToken } from '../core';
 import { createSyncReconcileCoordinator } from '../core/reconcile-coordinator';
 import type { StoreSyncChange } from '../core/types';
-import { createStoreCoreTestContext, type StoreCoreTestContext } from '../core/test-harness';
+import {
+  createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
+  type StoreCoreTestContext,
+} from '../core/test-harness';
 import {
   createDriveProjectionOperations,
   createDriveReadThroughStore,
@@ -2155,9 +2159,9 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
         fences: h.env.core.fences,
         onDiskFull: (err) => h.env.diskFullErrors.push(err),
         teardownSignal: h.env.teardownAbortController.signal,
-        storeDelegates: {
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
           drive: createDriveSyncReconcileDelegate(),
-        },
+        }),
         onDriveTombstones: (ids) => {
           tombstones.push([...ids]);
         },
