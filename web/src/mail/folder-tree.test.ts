@@ -327,4 +327,84 @@ describe('ancestorIDs and buildFolderTree', () => {
     ];
     expect([...ancestorIDs(cyclic, 'fld_a')]).toEqual(['fld_b', 'fld_a']);
   });
+
+  it('nests flat-namespace custom root folders visually under Inbox sorted A-Z while keeping role folders at root', () => {
+    const flatFolders: MailFolder[] = [
+      makeFolder({ id: 'fld_trash', imap_name: '[Gmail]/Trash', display_name: 'Trash', role: 'trash', parent_id: 'fld_gmail' }),
+      makeFolder({ id: 'fld_gmail', imap_name: '[Gmail]', display_name: '[Gmail]', selectable: false }),
+      makeFolder({ id: 'fld_sent', imap_name: '[Gmail]/Sent Mail', display_name: 'Sent Mail', role: 'sent', parent_id: 'fld_gmail' }),
+      makeFolder({ id: 'fld_inbox', imap_name: 'INBOX', display_name: 'INBOX', role: 'inbox' }),
+      makeFolder({ id: 'fld_drafts', imap_name: '[Gmail]/Drafts', display_name: 'Drafts', role: 'drafts', parent_id: 'fld_gmail' }),
+      makeFolder({ id: 'fld_archive', imap_name: '[Gmail]/All Mail', display_name: 'All Mail', role: 'archive', parent_id: 'fld_gmail' }),
+      makeFolder({ id: 'fld_spam', imap_name: '[Gmail]/Spam', display_name: 'Spam', role: 'spam', parent_id: 'fld_gmail' }),
+      makeFolder({ id: 'fld_snoozed', imap_name: 'Snoozed', display_name: 'Snoozed', role: 'snoozed' }),
+      makeFolder({ id: 'fld_projects', imap_name: 'Projects', display_name: 'Projects' }),
+      makeFolder({ id: 'fld_events', imap_name: 'Events', display_name: 'Events' }),
+      makeFolder({ id: 'fld_events_2026', imap_name: 'Events/2026', display_name: '2026', parent_id: 'fld_events' }),
+      makeFolder({ id: 'fld_events_2025', imap_name: 'Events/2025', display_name: '2025', parent_id: 'fld_events' }),
+      makeFolder({ id: 'fld_bills', imap_name: 'bills', display_name: 'bills' }),
+    ];
+
+    const tree = buildFolderTree(flatFolders);
+    // Built-in role folders stay at root in fixed role order; empty [Gmail] container is pruned.
+    expect(tree.map((node) => node.folder.role)).toEqual([
+      'inbox',
+      'snoozed',
+      'drafts',
+      'sent',
+      'archive',
+      'spam',
+      'trash',
+    ]);
+
+    // All top-level custom folders attach visually under Inbox, sorted A-Z at every level.
+    const inboxNode = tree[0]!;
+    expect(inboxNode.children.map((node) => node.folder.display_name)).toEqual([
+      'bills',
+      'Events',
+      'Projects',
+    ]);
+    const eventsNode = inboxNode.children.find((node) => node.folder.id === 'fld_events');
+    expect(eventsNode?.children.map((node) => node.folder.display_name)).toEqual(['2025', '2026']);
+
+    // Selecting flat custom folders and their subfolders auto-expands Inbox and intermediate parents.
+    expect([...ancestorIDs(flatFolders, 'fld_events')]).toEqual(['fld_inbox']);
+    expect([...ancestorIDs(flatFolders, 'fld_events_2026')]).toEqual(['fld_events', 'fld_inbox']);
+    // Selecting Inbox or any lifted role folder never expands Inbox.
+    for (const roleID of [
+      'fld_inbox',
+      'fld_snoozed',
+      'fld_drafts',
+      'fld_sent',
+      'fld_archive',
+      'fld_spam',
+      'fld_trash',
+    ]) {
+      expect([...ancestorIDs(flatFolders, roleID)]).toEqual([]);
+    }
+  });
+
+  it('merges mixed INBOX.-namespace and flat custom folders under Inbox sorted A-Z and falls back to root without Inbox', () => {
+    const mixed: MailFolder[] = [
+      makeFolder({ id: 'fld_inbox', imap_name: 'INBOX', display_name: 'Inbox', role: 'inbox' }),
+      makeFolder({ id: 'fld_vip', imap_name: 'INBOX/VIP', display_name: 'VIP', parent_id: 'fld_inbox' }),
+      makeFolder({ id: 'fld_events', imap_name: 'Events', display_name: 'Events' }),
+      makeFolder({ id: 'fld_archive', imap_name: 'Archive', display_name: 'Archive', role: 'archive' }),
+      makeFolder({ id: 'fld_archive_old', imap_name: 'Archive/Old', display_name: 'Old', parent_id: 'fld_archive' }),
+    ];
+    const tree = buildFolderTree(mixed);
+    expect(tree.map((node) => node.folder.id)).toEqual(['fld_inbox', 'fld_archive']);
+    expect(tree[0]!.children.map((node) => node.folder.display_name)).toEqual(['Events', 'VIP']);
+    expect(tree[1]!.children.map((node) => node.folder.display_name)).toEqual(['Old']);
+    expect([...ancestorIDs(mixed, 'fld_archive_old')]).toEqual(['fld_archive']);
+
+    const withoutInbox: MailFolder[] = [
+      makeFolder({ id: 'fld_sent', imap_name: 'Sent', display_name: 'Sent', role: 'sent' }),
+      makeFolder({ id: 'fld_zeta', imap_name: 'Zeta', display_name: 'Zeta' }),
+      makeFolder({ id: 'fld_alpha', imap_name: 'Alpha', display_name: 'Alpha' }),
+    ];
+    const fallbackTree = buildFolderTree(withoutInbox);
+    expect(fallbackTree.map((node) => node.folder.display_name)).toEqual(['Sent', 'Alpha', 'Zeta']);
+    expect([...ancestorIDs(withoutInbox, 'fld_alpha')]).toEqual([]);
+  });
 });

@@ -79,17 +79,33 @@ const byName = (a: FolderNode, b: FolderNode) =>
 /**
  * Builds the account's folder tree. Folders with a role are lifted to the
  * top in role order, wherever they sit on the server (Gmail keeps them under
- * "[Gmail]"). A container folder that cannot be opened and has nothing left
- * under it is dropped.
+ * "[Gmail]"). Top-level custom folders without a server parent attach visually
+ * under the account's Inbox (when present) so every provider shares one calm
+ * hierarchy without changing native IMAP paths. A container folder that cannot
+ * be opened and has nothing left under it is dropped.
  */
 export function buildFolderTree(folders: MailFolder[]): FolderNode[] {
   const nodes = new Map<string, FolderNode>();
-  for (const f of folders) nodes.set(f.id, { folder: f, children: [] });
+  const inboxByAccount = new Map<string, FolderNode>();
+  for (const f of folders) {
+    const node: FolderNode = { folder: f, children: [] };
+    nodes.set(f.id, node);
+    if (f.role === 'inbox' && !inboxByAccount.has(f.account_id)) {
+      inboxByAccount.set(f.account_id, node);
+    }
+  }
   const roots: FolderNode[] = [];
   for (const node of nodes.values()) {
     const parent = node.folder.parent_id ? nodes.get(node.folder.parent_id) : undefined;
-    if (node.folder.role || !parent) roots.push(node);
-    else parent.children.push(node);
+    if (node.folder.role) {
+      roots.push(node);
+    } else if (parent) {
+      parent.children.push(node);
+    } else {
+      const inbox = inboxByAccount.get(node.folder.account_id);
+      if (inbox) inbox.children.push(node);
+      else roots.push(node);
+    }
   }
   const prune = (list: FolderNode[]): FolderNode[] =>
     list
@@ -104,15 +120,23 @@ export function buildFolderTree(folders: MailFolder[]): FolderNode[] {
  * Returns the ancestor folder IDs that must be expanded in the rendered tree to
  * reveal `id`. Stops whenever `cur.role` is truthy so lifted role folders (and
  * custom folders nested beneath them) on `INBOX.`-namespace servers never
- * expand `Inbox`.
+ * expand `Inbox`, while top-level custom folders visually attached under
+ * `Inbox` include the account's `Inbox` ID.
  */
 export function ancestorIDs(folders: MailFolder[], id: string | undefined): Set<string> {
   const byID = new Map(folders.map((f) => [f.id, f]));
   const out = new Set<string>();
   let cur = id ? byID.get(id) : undefined;
-  while (cur && !cur.role && cur.parent_id && !out.has(cur.parent_id)) {
-    out.add(cur.parent_id);
-    cur = byID.get(cur.parent_id);
+  while (cur && !cur.role) {
+    const parent = cur.parent_id ? byID.get(cur.parent_id) : undefined;
+    if (!parent) {
+      const inbox = folders.find((f) => f.role === 'inbox' && f.account_id === cur!.account_id);
+      if (inbox && inbox.id !== cur.id) out.add(inbox.id);
+      break;
+    }
+    if (out.has(parent.id)) break;
+    out.add(parent.id);
+    cur = parent;
   }
   return out;
 }

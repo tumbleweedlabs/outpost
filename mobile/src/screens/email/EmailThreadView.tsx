@@ -90,11 +90,11 @@ import {
   executeMailTriageAction,
   fetchMailConversation,
   fetchMailMessageDetail,
-  folderDisplayLabel,
   formatMailActionToastLabel,
   invalidateMailSenderPhotos,
   lookupSenderPhotosForTargets,
   MAIL_QUERY_KEYS,
+  mailFolderPickerPath,
   normalizeSenderEmail,
   readCachedMailConversation,
   readCachedMailMessageDetail,
@@ -1623,23 +1623,23 @@ export function EmailThreadView({
     (mode === 'grouped' && conversationQuery.isPending && threadMessages.length === 0) ||
     (mode === 'flat' && flatMessageQuery.isPending && threadMessages.length === 0);
 
+  const foldersById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
   const suggestedFolderEntries = useMemo(() => {
-    const map = new Map(folders.map((f) => [f.id, f]));
     return (folderSuggestionsQuery.data?.suggested ?? [])
-      .map((s) => ({ folder: map.get(s.folder_id), reason: s.reason }))
+      .map((s) => ({ folder: foldersById.get(s.folder_id), reason: s.reason }))
       .filter((entry): entry is { folder: MailFolderResource; reason: typeof entry.reason } =>
         Boolean(entry.folder),
       );
-  }, [folderSuggestionsQuery.data?.suggested, folders]);
+  }, [folderSuggestionsQuery.data?.suggested, foldersById]);
 
   const recentFolderEntries = useMemo(() => {
-    const map = new Map(folders.map((f) => [f.id, f]));
     const suggestedIds = new Set(suggestedFolderEntries.map((s) => s.folder.id));
     return (folderSuggestionsQuery.data?.recent ?? [])
       .filter((id) => !suggestedIds.has(id))
-      .map((id) => map.get(id))
+      .map((id) => foldersById.get(id))
       .filter((f): f is MailFolderResource => Boolean(f));
-  }, [folderSuggestionsQuery.data?.recent, folders, suggestedFolderEntries]);
+  }, [folderSuggestionsQuery.data?.recent, foldersById, suggestedFolderEntries]);
 
   const moreSheetActions: readonly ActionSheetAction[] = [
     {
@@ -1964,7 +1964,7 @@ export function EmailThreadView({
                   ]}
                 >
                   <Text style={[typography.body, { color: colors.textPrimary }]}>
-                    {folderDisplayLabel(folder)}
+                    {mailFolderPickerPath(folder, foldersById)}
                   </Text>
                 </Pressable>
               ))}
@@ -1992,7 +1992,7 @@ export function EmailThreadView({
                   ]}
                 >
                   <Text style={[typography.body, { color: colors.textPrimary }]}>
-                    {folderDisplayLabel(folder)}
+                    {mailFolderPickerPath(folder, foldersById)}
                   </Text>
                 </Pressable>
               ))}
@@ -2019,7 +2019,7 @@ export function EmailThreadView({
                 ]}
               >
                 <Text style={[typography.body, { color: colors.textPrimary }]}>
-                  {folderDisplayLabel(folder)}
+                  {mailFolderPickerPath(folder, foldersById)}
                 </Text>
               </Pressable>
             ))}

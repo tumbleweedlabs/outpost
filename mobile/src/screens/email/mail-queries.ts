@@ -1404,16 +1404,31 @@ export function buildMailFolderTree(folders: readonly MailFolderResource[]): Mai
     string,
     { folder: MailFolderResource; children: MailFolderNode[] }
   >();
+  const inboxByAccount = new Map<
+    string,
+    { folder: MailFolderResource; children: MailFolderNode[] }
+  >();
   for (const folder of folders) {
-    mutableNodes.set(folder.id, { folder, children: [] });
+    const node = { folder, children: [] as MailFolderNode[] };
+    mutableNodes.set(folder.id, node);
+    if (folder.role === 'inbox' && !inboxByAccount.has(folder.account_id)) {
+      inboxByAccount.set(folder.account_id, node);
+    }
   }
   const roots: { folder: MailFolderResource; children: MailFolderNode[] }[] = [];
   for (const node of mutableNodes.values()) {
     const parent = node.folder.parent_id ? mutableNodes.get(node.folder.parent_id) : undefined;
-    if (node.folder.role || !parent) {
+    if (node.folder.role) {
       roots.push(node);
-    } else {
+    } else if (parent) {
       parent.children.push(node);
+    } else {
+      const inbox = inboxByAccount.get(node.folder.account_id);
+      if (inbox) {
+        inbox.children.push(node);
+      } else {
+        roots.push(node);
+      }
     }
   }
 
@@ -1431,6 +1446,58 @@ export function buildMailFolderTree(folders: readonly MailFolderResource[]): Mai
   return prune(roots).sort(
     (a, b) => folderRoleRank(a.folder.role) - folderRoleRank(b.folder.role) || byName(a, b),
   );
+}
+
+/**
+ * Returns the ancestor folder IDs that must be expanded in the rendered folder
+ * tree to reveal `folderId`. Stops whenever a folder has a built-in role so
+ * lifted role folders (and custom folders nested beneath them) never expand
+ * `Inbox`, while top-level custom folders visually attached under `Inbox`
+ * include the account's `Inbox` ID.
+ */
+export function mailFolderAncestorIds(
+  folders: readonly MailFolderResource[],
+  folderId: string | undefined,
+): Set<string> {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const out = new Set<string>();
+  let cur = folderId ? byId.get(folderId) : undefined;
+  while (cur && !cur.role) {
+    const parent = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+    if (!parent) {
+      const inbox = folders.find((f) => f.role === 'inbox' && f.account_id === cur!.account_id);
+      if (inbox && inbox.id !== cur.id) {
+        out.add(inbox.id);
+      }
+      break;
+    }
+    if (out.has(parent.id)) {
+      break;
+    }
+    out.add(parent.id);
+    cur = parent;
+  }
+  return out;
+}
+
+/**
+ * Formats a folder's Move picker path as `"Parent / Child"`, stopping before
+ * any built-in role folder so nested custom folders are never prefixed with
+ * `"Inbox /"`.
+ */
+export function mailFolderPickerPath(
+  folder: MailFolderResource,
+  byId: ReadonlyMap<string, MailFolderResource>,
+): string {
+  const parts = [folderDisplayLabel(folder)];
+  let cur = folder.parent_id ? byId.get(folder.parent_id) : undefined;
+  const seen = new Set<string>([folder.id]);
+  while (cur && !seen.has(cur.id) && !cur.role) {
+    seen.add(cur.id);
+    parts.unshift(folderDisplayLabel(cur));
+    cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+  }
+  return parts.join(' / ');
 }
 
 export function isWaitingToSendExpired24h(

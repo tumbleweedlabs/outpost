@@ -111,6 +111,45 @@ describe('buildMovePickerOptions', () => {
       'mfl_travel',
     ]);
   });
+
+  it('renders nested custom folder paths as Parent / Child and never prefixes Inbox /', () => {
+    const nestedFolders: MailFolder[] = [
+      makeFolder({ id: 'mfl_inbox', imap_name: 'INBOX', display_name: 'Inbox', role: 'inbox' }),
+      makeFolder({ id: 'mfl_events', imap_name: 'Events', display_name: 'Events' }),
+      makeFolder({
+        id: 'mfl_events_2026',
+        imap_name: 'Events/2026',
+        display_name: '2026',
+        parent_id: 'mfl_events',
+      }),
+      makeFolder({
+        id: 'mfl_vip',
+        imap_name: 'INBOX.VIP',
+        display_name: 'VIP',
+        delimiter: '.',
+        parent_id: 'mfl_inbox',
+      }),
+      makeFolder({
+        id: 'mfl_vip_urgent',
+        imap_name: 'INBOX.VIP.Urgent',
+        display_name: 'Urgent',
+        delimiter: '.',
+        parent_id: 'mfl_vip',
+      }),
+    ];
+
+    const options = buildMovePickerOptions({
+      folders: nestedFolders,
+      accountID: 'mac_a',
+      excludeFolderID: 'mfl_inbox',
+      query: '',
+      suggested: [],
+      recentIDs: [],
+    });
+
+    const paths = options.filter((o) => o.kind === 'folder').map((o) => o.path);
+    expect(paths).toEqual(['Events', 'Events / 2026', 'VIP', 'VIP / Urgent']);
+  });
 });
 
 describe('resolveMovePickerActiveIndex', () => {
