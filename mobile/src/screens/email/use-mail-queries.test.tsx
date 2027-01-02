@@ -543,8 +543,36 @@ describe('use-mail-queries thin Email React Query hooks (#1792)', () => {
       expect(getQuerySeq(qc, hashKey(MAIL_QUERY_KEYS.outbox))).toBe(108n);
       expect(getQuerySeq(qc, hashKey(MAIL_QUERY_KEYS.vips))).toBe(109n);
       expect(getQuerySeq(qc, hashKey(MAIL_QUERY_KEYS.followUps))).toBe(110n);
-      // Unused empty cachedOutbox constant check: non-empty cached outbox DOES seed when present.
-      expect(cachedOutbox).toHaveLength(1);
+
+      // Verify non-empty cached Outbox seeds QueryClient immediately while live fetch is pending.
+      const outboxQc = newQueryClient();
+      const outboxPendingDef =
+        createDeferred<MailMetadataFetchResult<readonly MailOutboxResource[]>>();
+      const outboxStore = createTestMobileAppStores({
+        mail: {
+          readOutbox: jest.fn(async () => cachedOutbox),
+          fetchOutbox: jest.fn(() => outboxPendingDef.promise),
+        },
+      }).mail;
+      let outboxOnly!: UseQueryResult<readonly MailOutboxResource[], Error>;
+      function OutboxProbe() {
+        outboxOnly = useMailOutboxQuery({ apiClient, mailStore: outboxStore });
+        return null;
+      }
+      const outboxView = await render(
+        <QueryClientProvider client={outboxQc}>
+          <OutboxProbe />
+        </QueryClientProvider>,
+      );
+      try {
+        await waitFor(() => {
+          expect(outboxOnly.data).toEqual(cachedOutbox);
+          expect(outboxOnly.dataUpdatedAt).toBe(0);
+        });
+      } finally {
+        await outboxView.unmount();
+        outboxQc.clear();
+      }
     } finally {
       await view.unmount();
       qc.clear();
@@ -1580,6 +1608,293 @@ describe('use-mail-queries thin Email React Query hooks (#1792)', () => {
       expect(accountsRes.dataUpdatedAt).toBe(0);
       expect(direct404Res.blockedHtmlQuery.data).toBeNull();
       expect(direct500Res.blockedHtmlQuery.error).toBeInstanceOf(MailRequestError);
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
+
+  it('refetches live when only isOffline flips true -> false, preserves multi-page lists on online fromCache fallback, throws on no-store metadata 5xx, keeps in-memory conversation/message/HTML on 5xx or offline cache miss, and skips seq recording on failed HTML', async () => {
+    const qc = newQueryClient();
+    const cachedAccount = makeAccount('mac_flip_cached');
+    const liveAccount = makeAccount('mac_flip_live');
+    const item1 = makeListItem('thr_p1_1');
+    const item2 = makeListItem('thr_p1_2');
+    const item3 = makeListItem('thr_p2_1');
+    const liveConv = makeConversation('thr_keep_500');
+    const liveMsg = makeMessageDetail('msg_keep_500');
+    const liveHtml = makePreparedHtml('msg_keep_html', {
+      loadRemote: false,
+      bodyText: 'In-Memory Unpersisted HTML',
+    });
+
+    let listPage1FallbackFromCache = false;
+    let conv500 = false;
+    let msg500 = false;
+
+    const mailStore = createTestMobileAppStores({
+      mail: {
+        readAccounts: jest.fn(async () => [cachedAccount]),
+        fetchAccounts: jest.fn(async () => metadataOk([liveAccount], '801')),
+        readListPage: jest.fn(async () => ({
+          items: [item1],
+          nextCursor: 'cache:1',
+          hasMore: true,
+          totalCount: 1,
+        })),
+        fetchListPage: jest.fn(async (opts) => {
+          if (listPage1FallbackFromCache) {
+            return {
+              page: {
+                items: [item1],
+                nextCursor: 'cache:1',
+                hasMore: true,
+                totalCount: 1,
+              },
+              latestSeq: null,
+              fromCache: true,
+              cacheWrite: EMPTY_CACHE_WRITE,
+            };
+          }
+          if (!opts.cursor) {
+            return listOk(
+              { items: [item1, item2], nextCursor: 'srv_p2', hasMore: true, totalCount: 2 },
+              '802',
+            );
+          }
+          return listOk(
+            { items: [item3], nextCursor: 'srv_p3', hasMore: true, totalCount: 1 },
+            '803',
+          );
+        }),
+        readConversation: jest.fn(async () => null),
+        fetchConversation: jest.fn(async () => {
+          if (conv500) {
+            return {
+              conversation: null,
+              latestSeq: null,
+              fromCache: false,
+              notFound: false,
+              status: 500,
+              cacheWrite: EMPTY_CACHE_WRITE,
+            };
+          }
+          return {
+            conversation: liveConv,
+            latestSeq: '804',
+            fromCache: false,
+            notFound: false,
+            status: 200,
+            cacheWrite: EMPTY_CACHE_WRITE,
+          };
+        }),
+        readMessageDetail: jest.fn(async () => null),
+        fetchMessageDetail: jest.fn(async () => {
+          if (msg500) {
+            return {
+              message: null,
+              latestSeq: null,
+              fromCache: false,
+              notFound: false,
+              status: 500,
+              cacheWrite: EMPTY_CACHE_WRITE,
+            };
+          }
+          return {
+            message: liveMsg,
+            latestSeq: '805',
+            fromCache: false,
+            notFound: false,
+            status: 200,
+            cacheWrite: EMPTY_CACHE_WRITE,
+          };
+        }),
+        readSafeHtml: jest.fn(async () => null),
+        fetchMessageHtml: jest.fn(async () => ({
+          html: liveHtml,
+          latestSeq: '806',
+          fromCache: false,
+          notFound: false,
+          hasUnresolvedInlineImages: true,
+          cacheWrite: EMPTY_CACHE_WRITE,
+        })),
+      },
+    }).mail;
+
+    const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+    const selection: MailSelection = { kind: 'folder', id: 'mfl_inbox_1' };
+
+    let accountsRes!: UseQueryResult<readonly MailAccountResource[], Error>;
+    let listRes!: UseInfiniteQueryResult<InfiniteData<MailListPageResult>, Error>;
+    let convRes!: UseQueryResult<MailConversation | null, Error>;
+    let msgRes!: UseQueryResult<MailMessageDetail | null, Error>;
+    let htmlRes!: UseMailMessageHtmlQueryResult;
+
+    function Probe({ isOffline }: { readonly isOffline: boolean }) {
+      accountsRes = useMailAccountsQuery({ apiClient, mailStore, isOffline });
+      listRes = useMailListInfiniteQuery({
+        apiClient,
+        mailStore,
+        isOffline,
+        selection,
+        grouping: true,
+      });
+      convRes = useMailConversationQuery({
+        apiClient,
+        mailStore,
+        isOffline,
+        threadId: 'thr_keep_500',
+      });
+      msgRes = useMailMessageDetailQuery({
+        apiClient,
+        mailStore,
+        isOffline,
+        messageId: 'msg_keep_500',
+      });
+      htmlRes = useMailMessageHtmlQuery({
+        apiClient,
+        mailStore,
+        isOffline,
+        messageId: 'msg_keep_html',
+        hasHtml: true,
+        loadRemote: false,
+      });
+      return null;
+    }
+
+    // 1. Start offline via `isOffline` prop ONLY (while `onlineManager.isOnline()` stays true).
+    const view = await render(
+      <QueryClientProvider client={qc}>
+        <Probe isOffline />
+      </QueryClientProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(accountsRes.data).toEqual([cachedAccount]);
+        expect(listRes.data?.pages[0]?.items.map((i) => i.id)).toEqual(['thr_p1_1']);
+      });
+      expect(mailStore.fetchAccounts).not.toHaveBeenCalled();
+      expect(mailStore.fetchListPage).not.toHaveBeenCalled();
+      expect(mailStore.fetchConversation).not.toHaveBeenCalled();
+      expect(mailStore.fetchMessageHtml).not.toHaveBeenCalled();
+
+      // 2. Flip ONLY `isOffline` prop from true -> false: MUST hit live store fetches (not stale offline closure).
+      await view.rerender(
+        <QueryClientProvider client={qc}>
+          <Probe isOffline={false} />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(accountsRes.data).toEqual([liveAccount]);
+        expect(listRes.data?.pages[0]?.items.map((i) => i.id)).toEqual(['thr_p1_1', 'thr_p1_2']);
+        expect(convRes.data?.id).toBe('thr_keep_500');
+        expect(msgRes.data?.id).toBe('msg_keep_500');
+        expect(htmlRes.preparedHtml?.html).toContain('In-Memory Unpersisted HTML');
+      });
+
+      // 3. Load page 2, then simulate a transient server error returning `fromCache: true` on page 1 refresh:
+      //    MUST throw so both loaded pages and `hasNextPage` survive intact (never shrinks to 1 page).
+      await act(async () => {
+        await listRes.fetchNextPage();
+      });
+      await waitFor(() => {
+        expect(listRes.data?.pages).toHaveLength(2);
+        expect(listRes.hasNextPage).toBe(true);
+        expect(listRes.isError).toBe(false);
+      });
+
+      listPage1FallbackFromCache = true;
+      await act(async () => {
+        await listRes.refetch();
+      });
+      await waitFor(() => {
+        expect(listRes.isError).toBe(true);
+      });
+      expect(listRes.data?.pages).toHaveLength(2);
+      expect(listRes.hasNextPage).toBe(true);
+
+      // 4. Server 500 with store cache miss on conversation & message MUST keep the open in-memory copy.
+      conv500 = true;
+      msg500 = true;
+      await act(async () => {
+        await Promise.all([convRes.refetch(), msgRes.refetch()]);
+      });
+      expect(convRes.data?.id).toBe('thr_keep_500');
+      expect(msgRes.data?.id).toBe('msg_keep_500');
+
+      // 5. Offline HTML refetch when safe_html wasn't persisted MUST keep the visible in-memory HTML body.
+      await view.rerender(
+        <QueryClientProvider client={qc}>
+          <Probe isOffline />
+        </QueryClientProvider>,
+      );
+      await act(async () => {
+        await htmlRes.blockedHtmlQuery.refetch();
+      });
+      expect(htmlRes.preparedHtml?.html).toContain('In-Memory Unpersisted HTML');
+
+      // 6. No-store metadata 500 throws instead of caching `[]`, so subsequent null -> ready store hydration still seeds,
+      //    and no-store HTML 500 with X-Outpost-Latest-Seq does NOT record the sequence watermark.
+      const startupQc = newQueryClient();
+      const api500 = {
+        GET: jest.fn(async () => ({
+          response: new Response(null, { status: 500, headers: { 'X-Outpost-Latest-Seq': '999' } }),
+          data: undefined,
+        })),
+      } as unknown as OutpostApiClient;
+      let startupAccounts!: UseQueryResult<readonly MailAccountResource[], Error>;
+      let startupHtml500!: UseMailMessageHtmlQueryResult;
+
+      function StartupProbe({ store }: { readonly store: MailReadThroughStore | null }) {
+        startupAccounts = useMailAccountsQuery({ apiClient: api500, mailStore: store });
+        startupHtml500 = useMailMessageHtmlQuery({
+          apiClient: api500,
+          mailStore: null,
+          messageId: 'msg_no_store_500',
+          hasHtml: true,
+        });
+        return null;
+      }
+
+      const startupView = await render(
+        <QueryClientProvider client={startupQc}>
+          <StartupProbe store={null} />
+        </QueryClientProvider>,
+      );
+      try {
+        await waitFor(() => {
+          expect(startupAccounts.isError).toBe(true);
+          expect(startupHtml500.blockedHtmlQuery.isError).toBe(true);
+        });
+        expect(startupQc.getQueryData(MAIL_QUERY_KEYS.accounts)).toBeUndefined();
+        expect(
+          getQuerySeq(startupQc, hashKey(MAIL_QUERY_KEYS.messageHtml('msg_no_store_500', false))),
+        ).toBeUndefined();
+
+        const lateStore = createTestMobileAppStores({
+          mail: {
+            readAccounts: jest.fn(async () => [cachedAccount]),
+            fetchAccounts: jest.fn(
+              () =>
+                createDeferred<MailMetadataFetchResult<readonly MailAccountResource[]>>().promise,
+            ),
+          },
+        }).mail;
+
+        await startupView.rerender(
+          <QueryClientProvider client={startupQc}>
+            <StartupProbe store={lateStore} />
+          </QueryClientProvider>,
+        );
+        await waitFor(() => {
+          expect(startupAccounts.data).toEqual([cachedAccount]);
+        });
+      } finally {
+        await startupView.unmount();
+        startupQc.clear();
+      }
     } finally {
       await view.unmount();
       qc.clear();

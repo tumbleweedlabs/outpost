@@ -161,6 +161,7 @@ interface ResolvedMailQueryContext {
   readonly mailStore: MailReadThroughStore | null;
   readonly queryClient: QueryClient;
   readonly explicitOffline: boolean;
+  readonly explicitOfflineRef: { readonly current: boolean };
 }
 
 function useResolvedMailQueryContext(options?: UseMailQueryBaseOptions): ResolvedMailQueryContext {
@@ -172,12 +173,17 @@ function useResolvedMailQueryContext(options?: UseMailQueryBaseOptions): Resolve
   const mailStore =
     options?.mailStore !== undefined ? options.mailStore : (activeWorkspace?.stores?.mail ?? null);
   const explicitOffline = Boolean(options?.isOffline);
+  const explicitOfflineRef = useRef(explicitOffline);
+  useLayoutEffect(() => {
+    explicitOfflineRef.current = explicitOffline;
+  }, [explicitOffline]);
 
   return {
     apiClient,
     mailStore,
     queryClient,
     explicitOffline,
+    explicitOfflineRef,
   };
 }
 
@@ -205,16 +211,9 @@ function useMailMetadataQuery<T>(
   spec: MailMetadataHookSpec<T>,
   options?: UseMailQueryBaseOptions,
 ): UseQueryResult<T, Error> {
-  const { apiClient, mailStore, queryClient, explicitOffline } =
+  const { apiClient, mailStore, queryClient, explicitOffline, explicitOfflineRef } =
     useResolvedMailQueryContext(options);
   const queryEnabled = (options?.enabled ?? true) && (Boolean(apiClient) || Boolean(mailStore));
-
-  useInvalidateOnOnlineTransition(
-    queryClient,
-    spec.queryKey,
-    explicitOffline,
-    queryEnabled && Boolean(apiClient),
-  );
 
   useSeedQueryFromCache<T>({
     enabled: queryEnabled && Boolean(mailStore),
@@ -225,7 +224,7 @@ function useMailMetadataQuery<T>(
     ...(spec.hasData ? { hasData: spec.hasData } : {}),
   });
 
-  return useQuery<T, Error>(
+  const query = useQuery<T, Error>(
     {
       queryKey: spec.queryKey,
       networkMode: 'always',
@@ -233,7 +232,7 @@ function useMailMetadataQuery<T>(
       enabled: queryEnabled,
       staleTime: spec.staleTime,
       queryFn: async ({ signal }) => {
-        if (!apiClient || isMailEffectivelyOffline(explicitOffline)) {
+        if (!apiClient || isMailEffectivelyOffline(explicitOfflineRef.current)) {
           const cached = mailStore ? await spec.readFromStore(mailStore).catch(() => null) : null;
           return cached ?? queryClient.getQueryData<T>(spec.queryKey) ?? spec.emptyDefault();
         }
@@ -264,11 +263,23 @@ function useMailMetadataQuery<T>(
           recordMailResponseSeq(res.response, queryClient, spec.queryKey, { signal });
           return res.data;
         }
-        return spec.emptyDefault();
+        throw new MailRequestError(
+          res.response.status,
+          `Could not load mail metadata (${res.response.status}).`,
+        );
       },
     },
     queryClient,
   );
+
+  useInvalidateOnOnlineTransition(
+    queryClient,
+    spec.queryKey,
+    explicitOffline,
+    queryEnabled && Boolean(apiClient),
+  );
+
+  return query;
 }
 
 const ACCOUNTS_METADATA_SPEC: MailMetadataHookSpec<readonly MailAccountResource[]> = {
@@ -618,7 +629,7 @@ export function useMailListInfiniteQuery(
     capabilities,
     limit = DEFAULT_MAIL_FETCH_LIST_LIMIT,
   } = options;
-  const { apiClient, mailStore, queryClient, explicitOffline } =
+  const { apiClient, mailStore, queryClient, explicitOffline, explicitOfflineRef } =
     useResolvedMailQueryContext(options);
 
   const selectionKey = serializeMailSelection(selection);
@@ -634,13 +645,6 @@ export function useMailListInfiniteQuery(
     (options.enabled ?? true) &&
     isStandardListSelection &&
     (Boolean(apiClient) || Boolean(mailStore));
-
-  useInvalidateOnOnlineTransition(
-    queryClient,
-    queryKey,
-    explicitOffline,
-    queryEnabled && Boolean(apiClient),
-  );
 
   // Instant online & offline SQLite-first open for standard lists and Mail Views:
   // seed page 1 from `stores.mail.readListPage` with `{ updatedAt: 0 }` so the list
@@ -687,7 +691,7 @@ export function useMailListInfiniteQuery(
         if (!lastPage.hasMore || !lastPage.nextCursor) {
           return undefined;
         }
-        const currentlyOffline = isMailEffectivelyOffline(explicitOffline);
+        const currentlyOffline = isMailEffectivelyOffline(explicitOfflineRef.current);
         if (!currentlyOffline && isCacheMailCursor(lastPage.nextCursor)) {
           // Never send a phone-only `cache:` offset marker to the live server.
           return undefined;
@@ -702,15 +706,22 @@ export function useMailListInfiniteQuery(
       queryFn: async ({ pageParam, signal }) => {
         const existingData =
           queryClient.getQueryData<InfiniteData<MailListPageResult, string | undefined>>(queryKey);
+        const currentlyOffline = isMailEffectivelyOffline(explicitOfflineRef.current);
+        const paramIndex =
+          existingData && pageParam !== undefined
+            ? existingData.pageParams.findIndex((p) => p === pageParam)
+            : -1;
         let loadedItemCount = 0;
         if (existingData && pageParam !== undefined) {
-          const paramIndex = existingData.pageParams.findIndex((p) => p === pageParam);
-          const pagesBefore =
-            paramIndex >= 0 ? existingData.pages.slice(0, paramIndex) : existingData.pages;
-          loadedItemCount = pagesBefore.reduce((sum, page) => sum + page.items.length, 0);
+          if (paramIndex >= 0) {
+            loadedItemCount = existingData.pages
+              .slice(0, paramIndex)
+              .reduce((sum, page) => sum + page.items.length, 0);
+          } else if (currentlyOffline || !apiClient) {
+            loadedItemCount = existingData.pages.reduce((sum, page) => sum + page.items.length, 0);
+          }
         }
 
-        const currentlyOffline = isMailEffectivelyOffline(explicitOffline);
         if (!apiClient || currentlyOffline) {
           const cached: MailListPageResult = mailStore
             ? await mailStore.readListPage({
@@ -744,7 +755,7 @@ export function useMailListInfiniteQuery(
             grouping,
             sort,
             cursor: serverCursor,
-            loadedItemCount,
+            ...(pageParam === undefined || paramIndex >= 0 ? { loadedItemCount } : {}),
             limit,
             signal,
             accounts,
@@ -752,9 +763,18 @@ export function useMailListInfiniteQuery(
             capabilities,
             backgroundCacheWrite: true,
           });
-          if (!result.fromCache) {
-            recordMailStoreSeq(queryClient, queryKey, result.latestSeq, { isNextPage, signal });
+          if (result.fromCache) {
+            const hasExistingItems = Boolean(
+              existingData?.pages.some((page) => page.items.length > 0),
+            );
+            // If pages are already on screen (or this is a subsequent page), never overwrite
+            // live pagination with a `cache:`-cursored fallback that would truncate later pages.
+            if (hasExistingItems || pageParam !== undefined) {
+              throw new MailRequestError(503, 'Could not refresh mail list.');
+            }
+            return result.page;
           }
+          recordMailStoreSeq(queryClient, queryKey, result.latestSeq, { isNextPage, signal });
           return result.page;
         }
 
@@ -772,6 +792,13 @@ export function useMailListInfiniteQuery(
       },
     },
     queryClient,
+  );
+
+  useInvalidateOnOnlineTransition(
+    queryClient,
+    queryKey,
+    explicitOffline,
+    queryEnabled && Boolean(apiClient),
   );
 
   // When folders finish hydrating offline for a non-folder view (e.g. unified views)
@@ -822,7 +849,7 @@ export function useMailConversationQuery(
   options: UseMailConversationQueryOptions,
 ): UseQueryResult<MailConversation | null, Error> {
   const { threadId, includeTrash, capabilities } = options;
-  const { apiClient, mailStore, queryClient, explicitOffline } =
+  const { apiClient, mailStore, queryClient, explicitOffline, explicitOfflineRef } =
     useResolvedMailQueryContext(options);
 
   const cleanThreadId = threadId.trim();
@@ -837,13 +864,6 @@ export function useMailConversationQuery(
     onNotFoundRef.current = options.onNotFound;
   }, [options.onNotFound]);
 
-  useInvalidateOnOnlineTransition(
-    queryClient,
-    queryKey,
-    explicitOffline,
-    queryEnabled && Boolean(apiClient),
-  );
-
   useSeedQueryFromCache<MailConversation | null>({
     enabled: queryEnabled && Boolean(mailStore),
     queryKey,
@@ -852,7 +872,7 @@ export function useMailConversationQuery(
     read: () => mailStore!.readConversation(cleanThreadId),
   });
 
-  return useQuery<MailConversation | null, Error>(
+  const query = useQuery<MailConversation | null, Error>(
     {
       queryKey,
       networkMode: 'always',
@@ -863,7 +883,7 @@ export function useMailConversationQuery(
         if (!cleanThreadId) {
           return null;
         }
-        const currentlyOffline = isMailEffectivelyOffline(explicitOffline);
+        const currentlyOffline = isMailEffectivelyOffline(explicitOfflineRef.current);
         if (!apiClient || currentlyOffline) {
           const cached = mailStore ? await mailStore.readConversation(cleanThreadId) : null;
           if (cached) {
@@ -887,7 +907,8 @@ export function useMailConversationQuery(
           if (
             !result.conversation &&
             !result.notFound &&
-            isMailEffectivelyOffline(explicitOffline)
+            (isMailEffectivelyOffline(explicitOfflineRef.current) ||
+              (result.status !== undefined && result.status >= 500))
           ) {
             return queryClient.getQueryData<MailConversation | null>(queryKey) ?? null;
           }
@@ -917,6 +938,15 @@ export function useMailConversationQuery(
     },
     queryClient,
   );
+
+  useInvalidateOnOnlineTransition(
+    queryClient,
+    queryKey,
+    explicitOffline,
+    queryEnabled && Boolean(apiClient),
+  );
+
+  return query;
 }
 
 // -----------------------------------------------------------------------------
@@ -938,7 +968,7 @@ export function useMailMessageDetailQuery(
   options: UseMailMessageDetailQueryOptions,
 ): UseQueryResult<MailMessageDetail | null, Error> {
   const { messageId, includeTrash, capabilities, staleTime = 20_000 } = options;
-  const { apiClient, mailStore, queryClient, explicitOffline } =
+  const { apiClient, mailStore, queryClient, explicitOffline, explicitOfflineRef } =
     useResolvedMailQueryContext(options);
 
   const cleanMessageId = messageId.trim();
@@ -953,13 +983,6 @@ export function useMailMessageDetailQuery(
     onNotFoundRef.current = options.onNotFound;
   }, [options.onNotFound]);
 
-  useInvalidateOnOnlineTransition(
-    queryClient,
-    queryKey,
-    explicitOffline,
-    queryEnabled && Boolean(apiClient),
-  );
-
   useSeedQueryFromCache<MailMessageDetail | null>({
     enabled: queryEnabled && Boolean(mailStore),
     queryKey,
@@ -968,7 +991,7 @@ export function useMailMessageDetailQuery(
     read: () => mailStore!.readMessageDetail(cleanMessageId),
   });
 
-  return useQuery<MailMessageDetail | null, Error>(
+  const query = useQuery<MailMessageDetail | null, Error>(
     {
       queryKey,
       networkMode: 'always',
@@ -979,7 +1002,7 @@ export function useMailMessageDetailQuery(
         if (!cleanMessageId) {
           return null;
         }
-        const currentlyOffline = isMailEffectivelyOffline(explicitOffline);
+        const currentlyOffline = isMailEffectivelyOffline(explicitOfflineRef.current);
         if (!apiClient || currentlyOffline) {
           const cached = mailStore ? await mailStore.readMessageDetail(cleanMessageId) : null;
           if (cached) {
@@ -1000,7 +1023,12 @@ export function useMailMessageDetailQuery(
           if (!result.fromCache) {
             recordMailStoreSeq(queryClient, queryKey, result.latestSeq, { signal });
           }
-          if (!result.message && !result.notFound && isMailEffectivelyOffline(explicitOffline)) {
+          if (
+            !result.message &&
+            !result.notFound &&
+            (isMailEffectivelyOffline(explicitOfflineRef.current) ||
+              (result.status !== undefined && result.status >= 500))
+          ) {
             return queryClient.getQueryData<MailMessageDetail | null>(queryKey) ?? null;
           }
           return result.message;
@@ -1026,6 +1054,15 @@ export function useMailMessageDetailQuery(
     },
     queryClient,
   );
+
+  useInvalidateOnOnlineTransition(
+    queryClient,
+    queryKey,
+    explicitOffline,
+    queryEnabled && Boolean(apiClient),
+  );
+
+  return query;
 }
 
 // -----------------------------------------------------------------------------
@@ -1070,7 +1107,9 @@ async function fetchMailMessageHtmlOnlineOnly(params: {
         const response = await baseFetch(input, init);
         if (htmlResponseStatus === null && isMessageHtmlEndpointUrl(rawUrl, messageId)) {
           htmlResponseStatus = response.status;
-          recordMailResponseSeq(response, queryClient, queryKey, { signal });
+          if (response.ok || response.status === 404) {
+            recordMailResponseSeq(response, queryClient, queryKey, { signal });
+          }
         }
         return response;
       };
@@ -1122,8 +1161,8 @@ async function fetchMailMessageHtmlOnlineOnly(params: {
         ...(Object.keys(query).length > 0 ? { query } : {}),
       },
     });
-    recordMailResponseSeq(res.response, queryClient, queryKey, { signal });
     if (res.response.status === 404) {
+      recordMailResponseSeq(res.response, queryClient, queryKey, { signal });
       return { html: null, notFound: true };
     }
     if (!res.response.ok || !res.data) {
@@ -1132,6 +1171,7 @@ async function fetchMailMessageHtmlOnlineOnly(params: {
         `Failed to fetch message HTML (${res.response.status}).`,
       );
     }
+    recordMailResponseSeq(res.response, queryClient, queryKey, { signal });
     const rawDoc = res.data as unknown as MailMessageHtmlResource;
     prepared = prepareMailHtmlDocument(
       {
@@ -1195,7 +1235,7 @@ export function useMailMessageHtmlQuery(
     getAccessToken,
     fetchImpl,
   } = options;
-  const { apiClient, mailStore, queryClient, explicitOffline } =
+  const { apiClient, mailStore, queryClient, explicitOffline, explicitOfflineRef } =
     useResolvedMailQueryContext(options);
 
   const cleanMessageId = messageId.trim();
@@ -1221,13 +1261,6 @@ export function useMailMessageHtmlQuery(
     baseEnabled && hasHtml && !effectiveLoadRemote && (hasLiveHtmlTransport || Boolean(mailStore));
   const remoteEnabled = baseEnabled && hasHtml && effectiveLoadRemote && hasLiveHtmlTransport;
 
-  useInvalidateOnOnlineTransition(
-    queryClient,
-    blockedQueryKey,
-    explicitOffline,
-    blockedEnabled && hasLiveHtmlTransport,
-  );
-
   // Frame-1 ADR-0034 safe-HTML seed runs even when `effectiveLoadRemote` is true so
   // `blockedHtmlQuery.data` provides an instant fallback until `remoteHtmlQuery` resolves
   // while `blockedHtmlQuery` itself stays disabled.
@@ -1243,16 +1276,21 @@ export function useMailMessageHtmlQuery(
     {
       queryKey: blockedQueryKey,
       networkMode: 'always',
-      refetchOnReconnect: 'always',
+      refetchOnReconnect: (query) => (query.state.data == null ? 'always' : true),
       enabled: blockedEnabled,
       staleTime: 300_000,
       queryFn: async ({ signal }) => {
         if (!cleanMessageId) {
           return null;
         }
-        if (isMailEffectivelyOffline(explicitOffline) || !hasLiveHtmlTransport) {
+        if (isMailEffectivelyOffline(explicitOfflineRef.current) || !hasLiveHtmlTransport) {
           if (mailStore) {
-            return (await mailStore.readSafeHtml(cleanMessageId)) as PreparedMailHtml | null;
+            const cached = (await mailStore.readSafeHtml(
+              cleanMessageId,
+            )) as PreparedMailHtml | null;
+            return (
+              cached ?? queryClient.getQueryData<PreparedMailHtml | null>(blockedQueryKey) ?? null
+            );
           }
           return queryClient.getQueryData<PreparedMailHtml | null>(blockedQueryKey) ?? null;
         }
@@ -1308,11 +1346,15 @@ export function useMailMessageHtmlQuery(
     {
       queryKey: remoteQueryKey,
       networkMode: 'always',
-      refetchOnReconnect: 'always',
+      refetchOnReconnect: (query) => (query.state.data == null ? 'always' : true),
       enabled: remoteEnabled,
       staleTime: 60_000,
       queryFn: async ({ signal }) => {
-        if (!cleanMessageId || isMailEffectivelyOffline(explicitOffline) || !hasLiveHtmlTransport) {
+        if (
+          !cleanMessageId ||
+          isMailEffectivelyOffline(explicitOfflineRef.current) ||
+          !hasLiveHtmlTransport
+        ) {
           return null;
         }
 
@@ -1359,6 +1401,13 @@ export function useMailMessageHtmlQuery(
       },
     },
     queryClient,
+  );
+
+  useInvalidateOnOnlineTransition(
+    queryClient,
+    blockedQueryKey,
+    explicitOffline,
+    blockedEnabled && hasLiveHtmlTransport,
   );
 
   const preparedHtml = effectiveLoadRemote
