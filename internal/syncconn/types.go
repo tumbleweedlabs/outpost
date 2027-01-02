@@ -273,6 +273,15 @@ type FetchedCollection struct {
 	Token      string
 	CTag       string
 	Unchanged  bool
+	// AlreadyApplied is true when a streaming provider (Google Calendar)
+	// already committed the collection's objects, removals, and cursor in
+	// bounded SQLite write batches during the fetch phase.
+	AlreadyApplied bool
+	// AppliedState and AppliedItems carry the persisted collection state and
+	// item count for AlreadyApplied collections so applyDAVFetchTx records
+	// accurate error summaries and monitoring counts.
+	AppliedState string
+	AppliedItems int64
 	// AfterApplyTx runs inside the apply transaction once collection changes
 	// succeed (used by Google sync to persist google_calendar_items /
 	// google_contacts alongside the cursor).
