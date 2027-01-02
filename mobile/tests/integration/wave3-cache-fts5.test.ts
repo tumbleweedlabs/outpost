@@ -18,7 +18,6 @@ import {
   openMobileStorage,
   recordRecentOpenedItem,
   type CacheStore,
-  upsertMailMessagesFromSummaries,
 } from '../../src/storage';
 import {
   createNodeBinaryFileStore,
@@ -823,8 +822,21 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     );
     addCleanup(() => disposeStores());
 
-    // Hydrate Mail, Notes (via stores.notes), Drive (via stores.drive), and Tasks (via stores.tasks) into cache.db!
-    await upsertMailMessagesFromSummaries(storage.cache, syncedMessages);
+    // Hydrate Mail (via stores.mail), Notes (via stores.notes), Drive (via stores.drive), and Tasks (via stores.tasks) into cache.db!
+    const mailFoldersRes = await stores.mail.fetchFolders();
+    const mailAccountFolders = mailFoldersRes.data.filter((f) => f.account_id === mailAccount.id);
+    const mailPageRes = await stores.mail.fetchListPage({
+      selection: { kind: 'folder', id: syncedMessages[0]!.folder_id },
+      grouping: false,
+      limit: 50,
+      folders: mailAccountFolders,
+    });
+    assert.equal(mailPageRes.fromCache, false);
+    assert.equal(mailPageRes.cacheWrite.committed, true);
+    assert.equal(
+      (await stores.mail.readCachedMessage(syncedMessages[0]!.id))?.messageId,
+      syncedMessages[0]!.id,
+    );
     await stores.notes.hydrateAll();
 
     await stores.drive.fetchListing({ view: 'folder', folderId: null, limit: 100 });
