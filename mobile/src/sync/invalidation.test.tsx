@@ -39,7 +39,6 @@ import {
   invalidateQueriesForOperationalEvent,
   isPushDeviceSyncChange,
   isTabFocused,
-  reconcileMailBulkCacheForSyncChanges,
   refetchInvalidatedQueriesForPillar,
   resetTabFocusState,
   setPillarSurfaceVisible,
@@ -1488,7 +1487,33 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
     });
 
     try {
-      await upsertCachedMailConversations(cacheStore, [
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+
+      const stores = createMobileAppStores({
+        scope: {
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'fam_1',
+          userId: 'usr_1',
+        },
+        storage: { cache: cacheStore },
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.example.test',
+          getAccessToken: async () => 'tok',
+          fetchImpl: globalThis.fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      await stores.mail.upsertConversations([
         {
           threadId: 'thr_multi_1',
           accountId: 'acc_1',
@@ -1505,7 +1530,7 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
           },
         },
       ]);
-      await upsertCachedMailMessages(cacheStore, [
+      await stores.mail.upsertMessages([
         {
           messageId: 'msg_keep_1',
           threadId: 'thr_multi_1',
@@ -1522,49 +1547,19 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
         },
       ]);
 
-      const apiClient = createOutpostClient({
-        baseUrl: 'https://outpost.example.test',
-        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
-      });
-
-      const mailLegacySpy = jest.fn((cache, changes, opts) =>
-        reconcileMailBulkCacheForSyncChanges(cache, changes, opts),
-      );
-      const stores = createMobileAppStores(
-        {
-          scope: {
-            instanceUrl: 'https://outpost.example.test',
-            familyId: 'fam_1',
-            userId: 'usr_1',
-          },
-          storage: { cache: cacheStore },
-          apiClient,
-          backgroundApiClient: apiClient,
-          getCapabilities: () => [],
-          httpTransport: {
-            instanceUrl: 'https://outpost.example.test',
-            getAccessToken: async () => 'tok',
-            fetchImpl: globalThis.fetch,
-            protocolRevision: 1,
-          },
-          createDiskFullGuard: (opts) => createDiskFullGuard(opts),
-          getPreferences: async () => DEFAULT_APP_PREFERENCES,
-          registerSessionTeardown: () => () => undefined,
-        },
-        {
-          legacyBulkReconcilers: {
-            mail: mailLegacySpy,
-          },
-        },
-      );
+      const reconcileSpy = jest.fn(stores.reconcileSyncChanges);
+      const spiedStores = {
+        ...stores,
+        reconcileSyncChanges: reconcileSpy,
+      };
 
       const refreshes: {
         readonly threadIds: readonly string[];
         readonly messageIds: readonly string[];
       }[] = [];
 
-      // Even when composed with another registry AND passing `cacheStore`, `stores`
-      // must own reconciliation once and deliver `mailAffectedThreadIds` into
+      // Even when composed with another registry AND passing `cacheStore`, `stores.mail`
+      // owns reconciliation once in Phase 1 and delivers `mailAffectedThreadIds` into
       // `pendingThreadIds` before quiet Mail refresh runs!
       const mailCache = createMailCacheInvalidationRegistry({
         cacheStore,
@@ -1596,14 +1591,20 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
             },
           ],
           composed,
-          { stores },
+          { stores: spiedStores },
         );
         await mailCache.waitForIdle();
 
         expect(outcome.reconcileResult?.ok).toBe(true);
+        expect(outcome.reconcileResult?.chunksCommitted).toBe(1);
+        expect(outcome.reconcileResult?.mailEvicted).toBeGreaterThanOrEqual(1);
         expect(outcome.reconcileResult?.mailAffectedThreadIds).toEqual(['thr_multi_1']);
-        // Legacy Mail bulk reconciler ran ONCE inside `stores.reconcileSyncChanges` — never duplicated!
-        expect(mailLegacySpy).toHaveBeenCalledTimes(1);
+        // Real `stores.mail` reconciliation ran ONCE inside `stores.reconcileSyncChanges`.
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect(await stores.mail.readCachedMessage('msg_del_1')).toBeNull();
+        expect(await stores.mail.readCachedMessage('msg_keep_1')).not.toBeNull();
+        const survivingThread = await stores.mail.readConversation('thr_multi_1');
+        expect(survivingThread?.messages?.map((m) => m.id)).toEqual(['msg_keep_1']);
         expect(refreshes).toEqual([{ threadIds: ['thr_multi_1'], messageIds: ['msg_new_2'] }]);
       } finally {
         mailCache.dispose();

@@ -11,6 +11,7 @@ import {
   type SyncReconcileStoreDelegates,
 } from './core';
 import { createDriveReadThroughStore, type DriveReadThroughStore } from './drive';
+import { createMailReadThroughStore } from './mail';
 import {
   createNotesReadThroughStore,
   type NotesReadThroughStore,
@@ -23,27 +24,21 @@ export * from './calendar';
 export * from './contacts';
 export * from './core';
 export * from './drive';
+export * from './mail';
 export * from './notes';
 export * from './search';
 export * from './tasks';
-
-/**
- * Pre-wired optional per-App read-through store slot populated in Spec 16 (Email).
- */
-export interface OptionalMobileAppStoreSlots {
-  readonly mail?: unknown;
-}
 
 export interface CreateMobileAppStoresOptions {
   /** Optional core write-queue and tombstone-fence configuration. */
   readonly core?: CreateStoreCoreBundleOptions;
   /** Optional default chunk size for `reconcileSyncChanges` transactions. */
   readonly defaultChunkSize?: number;
-  /** Pre-wired optional per-App store reconciliation delegates (Spec 16). */
+  /** Optional per-App store reconciliation delegate overrides (primarily for testing). */
   readonly storeDelegates?: SyncReconcileStoreDelegates;
   /**
-   * Optional injected legacy bulk reconciler (Mail)
-   * composed outside `mobile/src/stores/**` so `stores/**` never imports `sync/`.
+   * Optional injected legacy bulk reconcilers retained until coordinator cutover (#1801).
+   * Automatically skipped for any App with a wired `storeDelegates[app]` delegate.
    */
   readonly legacyBulkReconcilers?: LegacyBulkReconcilerDelegates;
   /** Optional static Drive in-flight full-tree prefetch tombstone hook (Spec 14). */
@@ -57,16 +52,14 @@ export interface CreateMobileAppStoresOptions {
     NotesReadThroughStoreDeps,
     'maxBytes' | 'batchSize' | 'fallbackConcurrency'
   >;
-  /** Pre-wired optional per-App read-through store instances (Spec 16). */
-  readonly appStores?: OptionalMobileAppStoreSlots;
 }
 
 /**
  * Assembles an isolated, session-scoped `MobileAppStores` bundle for one
  * `(Instance, User)` workspace (`ADR-0036`), wiring `StoreCoreBundle`,
  * `stores.search`, `stores.calendar`, `stores.tasks`, `stores.contacts`,
- * `stores.drive`, `stores.notes`, `stores.reconcileSyncChanges`, and
- * `stores.markSyncTombstones`.
+ * `stores.drive`, `stores.notes`, `stores.mail`, `stores.reconcileSyncChanges`,
+ * and `stores.markSyncTombstones`.
  */
 export function createMobileAppStores(
   ctx: CreateAppStoresContext,
@@ -105,6 +98,17 @@ export function createMobileAppStores(
     getCapabilities: ctx.getCapabilities,
     ...(onBackgroundError ? { onBackgroundError } : {}),
   });
+  const mail = createMailReadThroughStore({
+    core,
+    userId: ctx.scope.userId,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    httpTransport: ctx.httpTransport,
+    getCapabilities: ctx.getCapabilities,
+    getPreferences: ctx.getPreferences,
+    registerSessionTeardown: ctx.registerSessionTeardown,
+    ...(onBackgroundError ? { onBackgroundError } : {}),
+  });
 
   let driveRef: DriveReadThroughStore | null = null;
   let notesRef: NotesReadThroughStore | null = null;
@@ -117,6 +121,7 @@ export function createMobileAppStores(
     defaultChunkSize: options?.defaultChunkSize,
     storeDelegates: {
       ...options?.storeDelegates,
+      mail: options?.storeDelegates?.mail ?? mail.reconcileSyncChanges,
       calendar: options?.storeDelegates?.calendar ?? calendar.reconcileSyncChanges,
       tasks: options?.storeDelegates?.tasks ?? tasks.reconcileSyncChanges,
       contacts: options?.storeDelegates?.contacts ?? contacts.reconcileSyncChanges,
@@ -173,7 +178,6 @@ export function createMobileAppStores(
   });
   notesRef = notes;
 
-  const appStores = options?.appStores;
   const stores: MobileAppStores = {
     search,
     calendar,
@@ -181,10 +185,10 @@ export function createMobileAppStores(
     contacts,
     drive,
     notes,
+    mail,
     reconcileSyncChanges: (changes, reconcileOptions) =>
       coordinator.reconcileSyncChanges(changes, reconcileOptions),
     markSyncTombstones: (changes) => coordinator.markSyncTombstones(changes),
-    ...(appStores?.mail !== undefined ? { mail: appStores.mail } : {}),
   };
 
   return Object.freeze(stores);

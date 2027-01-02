@@ -6,9 +6,10 @@ import type { CalendarEventDocument } from '../calendar-primitives/types';
 import type { ContactDetail } from '../contacts';
 import type { AppPreferencesSnapshot } from '../core/runtime/app-stores';
 import type { DriveItem, DriveListing } from '../drive';
+import type { MailConversation, MailMessageDetail } from '../mail/domain';
+import { DEFAULT_BLOCKED_CSP } from '../mail/html-pipeline';
 import type { NoteFolderList, ScratchpadDocument } from '../notes';
 import { listRecentOpenedItems, recordRecentOpenedItem } from '../storage/recent-activity';
-import { upsertNotesOfflineText } from '../storage/search-index';
 import type { TaskResource } from '../tasks/types';
 import * as reconcileCoordinator from './core/reconcile-coordinator';
 import type { DriveLiveUpsertHook, DriveTombstoneHook } from './core';
@@ -21,6 +22,7 @@ import {
 import {
   createCalendarReadThroughStore,
   createContactsReadThroughStore,
+  createMailReadThroughStore,
   createMobileAppStores,
   createNotesReadThroughStore,
   type CreateMobileAppStoresOptions,
@@ -230,6 +232,68 @@ function makeContactDetail(
       { kind: 'TEL', line: 2, label: 'Mobile', value: '+1 (415) 555-0192' },
     ],
     ...overrides,
+  };
+}
+
+function makeMailMessageDetail(
+  overrides: Partial<MailMessageDetail> & { readonly id: string },
+): MailMessageDetail {
+  return {
+    thread_id: overrides.thread_id ?? `thr_${overrides.id}`,
+    account_id: overrides.account_id ?? 'acc_1',
+    folder_id: overrides.folder_id ?? 'fld_inbox',
+    subject: overrides.subject ?? `Subject ${overrides.id}`,
+    snippet: overrides.snippet ?? `Snippet for ${overrides.id}`,
+    text_body: overrides.text_body ?? `Body for ${overrides.id}`,
+    received_at: overrides.received_at ?? '2026-12-23T10:00:00.000Z',
+    is_read: overrides.is_read ?? false,
+    is_flagged: overrides.is_flagged ?? false,
+    has_html: overrides.has_html ?? true,
+    has_attachments: overrides.has_attachments ?? false,
+    from: overrides.from ?? { name: 'Alice', address: 'alice@example.test' },
+    ...overrides,
+  } as unknown as MailMessageDetail;
+}
+
+function makeMailConversation(
+  overrides: Partial<MailConversation> & { readonly id: string },
+): MailConversation {
+  const messageId = `msg_${overrides.id}`;
+  return {
+    account_id: overrides.account_id ?? 'acc_1',
+    subject: overrides.subject ?? `Conversation ${overrides.id}`,
+    drafts: overrides.drafts ?? [],
+    messages: overrides.messages ?? [
+      {
+        id: messageId,
+        thread_id: overrides.id,
+        account_id: overrides.account_id ?? 'acc_1',
+        folder_id: 'fld_inbox',
+        subject: overrides.subject ?? `Conversation ${overrides.id}`,
+        snippet: `Snippet ${overrides.id}`,
+        received_at: '2026-12-23T10:00:00.000Z',
+        is_read: false,
+        is_flagged: false,
+        has_html: true,
+        has_attachments: false,
+      },
+    ],
+    ...overrides,
+  } as unknown as MailConversation;
+}
+
+function makeSafeBlockedHtmlDoc(messageId: string, bodyText: string) {
+  return {
+    messageId,
+    html: `<!DOCTYPE html><html><body><p>${bodyText}</p></body></html>`,
+    securityPolicy: {
+      mode: 'blocked' as const,
+      csp: DEFAULT_BLOCKED_CSP,
+    },
+    remoteImagesLoaded: false as const,
+    remoteImageCount: 0,
+    senderAddress: 'alice@example.test',
+    senderAlwaysLoads: false,
   };
 }
 
@@ -653,47 +717,24 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
     }
   });
 
-  it('assembles frozen MobileAppStores with concrete stores.calendar, stores.contacts, stores.drive, and stores.notes, pre-wired optional Mail slot, and injected legacy reconcilers', async () => {
-    const legacyMailCalls: string[] = [];
-    const legacyCalendarCalls: string[] = [];
-    const legacyContactsCalls: string[] = [];
-    const legacyNotesCalls: string[] = [];
-
+  it('assembles frozen MobileAppStores with concrete required stores.calendar, stores.contacts, stores.drive, stores.notes, and stores.mail wired into Phase 1 sync reconciliation (#1788)', async () => {
     const { env, stores } = await createScopedBundle({
       instanceUrl: 'https://alpha.example.test',
       familyId: 'fam_alpha',
       userId: 'usr_alpha',
-      storeOptions: {
-        legacyBulkReconcilers: {
-          mail: async (_cache, changes) => {
-            legacyMailCalls.push(...changes.map((c) => c.resource_id));
-            return { affectedThreadIds: ['thr_injected_1'] };
-          },
-          // Must be skipped automatically because `createMobileAppStores` wires
-          // `stores.calendar.reconcileSyncChanges`, `stores.contacts.reconcileSyncChanges`,
-          // `stores.drive.reconcileSyncChanges`, and `stores.notes.reconcileSyncChanges`.
-          calendar: async (_cache, changes) => {
-            legacyCalendarCalls.push(...changes.map((c) => c.resource_id));
-          },
-          contacts: async (_cache, changes) => {
-            legacyContactsCalls.push(...changes.map((c) => c.resource_id));
-          },
-          notes: async (_cache, changes) => {
-            legacyNotesCalls.push(...changes.map((c) => c.resource_id));
-          },
-        },
-      },
     });
 
     try {
       expect(typeof createCalendarReadThroughStore).toBe('function');
       expect(typeof createContactsReadThroughStore).toBe('function');
       expect(typeof createNotesReadThroughStore).toBe('function');
+      expect(typeof createMailReadThroughStore).toBe('function');
       expect(Object.isFrozen(stores)).toBe(true);
       expect(Object.isFrozen(stores.calendar)).toBe(true);
       expect(Object.isFrozen(stores.contacts)).toBe(true);
       expect(Object.isFrozen(stores.drive)).toBe(true);
       expect(Object.isFrozen(stores.notes)).toBe(true);
+      expect(Object.isFrozen(stores.mail)).toBe(true);
       expect(typeof stores.calendar.readCalendars).toBe('function');
       expect(typeof stores.calendar.reconcileSyncChanges).toBe('function');
       expect(typeof stores.contacts.readAddressBooks).toBe('function');
@@ -702,7 +743,96 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       expect(typeof stores.drive.reconcileSyncChanges).toBe('function');
       expect(typeof stores.notes.readNote).toBe('function');
       expect(typeof stores.notes.reconcileSyncChanges).toBe('function');
-      expect(stores.mail).toBeUndefined();
+      expect(typeof stores.mail.readListPage).toBe('function');
+      expect(typeof stores.mail.reconcileSyncChanges).toBe('function');
+
+      await stores.mail.upsertConversations([
+        {
+          threadId: 'thr_wired_multi',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'WiredMailDeleteTarget',
+          latestAt: '2026-12-23T10:05:00.000Z',
+          detail: makeMailConversation({
+            id: 'thr_wired_multi',
+            account_id: 'acc_1',
+            subject: 'WiredMailDeleteTarget',
+            messages: [
+              {
+                id: 'msg_wired_del',
+                thread_id: 'thr_wired_multi',
+                account_id: 'acc_1',
+                folder_id: 'fld_inbox',
+                subject: 'WiredMailDeleteTarget',
+                snippet: 'Delete me',
+                received_at: '2026-12-23T10:01:00.000Z',
+                is_read: false,
+                is_flagged: false,
+                has_html: false,
+                has_attachments: false,
+              },
+              {
+                id: 'msg_wired_keep',
+                thread_id: 'thr_wired_multi',
+                account_id: 'acc_1',
+                folder_id: 'fld_inbox',
+                subject: 'WiredMailDeleteTarget',
+                snippet: 'Keep me',
+                received_at: '2026-12-23T10:05:00.000Z',
+                is_read: false,
+                is_flagged: false,
+                has_html: false,
+                has_attachments: false,
+              },
+            ] as MailConversation['messages'],
+          }),
+        },
+      ]);
+      await stores.mail.upsertMessages([
+        {
+          messageId: 'msg_wired_del',
+          threadId: 'thr_wired_multi',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-23T10:01:00.000Z',
+          detail: makeMailMessageDetail({
+            id: 'msg_wired_del',
+            thread_id: 'thr_wired_multi',
+            subject: 'WiredMailDeleteTarget',
+          }),
+        },
+        {
+          messageId: 'msg_wired_keep',
+          threadId: 'thr_wired_multi',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-23T10:05:00.000Z',
+          detail: makeMailMessageDetail({
+            id: 'msg_wired_keep',
+            thread_id: 'thr_wired_multi',
+            subject: 'WiredMailKeepSurvivor',
+          }),
+        },
+      ]);
+      await stores.mail.upsertSearchItems([
+        {
+          messageId: 'msg_wired_del',
+          threadId: 'thr_wired_multi',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          subject: 'WiredMailDeleteTarget',
+          senderName: 'Alice',
+          senderAddress: 'alice@example.test',
+          snippet: 'Delete me',
+          date: '2026-12-23T10:01:00.000Z',
+          isRead: false,
+          isStarred: false,
+          hasAttachments: false,
+        },
+      ]);
+      expect(await stores.mail.readCachedMessage('msg_wired_del')).not.toBeNull();
+      expect(await stores.search.searchMail('WiredMailDeleteTarget')).toHaveLength(1);
 
       await stores.calendar.upsertCachedEventDocuments([
         makeCalendarEventDoc({ id: 'evt_wired_del', summary: 'WiredCalendarDeleteTarget' }),
@@ -759,7 +889,7 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
           seq: 5,
           pillar: 'mail',
           resource_type: 'mail_message',
-          resource_id: 'msg_injected_1',
+          resource_id: 'msg_wired_del',
           op: 'delete',
         },
         {
@@ -792,14 +922,18 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
         },
       ]);
       expect(res.ok).toBe(true);
-      expect(legacyMailCalls).toEqual(['msg_injected_1']);
-      expect(legacyCalendarCalls).toEqual([]);
-      expect(legacyContactsCalls).toEqual([]);
-      expect(legacyNotesCalls).toEqual([]);
+      expect(res.chunksCommitted).toBe(1);
+      expect(res.mailEvicted).toBeGreaterThanOrEqual(1);
       expect(res.calendarEvicted).toBeGreaterThanOrEqual(1);
       expect(res.contactsEvicted).toBeGreaterThanOrEqual(1);
       expect(res.notesEvicted).toBeGreaterThanOrEqual(1);
-      expect(res.mailAffectedThreadIds).toEqual(['thr_injected_1']);
+      expect(res.mailAffectedThreadIds).toEqual(['thr_wired_multi']);
+      expect(await stores.mail.readCachedMessage('msg_wired_del')).toBeNull();
+      expect(await stores.mail.readCachedMessage('msg_wired_keep')).not.toBeNull();
+      expect((await stores.mail.readConversation('thr_wired_multi'))?.messages?.map((m) => m.id)).toEqual([
+        'msg_wired_keep',
+      ]);
+      expect(await stores.search.searchMail('WiredMailDeleteTarget')).toEqual([]);
       expect(await stores.calendar.readEventDetail('evt_wired_del')).toBeNull();
       expect(await stores.search.searchCalendar('WiredCalendarDeleteTarget')).toEqual([]);
       expect(await stores.contacts.readContact('cnt_wired_del')).toBeNull();
@@ -1534,16 +1668,21 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       const recentFetch = await stores.drive.fetchListing({ view: 'recent' });
       expect(recentFetch.cacheWrite.committed).toBe(true);
 
-      await upsertNotesOfflineText(env.cache, [
+      await stores.notes.upsertOfflineNotes([
         {
           noteId: 'fil_e2e_note',
           name: 'Spec.md',
           path: 'Projects/Spec.md',
+          relPath: 'Spec.md',
           parentId: 'fld_e2e_1',
+          noteFolderId: 'fld_e2e_1',
+          inNoteFolder: true,
+          pinned: false,
           title: 'Spec',
           content: 'Nested note content',
           tags: [],
           headings: [],
+          etag: '"etag-fil-e2e-note"',
           modifiedAt: '2026-12-20T10:00:00.000Z',
         },
       ]);
@@ -2440,6 +2579,608 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
     } finally {
       midRenameBatchGate.resolve(jsonResponse({ items: [], missing_ids: [], truncated_ids: [] }));
       await env.cleanup();
+    }
+  });
+
+  it('isolates stores.mail fences (sync delete, parent folder delete, & confirmed 404), per-ID + metadata write epochs, ADR-0034 safe-HTML lane & epochs, and rebuild generations across two (Instance, User) bundles (#1788)', async () => {
+    const fenceMsgGateA = createDeferred<Response>();
+    const fenceMsgGateB = createDeferred<Response>();
+    const parentFolderMsgGateA = createDeferred<Response>();
+    const parentFolderMsgGateB = createDeferred<Response>();
+    const genMsgGateA = createDeferred<Response>();
+    const genMsgGateB = createDeferred<Response>();
+    let fenceMsgFetchedA = false;
+    let fenceMsgFetchedB = false;
+    let parentMsgFetchedA = false;
+    let parentMsgFetchedB = false;
+
+    const bundleA = await createScopedBundle({
+      instanceUrl: 'https://alpha.example.test',
+      familyId: 'fam_alpha',
+      userId: 'usr_alpha',
+      fetchImpl: async (input) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        if (url.pathname === '/api/v1/mail/messages/msg_fence_shared') {
+          fenceMsgFetchedA = true;
+          return fenceMsgGateA.promise;
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_parent_shared') {
+          parentMsgFetchedA = true;
+          return parentFolderMsgGateA.promise;
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_404_shared') {
+          return jsonResponse({ detail: 'Message not found' }, 404);
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_gen_shared') {
+          return genMsgGateA.promise;
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+    const bundleB = await createScopedBundle({
+      instanceUrl: 'https://beta.example.test',
+      familyId: 'fam_beta',
+      userId: 'usr_beta',
+      fetchImpl: async (input) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        if (url.pathname === '/api/v1/mail/messages/msg_fence_shared') {
+          fenceMsgFetchedB = true;
+          return fenceMsgGateB.promise;
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_parent_shared') {
+          parentMsgFetchedB = true;
+          return parentFolderMsgGateB.promise;
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_404_shared') {
+          return jsonResponse(
+            makeMailMessageDetail({
+              id: 'msg_404_shared',
+              thread_id: 'thr_404_shared',
+              subject: 'Beta Live 404 Mail',
+            }),
+          );
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_gen_shared') {
+          return genMsgGateB.promise;
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    const holdATx = createDeferred<void>();
+    const enteredATx = createDeferred<void>();
+
+    try {
+      // 1. Direct message sync tombstone fence isolation across identical message IDs.
+      const inFlightFenceA = bundleA.stores.mail.fetchMessageDetail({
+        messageId: 'msg_fence_shared',
+      });
+      const inFlightFenceB = bundleB.stores.mail.fetchMessageDetail({
+        messageId: 'msg_fence_shared',
+      });
+      await flushMicrotasks(10);
+      expect(fenceMsgFetchedA).toBe(true);
+      expect(fenceMsgFetchedB).toBe(true);
+
+      bundleA.stores.markSyncTombstones([
+        {
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: 'msg_fence_shared',
+          op: 'delete',
+        },
+      ]);
+
+      fenceMsgGateA.resolve(
+        jsonResponse(
+          makeMailMessageDetail({
+            id: 'msg_fence_shared',
+            thread_id: 'thr_fence_shared',
+            subject: 'Alpha Stale Mail',
+          }),
+        ),
+      );
+      fenceMsgGateB.resolve(
+        jsonResponse(
+          makeMailMessageDetail({
+            id: 'msg_fence_shared',
+            thread_id: 'thr_fence_shared',
+            subject: 'Beta Live Mail',
+          }),
+        ),
+      );
+
+      const [resFenceA, resFenceB] = await Promise.all([inFlightFenceA, inFlightFenceB]);
+      expect(resFenceA.cacheWrite.committed).toBe(false);
+      expect(resFenceA.cacheWrite.skippedFencedCount).toBe(1);
+      expect(await bundleA.stores.mail.readMessageDetail('msg_fence_shared')).toBeNull();
+      expect(resFenceB.cacheWrite.committed).toBe(true);
+      expect((await bundleB.stores.mail.readMessageDetail('msg_fence_shared'))?.subject).toBe(
+        'Beta Live Mail',
+      );
+
+      // 2. Parent-aware folder fence isolation across identical folder/message IDs.
+      const inFlightParentA = bundleA.stores.mail.fetchMessageDetail({
+        messageId: 'msg_parent_shared',
+      });
+      const inFlightParentB = bundleB.stores.mail.fetchMessageDetail({
+        messageId: 'msg_parent_shared',
+      });
+      await flushMicrotasks(10);
+      expect(parentMsgFetchedA).toBe(true);
+      expect(parentMsgFetchedB).toBe(true);
+
+      bundleA.stores.markSyncTombstones([
+        {
+          pillar: 'mail',
+          resource_type: 'mail_folder',
+          resource_id: 'fld_parent_shared',
+          op: 'delete',
+        },
+      ]);
+
+      parentFolderMsgGateA.resolve(
+        jsonResponse(
+          makeMailMessageDetail({
+            id: 'msg_parent_shared',
+            thread_id: 'thr_parent_shared',
+            folder_id: 'fld_parent_shared',
+            subject: 'Alpha Deleted Folder Mail',
+          }),
+        ),
+      );
+      parentFolderMsgGateB.resolve(
+        jsonResponse(
+          makeMailMessageDetail({
+            id: 'msg_parent_shared',
+            thread_id: 'thr_parent_shared',
+            folder_id: 'fld_parent_shared',
+            subject: 'Beta Live Folder Mail',
+          }),
+        ),
+      );
+
+      const [resParentA, resParentB] = await Promise.all([inFlightParentA, inFlightParentB]);
+      expect(resParentA.cacheWrite.committed).toBe(false);
+      expect(resParentA.cacheWrite.skippedFencedCount).toBe(1);
+      expect(await bundleA.stores.mail.readMessageDetail('msg_parent_shared')).toBeNull();
+      expect(resParentB.cacheWrite.committed).toBe(true);
+      expect((await bundleB.stores.mail.readMessageDetail('msg_parent_shared'))?.subject).toBe(
+        'Beta Live Folder Mail',
+      );
+
+      // 3. Confirmed HTTP 404 fence on bundle A must not fence bundle B's identical message ID.
+      const res404A = await bundleA.stores.mail.fetchMessageDetail({ messageId: 'msg_404_shared' });
+      expect(res404A.notFound).toBe(true);
+      expect(await bundleA.stores.mail.readMessageDetail('msg_404_shared')).toBeNull();
+
+      const res404B = await bundleB.stores.mail.fetchMessageDetail({ messageId: 'msg_404_shared' });
+      expect(res404B.notFound).toBe(false);
+      expect(res404B.cacheWrite.committed).toBe(true);
+      expect((await bundleB.stores.mail.readMessageDetail('msg_404_shared'))?.subject).toBe(
+        'Beta Live 404 Mail',
+      );
+
+      // 4. Per-ID & metadata write-order epoch isolation across bundles.
+      const olderMsgTokenA = bundleA.stores.mail.captureFenceToken();
+      const olderMsgTokenB = bundleB.stores.mail.captureFenceToken();
+      const newerMsgWriteA = await bundleA.stores.mail.upsertMessages([
+        {
+          messageId: 'msg_epoch_shared',
+          threadId: 'thr_epoch_shared',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-23T12:00:00.000Z',
+          detail: makeMailMessageDetail({
+            id: 'msg_epoch_shared',
+            thread_id: 'thr_epoch_shared',
+            subject: 'Alpha Committed v2',
+          }),
+        },
+      ]);
+      expect(newerMsgWriteA.ok).toBe(true);
+      expect(newerMsgWriteA.writtenCount).toBe(1);
+
+      const staleMsgWriteA = await bundleA.stores.mail.upsertMessages(
+        [
+          {
+            messageId: 'msg_epoch_shared',
+            threadId: 'thr_epoch_shared',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            dateIso: '2026-12-23T11:00:00.000Z',
+            detail: makeMailMessageDetail({
+              id: 'msg_epoch_shared',
+              thread_id: 'thr_epoch_shared',
+              subject: 'Alpha Stale v1',
+            }),
+          },
+        ],
+        { writeToken: olderMsgTokenA },
+      );
+      const freshMsgWriteB = await bundleB.stores.mail.upsertMessages(
+        [
+          {
+            messageId: 'msg_epoch_shared',
+            threadId: 'thr_epoch_shared',
+            accountId: 'acc_1',
+            folderId: 'fld_inbox',
+            dateIso: '2026-12-23T11:00:00.000Z',
+            detail: makeMailMessageDetail({
+              id: 'msg_epoch_shared',
+              thread_id: 'thr_epoch_shared',
+              subject: 'Beta Fresh v1',
+            }),
+          },
+        ],
+        { writeToken: olderMsgTokenB },
+      );
+      expect(staleMsgWriteA.ok).toBe(true);
+      expect(staleMsgWriteA.writtenCount).toBe(0);
+      expect(staleMsgWriteA.skippedStaleCount).toBe(1);
+      expect((await bundleA.stores.mail.readMessageDetail('msg_epoch_shared'))?.subject).toBe(
+        'Alpha Committed v2',
+      );
+      expect(freshMsgWriteB.ok).toBe(true);
+      expect(freshMsgWriteB.writtenCount).toBe(1);
+      expect(freshMsgWriteB.skippedStaleCount).toBe(0);
+      expect((await bundleB.stores.mail.readMessageDetail('msg_epoch_shared'))?.subject).toBe(
+        'Beta Fresh v1',
+      );
+
+      // Metadata write-order epoch isolation (`mail:cached:folders`).
+      const olderMetaTokenA = bundleA.stores.mail.captureFenceToken();
+      const olderMetaTokenB = bundleB.stores.mail.captureFenceToken();
+      const newerFoldersA = await bundleA.stores.mail.writeFolders([
+        {
+          id: 'fld_alpha_v2',
+          account_id: 'acc_1',
+          role: 'inbox',
+          display_name: 'Alpha Folders v2',
+          selectable: true,
+        } as never,
+      ]);
+      expect(newerFoldersA.written).toBe(true);
+
+      const staleFoldersA = await bundleA.stores.mail.writeFolders(
+        [
+          {
+            id: 'fld_alpha_v1',
+            account_id: 'acc_1',
+            role: 'inbox',
+            display_name: 'Alpha Folders Stale v1',
+            selectable: true,
+          } as never,
+        ],
+        { writeToken: olderMetaTokenA },
+      );
+      const freshFoldersB = await bundleB.stores.mail.writeFolders(
+        [
+          {
+            id: 'fld_beta_v1',
+            account_id: 'acc_1',
+            role: 'inbox',
+            display_name: 'Beta Folders Fresh v1',
+            selectable: true,
+          } as never,
+        ],
+        { writeToken: olderMetaTokenB },
+      );
+      expect(staleFoldersA.written).toBe(false);
+      expect(staleFoldersA.skippedStale).toBe(true);
+      expect((await bundleA.stores.mail.readFolders())?.[0]?.display_name).toBe('Alpha Folders v2');
+      expect(freshFoldersB.written).toBe(true);
+      expect(freshFoldersB.skippedStale).toBe(false);
+      expect((await bundleB.stores.mail.readFolders())?.[0]?.display_name).toBe(
+        'Beta Folders Fresh v1',
+      );
+
+      // 5. ADR-0034 safe-HTML write-epoch, exact-key `mail:html:<userId>:<messageId>`, and `'mail'` lane isolation.
+      const olderHtmlTokenA = bundleA.stores.mail.captureFenceToken();
+      const olderHtmlTokenB = bundleB.stores.mail.captureFenceToken();
+
+      const newerHtmlA = await bundleA.stores.mail.saveSafeHtml(
+        'msg_epoch_shared',
+        makeSafeBlockedHtmlDoc('msg_epoch_shared', 'Alpha Safe HTML v2'),
+      );
+      expect(newerHtmlA.ok).toBe(true);
+      expect(newerHtmlA.saved).toBe(true);
+      expect(newerHtmlA.location).toBe('indexed');
+
+      const staleHtmlA = await bundleA.stores.mail.saveSafeHtml(
+        'msg_epoch_shared',
+        makeSafeBlockedHtmlDoc('msg_epoch_shared', 'Alpha Safe HTML Stale v1'),
+        { writeToken: olderHtmlTokenA },
+      );
+      const freshHtmlB = await bundleB.stores.mail.saveSafeHtml(
+        'msg_epoch_shared',
+        makeSafeBlockedHtmlDoc('msg_epoch_shared', 'Beta Safe HTML Fresh v1'),
+        { writeToken: olderHtmlTokenB },
+      );
+      expect(staleHtmlA.saved).toBe(false);
+      expect(staleHtmlA.rejectedReason).toBe('stale_epoch');
+      expect((await bundleA.stores.mail.readSafeHtml('msg_epoch_shared'))?.html).toContain(
+        'Alpha Safe HTML v2',
+      );
+      expect(freshHtmlB.saved).toBe(true);
+      expect(freshHtmlB.location).toBe('indexed');
+      expect((await bundleB.stores.mail.readSafeHtml('msg_epoch_shared'))?.html).toContain(
+        'Beta Safe HTML Fresh v1',
+      );
+
+      // Unindexed legacy safe-HTML key uses each bundle's own `userId` (`usr_alpha` vs `usr_beta`),
+      // and holding bundle A's SQLite tx / `'mail'` lane never blocks bundle B's safe-HTML lane.
+      const blockingATx = bundleA.env.cache.withTransaction(async () => {
+        enteredATx.resolve();
+        await holdATx.promise;
+      });
+      await enteredATx.promise;
+
+      const queuedHtmlA = bundleA.stores.mail.saveSafeHtml(
+        'msg_legacy_lane',
+        makeSafeBlockedHtmlDoc('msg_legacy_lane', 'Alpha Legacy Lane HTML'),
+      );
+      const immediateHtmlB = await bundleB.stores.mail.saveSafeHtml(
+        'msg_legacy_lane',
+        makeSafeBlockedHtmlDoc('msg_legacy_lane', 'Beta Independent Lane HTML'),
+      );
+      expect(immediateHtmlB.ok).toBe(true);
+      expect(immediateHtmlB.saved).toBe(true);
+      expect(immediateHtmlB.location).toBe('legacy');
+      expect(await bundleB.env.cache.getValue('mail:html:usr_beta:msg_legacy_lane')).not.toBeNull();
+      expect(await bundleB.env.cache.getValue('mail:html:usr_alpha:msg_legacy_lane')).toBeNull();
+
+      holdATx.resolve();
+      await blockingATx;
+      const completedHtmlA = await queuedHtmlA;
+      expect(completedHtmlA.ok).toBe(true);
+      expect(completedHtmlA.saved).toBe(true);
+      expect(completedHtmlA.location).toBe('legacy');
+      expect(await bundleA.env.cache.getValue('mail:html:usr_alpha:msg_legacy_lane')).not.toBeNull();
+      expect(await bundleA.env.cache.getValue('mail:html:usr_beta:msg_legacy_lane')).toBeNull();
+
+      // 6. CacheStore rebuild-generation isolation across bundles.
+      const inFlightGenA = bundleA.stores.mail.fetchMessageDetail({ messageId: 'msg_gen_shared' });
+      const inFlightGenB = bundleB.stores.mail.fetchMessageDetail({ messageId: 'msg_gen_shared' });
+      await flushMicrotasks(10);
+
+      await bundleA.env.cache.rebuild();
+      expect(bundleA.env.cache.getRebuildGeneration()).toBe(1);
+      expect(bundleB.env.cache.getRebuildGeneration()).toBe(0);
+
+      genMsgGateA.resolve(
+        jsonResponse(
+          makeMailMessageDetail({
+            id: 'msg_gen_shared',
+            thread_id: 'thr_gen_shared',
+            subject: 'Alpha Pre-Rebuild Mail',
+          }),
+        ),
+      );
+      genMsgGateB.resolve(
+        jsonResponse(
+          makeMailMessageDetail({
+            id: 'msg_gen_shared',
+            thread_id: 'thr_gen_shared',
+            subject: 'Beta Unaffected Mail',
+          }),
+        ),
+      );
+
+      const [resGenA, resGenB] = await Promise.all([inFlightGenA, inFlightGenB]);
+      expect(resGenA.cacheWrite.status).toBe('skipped');
+      expect(resGenA.cacheWrite.skipReason).toBe('stale_generation');
+      expect(await bundleA.stores.mail.readMessageDetail('msg_gen_shared')).toBeNull();
+      expect(resGenB.cacheWrite.committed).toBe(true);
+      expect((await bundleB.stores.mail.readMessageDetail('msg_gen_shared'))?.subject).toBe(
+        'Beta Unaffected Mail',
+      );
+    } finally {
+      holdATx.resolve();
+      fenceMsgGateA.resolve(jsonResponse({}));
+      fenceMsgGateB.resolve(jsonResponse({}));
+      parentFolderMsgGateA.resolve(jsonResponse({}));
+      parentFolderMsgGateB.resolve(jsonResponse({}));
+      genMsgGateA.resolve(jsonResponse({}));
+      genMsgGateB.resolve(jsonResponse({}));
+      await bundleA.env.cleanup();
+      await bundleB.env.cleanup();
+    }
+  });
+
+  it('isolates stores.mail write queues, active background prefetch loops, and session teardown draining across two (Instance, User) bundles (#1788)', async () => {
+    const alphaPrefetchEntered = createDeferred<void>();
+    const alphaPrefetchGate = createDeferred<Response>();
+    const betaPrefetchEntered = createDeferred<void>();
+    const betaPrefetchGate = createDeferred<Response>();
+
+    const bundleA = await createScopedBundle({
+      instanceUrl: 'https://alpha.example.test',
+      familyId: 'fam_alpha',
+      userId: 'usr_alpha',
+      fetchImpl: async (input, init) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        if (url.pathname === '/api/v1/mail/accounts') {
+          alphaPrefetchEntered.resolve();
+          return createAbortableGateResponse(alphaPrefetchGate.promise, signal);
+        }
+        return jsonResponse({ items: [] });
+      },
+    });
+    const bundleB = await createScopedBundle({
+      instanceUrl: 'https://beta.example.test',
+      familyId: 'fam_beta',
+      userId: 'usr_beta',
+      fetchImpl: async (input, init) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        if (url.pathname === '/api/v1/mail/accounts') {
+          betaPrefetchEntered.resolve();
+          return createAbortableGateResponse(betaPrefetchGate.promise, signal);
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/mail/views') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/mail/follow-ups/counts') {
+          return jsonResponse({ due_count: 0, waiting_count: 0 });
+        }
+        if (url.pathname === '/api/v1/mail/snoozes/counts') {
+          return jsonResponse({ conversation_count: 0, message_count: 0 });
+        }
+        if (url.pathname === '/api/v1/mail/vips') {
+          return jsonResponse({ items: [], resolved_emails: [] });
+        }
+        if (url.pathname === '/api/v1/mail/follow-ups') {
+          return jsonResponse({ due: [], due_count: 0, waiting: [], waiting_count: 0 });
+        }
+        if (url.pathname === '/api/v1/mail/drafts/view') {
+          return jsonResponse({ items: [], has_more: false, next_cursor: null, total_count: 0 });
+        }
+        if (url.pathname === '/api/v1/mail/scheduled') {
+          return jsonResponse({ items: [], has_more: false, next_cursor: null, total_count: 0 });
+        }
+        if (url.pathname === '/api/v1/mail/outbox') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          return jsonResponse({ items: [], has_more: false, next_cursor: null });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    const holdATx = createDeferred<void>();
+    const enteredATx = createDeferred<void>();
+
+    try {
+      // 1. Start simultaneous `stores.mail.prefetchBackground` runs on both bundles.
+      let alphaPrefetchSettled = false;
+      const prefetchA = bundleA.stores.mail.prefetchBackground({ budget: 'short' }).then((res) => {
+        alphaPrefetchSettled = true;
+        return res;
+      });
+      const prefetchB = bundleB.stores.mail.prefetchBackground({ budget: 'short' });
+      await Promise.all([alphaPrefetchEntered.promise, betaPrefetchEntered.promise]);
+
+      // 2. Hold an active SQLite tx on bundle A and queue a Mail write while bundle B writes freely.
+      const blockingATx = bundleA.env.cache.withTransaction(async () => {
+        enteredATx.resolve();
+        await holdATx.promise;
+      });
+      await enteredATx.promise;
+
+      const queuedWriteA = bundleA.stores.mail.upsertMessages([
+        {
+          messageId: 'msg_teardown_q',
+          threadId: 'thr_teardown_q',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-23T12:00:00.000Z',
+          detail: makeMailMessageDetail({
+            id: 'msg_teardown_q',
+            thread_id: 'thr_teardown_q',
+            subject: 'Alpha Queued Mail',
+          }),
+        },
+      ]);
+
+      const immediateWriteB = await bundleB.stores.mail.upsertMessages([
+        {
+          messageId: 'msg_teardown_q',
+          threadId: 'thr_teardown_q',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-23T12:00:00.000Z',
+          detail: makeMailMessageDetail({
+            id: 'msg_teardown_q',
+            thread_id: 'thr_teardown_q',
+            subject: 'Beta Independent Mail',
+          }),
+        },
+      ]);
+      expect(immediateWriteB.ok).toBe(true);
+      expect((await bundleB.stores.mail.readMessageDetail('msg_teardown_q'))?.subject).toBe(
+        'Beta Independent Mail',
+      );
+
+      // 3. Teardown bundle A: aborts and drains bundle A's active prefetch + queued write strictly
+      //    before `storage:close`, without touching bundle B.
+      const teardownA = bundleA.env.runSessionTeardown();
+      await flushMicrotasks(10);
+      holdATx.resolve();
+      await blockingATx;
+      const queuedWriteARes = await queuedWriteA;
+      await teardownA;
+
+      expect(alphaPrefetchSettled).toBe(true);
+      const prefetchARes = await prefetchA;
+      expect(prefetchARes.aborted).toBe(true);
+      expect(queuedWriteARes.ok).toBe(false);
+      expect(queuedWriteARes.stoppedReason).toBe('teardown');
+      expect(bundleA.env.events).toEqual(['teardown:start', 'teardown:done', 'storage:close']);
+
+      const postTeardownWriteA = await bundleA.stores.mail.upsertMessages([
+        {
+          messageId: 'msg_after_teardown',
+          threadId: 'thr_after_teardown',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-23T12:05:00.000Z',
+          detail: makeMailMessageDetail({ id: 'msg_after_teardown' }),
+        },
+      ]);
+      expect(postTeardownWriteA.ok).toBe(false);
+      expect(postTeardownWriteA.stoppedReason).toBe('teardown');
+
+      // 4. Bundle B's simultaneous prefetch completes cleanly and subsequent Mail ops still work.
+      betaPrefetchGate.resolve(
+        jsonResponse({
+          items: [
+            {
+              id: 'acc_beta',
+              email: 'beta@example.test',
+              display_name: 'Beta',
+              provider: 'imap',
+              include_in_all_inboxes: true,
+              local_copy_window: '90d',
+              state: 'connected',
+            },
+          ],
+        }),
+      );
+      const prefetchBRes = await prefetchB;
+      expect(prefetchBRes.aborted).toBe(false);
+      expect((await bundleB.stores.mail.readAccounts())?.[0]?.id).toBe('acc_beta');
+
+      const reconcileB = await bundleB.stores.reconcileSyncChanges([
+        {
+          seq: 10,
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: 'msg_teardown_q',
+          op: 'delete',
+        },
+      ]);
+      expect(reconcileB.ok).toBe(true);
+      expect(await bundleB.stores.mail.readMessageDetail('msg_teardown_q')).toBeNull();
+    } finally {
+      holdATx.resolve();
+      alphaPrefetchGate.resolve(jsonResponse({ items: [] }));
+      betaPrefetchGate.resolve(jsonResponse({ items: [] }));
+      await bundleA.env.cleanup();
+      await bundleB.env.cleanup();
     }
   });
 });
