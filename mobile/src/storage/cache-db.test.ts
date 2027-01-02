@@ -6,6 +6,7 @@ import { createOutpostClient, getQuerySeq, recordQuerySeqValue } from '@outpost/
 import { QueryClient, hashKey } from '@tanstack/react-query';
 
 import { createStoreCoreBundle, createSyncReconcileCoordinator } from '../stores/core';
+import { createStrictSyncReconcileStoreDelegates } from '../stores/core/test-harness';
 import { createDriveReadThroughStore } from '../stores/drive';
 import { createMailReadThroughStore } from '../stores/mail';
 import { createNotesReadThroughStore } from '../stores/notes';
@@ -66,11 +67,11 @@ function createCacheDbTestStores(cache: CacheStore) {
     cache: core.cache,
     queue: core.queue,
     fences: core.fences,
-    storeDelegates: {
+    storeDelegates: createStrictSyncReconcileStoreDelegates({
       mail: mailStore.reconcileSyncChanges,
       drive: driveStore.reconcileSyncChanges,
       notes: notesStore.reconcileSyncChanges,
-    },
+    }),
   });
   return {
     core,

@@ -18,7 +18,11 @@ import type {
 } from '../../mail/domain';
 import { DEFAULT_BLOCKED_CSP } from '../../mail/html-pipeline';
 import { createSyncReconcileCoordinator } from '../core/reconcile-coordinator';
-import { createDeferred, createStoreCoreTestContext } from '../core/test-harness';
+import {
+  createDeferred,
+  createStoreCoreTestContext,
+  createStrictSyncReconcileStoreDelegates,
+} from '../core/test-harness';
 import { createMailReadThroughStore, type MailReadThroughStore } from './index';
 
 function jsonResponse(
@@ -240,7 +244,9 @@ describe('createMailReadThroughStore assembly (#1787)', () => {
         cache: ctx.core.cache,
         queue: ctx.core.queue,
         fences: ctx.core.fences,
-        storeDelegates: { mail: store.reconcileSyncChanges },
+        storeDelegates: createStrictSyncReconcileStoreDelegates({
+          mail: store.reconcileSyncChanges,
+        }),
       });
       const reconcileRes = await coordinator.reconcileSyncChanges([
         {
