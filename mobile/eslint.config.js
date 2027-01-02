@@ -457,11 +457,6 @@ const MAIL_DOMAIN_LOCAL_BARREL_REGEX = '^\\.(\\/(index(\\.[jt]sx?)?)?)?$';
 // `surfaces/`, `navigation/`, `auth/`, `screens/`, `components/`, `sync/`, `storage/`,
 // `stores/`, `queue/`, other `core/*`, or `../mail` mixed barrel).
 const MAIL_DOMAIN_FORBIDDEN_PARENT_REGEX = '^\\.\\.(\\/(?!core\\/http(\\.[jt]sx?)?$).*)?$';
-// TEMPORARY (#1779, removed in #1798): allow ONLY `../storage/bulk-cache` and `../storage/cache-db`
-// (in addition to `../core/http`) inside `src/mail/html-pipeline.ts` until
-// `createMailHtmlOfflineCache` is removed.
-const MAIL_HTML_PIPELINE_FORBIDDEN_PARENT_REGEX =
-  '^\\.\\.(\\/(?!(core\\/http|storage\\/(bulk-cache|cache-db))(\\.[jt]sx?)?$).*)?$';
 // Allow `@/core/http` and pure `@/mail/<submodule>` (excluding `@/mail`, `@/mail/`,
 // `@/mail/index`, `@/mail/MailHtmlReader`, and `@/mail/composer-engine`).
 const MAIL_DOMAIN_FORBIDDEN_ALIAS_REGEX =
@@ -474,12 +469,6 @@ const MAIL_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX = [
   MAIL_DOMAIN_FORBIDDEN_PARENT_REGEX,
   MAIL_DOMAIN_FORBIDDEN_ALIAS_REGEX,
 ].join('|');
-const MAIL_HTML_PIPELINE_EXTRA_FORBIDDEN_DYNAMIC_REGEX = [
-  MAIL_DOMAIN_FORBIDDEN_EXPO_DYNAMIC_REGEX,
-  MAIL_DOMAIN_LOCAL_BARREL_REGEX,
-  MAIL_HTML_PIPELINE_FORBIDDEN_PARENT_REGEX,
-  MAIL_DOMAIN_FORBIDDEN_ALIAS_REGEX,
-].join('|');
 
 const MAIL_DOMAIN_RESTRICTED_IMPORT_PATHS = [
   ...createFrameworkFreeImportPaths(MAIL_DOMAIN_SCOPE),
@@ -488,7 +477,7 @@ const MAIL_DOMAIN_RESTRICTED_IMPORT_PATHS = [
     message: `${MAIL_DOMAIN_SCOPE} must stay Expo-free.`,
   },
 ];
-const MAIL_DOMAIN_SHARED_IMPORT_PATTERNS = [
+const MAIL_DOMAIN_RESTRICTED_IMPORT_PATTERNS = [
   ...createFrameworkFreeImportPatterns(MAIL_DOMAIN_SCOPE),
   ...createNoMailUiImportPatterns(MAIL_DOMAIN_SCOPE),
   {
@@ -503,28 +492,14 @@ const MAIL_DOMAIN_SHARED_IMPORT_PATTERNS = [
     regex: MAIL_DOMAIN_FORBIDDEN_ALIAS_REGEX,
     message: `${MAIL_DOMAIN_SCOPE} may only import @/core/http or pure @/mail/* submodules via @/ aliases.`,
   },
-];
-const MAIL_DOMAIN_RESTRICTED_IMPORT_PATTERNS = [
-  ...MAIL_DOMAIN_SHARED_IMPORT_PATTERNS,
   {
     regex: MAIL_DOMAIN_FORBIDDEN_PARENT_REGEX,
     message: `${MAIL_DOMAIN_SCOPE} may only import ../core/http outside src/mail/ (no screens/, surfaces/, navigation/, auth/, storage/, stores/, sync/, queue/, or other core/ modules).`,
   },
 ];
-const MAIL_HTML_PIPELINE_RESTRICTED_IMPORT_PATTERNS = [
-  ...MAIL_DOMAIN_SHARED_IMPORT_PATTERNS,
-  {
-    regex: MAIL_HTML_PIPELINE_FORBIDDEN_PARENT_REGEX,
-    message:
-      'mobile/src/mail/html-pipeline.ts may only import ../core/http (plus temporary ../storage/bulk-cache and ../storage/cache-db until #1798 removes createMailHtmlOfflineCache).',
-  },
-];
-const MAIL_DOMAIN_SHARED_SYNTAX = [
+const MAIL_DOMAIN_RESTRICTED_SYNTAX = [
   ...createFrameworkFreeSyntax(MAIL_DOMAIN_SCOPE),
   ...createNoMailUiSyntax(MAIL_DOMAIN_SCOPE),
-];
-const MAIL_DOMAIN_RESTRICTED_SYNTAX = [
-  ...MAIL_DOMAIN_SHARED_SYNTAX,
   {
     selector: `ImportExpression[source.value=/${MAIL_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
     message: `${MAIL_DOMAIN_SCOPE} must not dynamically import expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http.`,
@@ -536,24 +511,6 @@ const MAIL_DOMAIN_RESTRICTED_SYNTAX = [
   {
     selector: `TSImportType[source.value=/${MAIL_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
     message: `${MAIL_DOMAIN_SCOPE} must not reference expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http via inline import() types.`,
-  },
-];
-const MAIL_HTML_PIPELINE_RESTRICTED_SYNTAX = [
-  ...MAIL_DOMAIN_SHARED_SYNTAX,
-  {
-    selector: `ImportExpression[source.value=/${MAIL_HTML_PIPELINE_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
-    message:
-      'mobile/src/mail/html-pipeline.ts must not dynamically import expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http (and temporary bulk-cache/cache-db).',
-  },
-  {
-    selector: `CallExpression[callee.name="require"][arguments.0.value=/${MAIL_HTML_PIPELINE_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
-    message:
-      'mobile/src/mail/html-pipeline.ts must not require() expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http (and temporary bulk-cache/cache-db).',
-  },
-  {
-    selector: `TSImportType[source.value=/${MAIL_HTML_PIPELINE_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
-    message:
-      'mobile/src/mail/html-pipeline.ts must not reference expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http (and temporary bulk-cache/cache-db) via inline import() types.',
   },
 ];
 
@@ -768,8 +725,6 @@ module.exports = defineConfig([
       'src/mail/composer-engine/**',
       // Mixed root barrel re-exporting UI modules (`MailHtmlReader`, `composer-engine`).
       'src/mail/index.{js,jsx,ts,tsx}',
-      // TEMPORARY (#1779, removed in #1798): covered by dedicated block below with storage exemption.
-      'src/mail/html-pipeline.{js,jsx,ts,tsx}',
       '**/*.test.{js,jsx,ts,tsx}',
       '**/*.spec.{js,jsx,ts,tsx}',
       '**/*test-harness*.{js,jsx,ts,tsx}',
@@ -785,29 +740,6 @@ module.exports = defineConfig([
       'no-restricted-syntax': [
         'error',
         ...MAIL_DOMAIN_RESTRICTED_SYNTAX,
-        ...PROD_NO_TEST_HARNESS_SYNTAX,
-      ],
-    },
-  },
-  // TEMPORARY (#1779, removed in #1798): `html-pipeline.ts` retains `createMailHtmlOfflineCache`
-  // until callers migrate to `stores.mail`, so only `storage/bulk-cache` and `storage/cache-db`
-  // are temporarily exempted from the pure Mail domain `storage/` ban.
-  {
-    files: ['src/mail/html-pipeline.{js,jsx,ts,tsx}'],
-    rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          paths: [...MAIL_DOMAIN_RESTRICTED_IMPORT_PATHS, ...PROD_NO_TEST_HARNESS_PATHS],
-          patterns: [
-            ...MAIL_HTML_PIPELINE_RESTRICTED_IMPORT_PATTERNS,
-            ...PROD_NO_TEST_HARNESS_PATTERNS,
-          ],
-        },
-      ],
-      'no-restricted-syntax': [
-        'error',
-        ...MAIL_HTML_PIPELINE_RESTRICTED_SYNTAX,
         ...PROD_NO_TEST_HARNESS_SYNTAX,
       ],
     },

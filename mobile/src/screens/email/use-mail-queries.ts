@@ -15,7 +15,7 @@ import {
   type UseInfiniteQueryResult,
   type UseQueryResult,
 } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '@/auth/capabilities';
 import {
@@ -85,6 +85,24 @@ export function getMailStoreSeedVersion(mailStore: MailReadThroughStore | null):
   return version;
 }
 
+function subscribeOnlineManager(listener: () => void): () => void {
+  return onlineManager.subscribe(() => {
+    listener();
+  });
+}
+
+function getOnlineManagerSnapshot(): boolean {
+  return onlineManager.isOnline();
+}
+
+function useOnlineManagerIsOnline(): boolean {
+  return useSyncExternalStore(
+    subscribeOnlineManager,
+    getOnlineManagerSnapshot,
+    getOnlineManagerSnapshot,
+  );
+}
+
 function isMailEffectivelyOffline(explicitOffline?: boolean): boolean {
   return Boolean(explicitOffline) || !onlineManager.isOnline();
 }
@@ -133,14 +151,16 @@ function useInvalidateOnOnlineTransition(
   explicitOffline: boolean,
   canRefetchOnline: boolean,
 ): void {
-  const prevOfflineRef = useRef(explicitOffline);
+  const isOnline = useOnlineManagerIsOnline();
+  const effectivelyOffline = Boolean(explicitOffline) || !isOnline;
+  const prevOfflineRef = useRef(effectivelyOffline);
   useEffect(() => {
     const wasOffline = prevOfflineRef.current;
-    prevOfflineRef.current = explicitOffline;
-    if (wasOffline && !explicitOffline && canRefetchOnline && onlineManager.isOnline()) {
+    prevOfflineRef.current = effectivelyOffline;
+    if (wasOffline && !effectivelyOffline && canRefetchOnline) {
       void queryClient.invalidateQueries({ queryKey, exact: true });
     }
-  }, [canRefetchOnline, explicitOffline, queryClient, queryKey]);
+  }, [canRefetchOnline, effectivelyOffline, queryClient, queryKey]);
 }
 
 export interface UseMailQueryBaseOptions {
@@ -1240,7 +1260,8 @@ export function useMailMessageHtmlQuery(
 
   const cleanMessageId = messageId.trim();
   const baseEnabled = (options.enabled ?? true) && Boolean(cleanMessageId);
-  const effectivelyOffline = isMailEffectivelyOffline(explicitOffline);
+  const isOnline = useOnlineManagerIsOnline();
+  const effectivelyOffline = Boolean(explicitOffline) || !isOnline;
   const effectiveLoadRemote = !effectivelyOffline && Boolean(loadRemote);
   const hasLiveHtmlTransport = Boolean(apiClient) || Boolean(instanceUrl && getAccessToken);
   const supportsInlineCid = useMemo(

@@ -90,7 +90,6 @@ describe('pure mobile/src/mail domain modules (#1779)', () => {
     const exportedKeys = new Set(Object.keys(mailDomain));
     for (const forbidden of [
       'MailHtmlReader',
-      'createMailHtmlOfflineCache',
       'fetchAndPrepareMailHtml',
       'prepareMailHtmlDocument',
       'resolveRowAvatar',
@@ -185,9 +184,9 @@ describe('pure mobile/src/mail domain modules (#1779)', () => {
       expect(isSafeBlockedMailHtmlDocument(safeDoc)).toBe(true);
       expect(isSafeBlockedMailHtmlDocument(null)).toBe(false);
       expect(isSafeBlockedMailHtmlDocument({ ...safeDoc, remoteImagesLoaded: true })).toBe(false);
-      expect(
-        isSafeBlockedMailHtmlDocument({ ...safeDoc, securityPolicy: { mode: 'proxy' } }),
-      ).toBe(false);
+      expect(isSafeBlockedMailHtmlDocument({ ...safeDoc, securityPolicy: { mode: 'proxy' } })).toBe(
+        false,
+      );
       expect(
         isSafeBlockedMailHtmlDocument({ ...safeDoc, securityPolicy: { mode: 'direct' } }),
       ).toBe(false);
@@ -293,9 +292,9 @@ describe('pure mobile/src/mail domain modules (#1779)', () => {
       ).toEqual({
         excludeFolderIds: ['mfl_trash1', 'mfl_spam1'],
       });
-      expect(resolveCachedMailFolderFilters({ kind: 'unified', id: 'all_inboxes' }, accounts)).toEqual(
-        { emptyResult: true },
-      );
+      expect(
+        resolveCachedMailFolderFilters({ kind: 'unified', id: 'all_inboxes' }, accounts),
+      ).toEqual({ emptyResult: true });
       expect(
         resolveCachedMailFolderFilters({ kind: 'unified', id: 'all_inboxes' }, accounts, folders),
       ).toEqual({
@@ -310,21 +309,15 @@ describe('pure mobile/src/mail domain modules (#1779)', () => {
     });
 
     it('parses timestamps, computes effective latest_at and min non-pinned timestamp, and caps prefetch windows at 365 days', () => {
-      expect(parseMailTimestampMs('2026-06-01T12:00:00Z')).toBe(
-        Date.parse('2026-06-01T12:00:00Z'),
-      );
+      expect(parseMailTimestampMs('2026-06-01T12:00:00Z')).toBe(Date.parse('2026-06-01T12:00:00Z'));
       expect(parseMailTimestampMs('not-a-date')).toBe(0);
       expect(parseMailTimestampMs(null)).toBe(0);
 
-      expect(
-        resolveEffectiveMailLatestAt('2026-06-01T10:00:00Z', '2026-06-01T12:00:00Z'),
-      ).toEqual({
+      expect(resolveEffectiveMailLatestAt('2026-06-01T10:00:00Z', '2026-06-01T12:00:00Z')).toEqual({
         iso: '2026-06-01T12:00:00Z',
         ms: Date.parse('2026-06-01T12:00:00Z'),
       });
-      expect(
-        resolveEffectiveMailLatestAt('2026-06-01T14:00:00Z', '2026-06-01T12:00:00Z'),
-      ).toEqual({
+      expect(resolveEffectiveMailLatestAt('2026-06-01T14:00:00Z', '2026-06-01T12:00:00Z')).toEqual({
         iso: '2026-06-01T14:00:00Z',
         ms: Date.parse('2026-06-01T14:00:00Z'),
       });
@@ -392,23 +385,21 @@ describe('pure mobile/src/mail domain modules (#1779)', () => {
       expect(normalizedMsg.mode).toBe('flat');
       expect(normalizedMsg.unreadCount).toBe(0);
 
-      const cachedConvRec: MailCachedConversationRecord<
-        MailConversationSummary,
-        MailConversation
-      > = {
-        threadId: 'thr_1',
-        accountId: 'acc_1',
-        primaryFolderId: 'mfl_in1',
-        folderIds: ['mfl_in1'],
-        subject: 'Cached',
-        latestAt: '2026-06-01T10:00:00Z',
-        latestAtMs: Date.parse('2026-06-01T10:00:00Z'),
-        isRead: false,
-        isFlagged: true,
-        summary: conv,
-        detail: null,
-        cachedAt: '2026-06-01T10:05:00Z',
-      };
+      const cachedConvRec: MailCachedConversationRecord<MailConversationSummary, MailConversation> =
+        {
+          threadId: 'thr_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'mfl_in1',
+          folderIds: ['mfl_in1'],
+          subject: 'Cached',
+          latestAt: '2026-06-01T10:00:00Z',
+          latestAtMs: Date.parse('2026-06-01T10:00:00Z'),
+          isRead: false,
+          isFlagged: true,
+          summary: conv,
+          detail: null,
+          cachedAt: '2026-06-01T10:05:00Z',
+        };
       const cachedMsgRec: MailCachedMessageRecord<MailMessageSummary, MailMessageDetail> = {
         messageId: 'msg_2',
         threadId: 'thr_2',
