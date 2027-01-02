@@ -20,6 +20,7 @@ import {
 import { isDiskFullError, type DiskFullGuard } from '../../storage/disk-full';
 import type { StoreCoreBundle } from '../core/index';
 import { createLinkedAbortSignal } from '../core/reconcile-coordinator';
+import type { FenceToken } from '../core/tombstone-fence';
 import {
   MailRequestError,
   type MailFetchOperations,
@@ -213,7 +214,10 @@ interface MailPushWarmRunContext {
   readonly resolveBaseStatus: (failedStepsCount: number) => MailPushWarmStatus;
   readonly emitStep: (event: MailPushWarmStepEvent) => Promise<EmitStepOutcome>;
   readonly classifyError: (error: unknown) => FatalPushErrorOutcome;
-  readonly handleHttpStatus: (status: number | undefined) => FatalPushErrorOutcome;
+  readonly handleHttpStatus: (
+    status: number | undefined,
+    appTooOld?: AppTooOldDetails,
+  ) => FatalPushErrorOutcome;
   readonly cleanup: () => void;
 }
 
@@ -345,9 +349,40 @@ function createMailPushWarmRunContext(
   const linked = createLinkedAbortSignal(options.signal, deps.core.teardownSignal);
   const signal = linked.signal;
 
-  const isForegroundActive = (): boolean => Boolean(options.isForeground?.());
-  const isStaleGeneration = (): boolean => deps.core.cache.getRebuildGeneration() !== runGeneration;
-  const isAborted = (): boolean => Boolean(signal?.aborted) || deps.core.queue.isTearingDown();
+  let latchedForeground = false;
+  let latchedStaleGeneration = false;
+  let latchedAborted = false;
+
+  const isForegroundActive = (): boolean => {
+    if (latchedForeground) {
+      return true;
+    }
+    if (options.isForeground?.()) {
+      latchedForeground = true;
+      return true;
+    }
+    return false;
+  };
+  const isStaleGeneration = (): boolean => {
+    if (latchedStaleGeneration) {
+      return true;
+    }
+    if (deps.core.cache.getRebuildGeneration() !== runGeneration) {
+      latchedStaleGeneration = true;
+      return true;
+    }
+    return false;
+  };
+  const isAborted = (): boolean => {
+    if (latchedAborted) {
+      return true;
+    }
+    if (Boolean(signal?.aborted) || deps.core.queue.isTearingDown()) {
+      latchedAborted = true;
+      return true;
+    }
+    return false;
+  };
   const isDiskFull = (): boolean => diskFullGuard.isDiskFull();
   const shouldStop = (): boolean =>
     isForegroundActive() || isStaleGeneration() || isAborted() || isDiskFull();
@@ -372,11 +407,35 @@ function createMailPushWarmRunContext(
     if (!options.onStep) {
       return 'ok';
     }
+    let onAbort: (() => void) | undefined;
     try {
-      const res = await diskFullGuard.run(async () => {
+      const stepPromise = diskFullGuard.run(async () => {
         await options.onStep?.(event);
       });
-      if (!res.ok || isDiskFull()) {
+      if (!signal) {
+        const res = await stepPromise;
+        if (!res.ok || isDiskFull()) {
+          return 'disk_full';
+        }
+        return shouldStop() ? 'stopped' : 'ok';
+      }
+      const abortToken = Symbol('step-abort');
+      const abortPromise = new Promise<typeof abortToken>((resolve) => {
+        if (signal.aborted) {
+          resolve(abortToken);
+          return;
+        }
+        onAbort = () => resolve(abortToken);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      const raced = await Promise.race([stepPromise, abortPromise]);
+      if (raced === abortToken) {
+        // Prevent an unhandled rejection if the abandoned callback rejects later.
+        void stepPromise.catch(() => undefined);
+        latchedAborted = true;
+        return 'stopped';
+      }
+      if (!raced.ok || isDiskFull()) {
         return 'disk_full';
       }
       return shouldStop() ? 'stopped' : 'ok';
@@ -387,12 +446,28 @@ function createMailPushWarmRunContext(
       deps.onBackgroundError?.(error);
       failedSteps.push(`onStep:${event.kind}`);
       return shouldStop() ? 'stopped' : 'ok';
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
     }
   };
 
-  const handleHttpStatus = (status: number | undefined): FatalPushErrorOutcome => {
+  const reportDownstreamAppTooOld = (details: AppTooOldDetails | undefined): void => {
+    // Only forward downstream 426 details when `minMobileProtocolRevision` was
+    // parsed so an empty `{}` fallback never overwrites a richer revision
+    // already recorded by the background HTTP wrapper (ADR-0037).
+    if (details?.minMobileProtocolRevision !== undefined) {
+      options.onAppTooOld?.(details);
+    }
+  };
+
+  const handleHttpStatus = (
+    status: number | undefined,
+    appTooOld?: AppTooOldDetails,
+  ): FatalPushErrorOutcome => {
     if (status === 426) {
-      options.onAppTooOld?.(parseAppTooOld(undefined));
+      reportDownstreamAppTooOld(appTooOld);
       return 'app_too_old';
     }
     if (status === 401) {
@@ -407,7 +482,7 @@ function createMailPushWarmRunContext(
     }
     if (isAPIError(error)) {
       if (error.status === 426) {
-        options.onAppTooOld?.(parseAppTooOld(error.problem));
+        reportDownstreamAppTooOld(parseAppTooOld(error.problem));
         return 'app_too_old';
       }
       if (error.status === 401) {
@@ -416,7 +491,7 @@ function createMailPushWarmRunContext(
     }
     if (error instanceof MailRequestError) {
       if (error.status === 426) {
-        options.onAppTooOld?.(parseAppTooOld({ detail: error.message }));
+        reportDownstreamAppTooOld(error.appTooOld);
         return 'app_too_old';
       }
       if (error.status === 401) {
@@ -507,7 +582,10 @@ async function warmPushMailTarget(
         persist: true,
       });
 
-      const statusFatal = fatalOutcomeToStatus(run.handleHttpStatus(msgRes.status), run);
+      const statusFatal = fatalOutcomeToStatus(
+        run.handleHttpStatus(msgRes.status, msgRes.appTooOld),
+        run,
+      );
       if (statusFatal) {
         fatalStatus = statusFatal;
         return null;
@@ -667,7 +745,10 @@ async function warmPushMailTarget(
         persist: true,
       });
 
-      const statusFatal = fatalOutcomeToStatus(run.handleHttpStatus(convRes.status), run);
+      const statusFatal = fatalOutcomeToStatus(
+        run.handleHttpStatus(convRes.status, convRes.appTooOld),
+        run,
+      );
       if (statusFatal) {
         fatalStatus = statusFatal;
         return null;
@@ -762,6 +843,37 @@ async function warmPushMailTarget(
     messagesCached,
     safeHtmlCached,
     skippedUnsafeHtmlCount,
+  };
+}
+
+function filterUnfencedInboxPage(
+  deps: Pick<MailPushWarmDeps, 'core'>,
+  page: MailListPageResult,
+  fenceToken: FenceToken,
+): MailListPageResult {
+  const { fences } = deps.core;
+  const filteredItems = page.items.filter((item) => {
+    if (item.id && fences.isIdFenced('mail', item.id, fenceToken)) {
+      return false;
+    }
+    if (item.threadId && fences.isIdFenced('mail', item.threadId, fenceToken)) {
+      return false;
+    }
+    if (item.accountId && fences.isIdFenced('mail', item.accountId, fenceToken)) {
+      return false;
+    }
+    if (item.folderId && fences.isIdFenced('mail', item.folderId, fenceToken)) {
+      return false;
+    }
+    return true;
+  });
+  if (filteredItems.length === page.items.length) {
+    return page;
+  }
+  return {
+    ...page,
+    items: filteredItems,
+    totalCount: filteredItems.length,
   };
 }
 
@@ -958,6 +1070,7 @@ export async function warmNewMailPushInStore(
         return makeResult();
       }
       try {
+        const inboxFenceToken = deps.core.fences.captureFetchToken();
         const pageRes = await deps.fetches.fetchListPage({
           selection: { kind: 'unified', id: 'all_inboxes' },
           grouping: variant.grouping,
@@ -967,7 +1080,7 @@ export async function warmNewMailPushInStore(
           signal: run.signal,
           diskFullGuard: run.diskFullGuard,
           expectedGeneration: run.runGeneration,
-          fenceToken: deps.core.fences.captureFetchToken(),
+          fenceToken: inboxFenceToken,
           capabilities: run.effectiveCapabilities,
           now: run.nowIso,
         });
@@ -984,12 +1097,21 @@ export async function warmNewMailPushInStore(
           failedSteps.push('mail:all_inboxes');
           continue;
         }
+        // When every row on a non-empty page was fenced or stale, nothing committed
+        // to SQLite; skip emitting stale/fenced items back into React Query.
+        if (pageRes.cacheWrite.status === 'skipped') {
+          continue;
+        }
+        const safePage =
+          pageRes.cacheWrite.skippedFencedCount > 0
+            ? filterUnfencedInboxPage(deps, pageRes.page, inboxFenceToken)
+            : pageRes.page;
         inboxSynced = true;
         const stepOutcome = await run.emitStep({
           kind: 'inbox_page',
           grouping: variant.grouping,
           sort: variant.sort,
-          page: pageRes.page,
+          page: safePage,
           latestSeq: pageRes.latestSeq,
           preserveScrolledPagesRefetchType: 'none',
         });

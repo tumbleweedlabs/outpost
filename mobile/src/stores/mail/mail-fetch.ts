@@ -1,6 +1,8 @@
 import { LATEST_SEQ_HEADER, parseLatestSeq, type OutpostApiClient } from '@outpost/api-client';
 
 import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '../../auth/capabilities';
+import type { AppTooOldDetails } from '../../core/contracts';
+import { parseAppTooOld, parseAppTooOldResponse } from '../../core/http';
 import type { AuthenticatedHttpTransport } from '../../core/runtime/app-stores';
 import {
   MAIL_CACHED_ACCOUNTS_KEY,
@@ -118,12 +120,16 @@ export interface MailStoreCacheWriteResult {
 export class MailRequestError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly appTooOld?: AppTooOldDetails;
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, appTooOld?: AppTooOldDetails) {
     super(message);
     this.name = 'MailRequestError';
     this.status = status;
     this.code = code;
+    if (appTooOld !== undefined) {
+      this.appTooOld = appTooOld;
+    }
   }
 }
 
@@ -214,6 +220,7 @@ export interface FetchMailConversationResult {
   readonly fromCache: boolean;
   readonly notFound: boolean;
   readonly status?: number;
+  readonly appTooOld?: AppTooOldDetails;
   readonly cacheWrite: MailStoreCacheWriteResult;
 }
 
@@ -236,6 +243,7 @@ export interface FetchMailMessageDetailResult {
   readonly fromCache: boolean;
   readonly notFound: boolean;
   readonly status?: number;
+  readonly appTooOld?: AppTooOldDetails;
   readonly cacheWrite: MailStoreCacheWriteResult;
 }
 
@@ -363,15 +371,34 @@ function extractProblemDetail(error: unknown): {
   };
 }
 
-function toMailRequestError(
+async function extractMailAppTooOld(
+  response: Response,
+  errorBody: unknown,
+): Promise<AppTooOldDetails | undefined> {
+  if (response.status !== 426) {
+    return undefined;
+  }
+  if (errorBody && typeof errorBody === 'object' && !Array.isArray(errorBody)) {
+    const parsed = parseAppTooOld(errorBody as Record<string, unknown>);
+    if (parsed.minMobileProtocolRevision !== undefined) {
+      return parsed;
+    }
+  }
+  const fromResponse = await parseAppTooOldResponse(response);
+  return fromResponse.minMobileProtocolRevision !== undefined ? fromResponse : undefined;
+}
+
+async function toMailRequestError(
   result: { readonly error?: unknown; readonly response: Response },
   fallback: string,
-): MailRequestError {
+): Promise<MailRequestError> {
   const { detail, code } = extractProblemDetail(result.error);
+  const appTooOld = await extractMailAppTooOld(result.response, result.error);
   return new MailRequestError(
     result.response.status,
     detail ?? fallback,
     code ?? undefined,
+    appTooOld,
   );
 }
 
@@ -602,7 +629,7 @@ async function fetchMailMetadata<T>(
         };
       }
     }
-    throw toMailRequestError(
+    throw await toMailRequestError(
       { response, error: errorPayload },
       `Could not load ${spec.fallbackLabel} (${response.status}).`,
     );
@@ -1496,7 +1523,7 @@ export async function fetchMailListPage(
               };
             }
           }
-          throw toMailRequestError(res, `Could not load Mail View (${res.response.status}).`);
+          throw await toMailRequestError(res, `Could not load Mail View (${res.response.status}).`);
         }
 
         deps.writeEpoch.recordMetadataCommitted(mailViewListSuccessKey(selection.id), writeToken);
@@ -1577,7 +1604,7 @@ export async function fetchMailListPage(
             };
           }
         }
-        throw toMailRequestError(res, `Could not load Mail View (${res.response.status}).`);
+        throw await toMailRequestError(res, `Could not load Mail View (${res.response.status}).`);
       }
 
       deps.writeEpoch.recordMetadataCommitted(mailViewListSuccessKey(selection.id), writeToken);
@@ -1661,7 +1688,10 @@ export async function fetchMailListPage(
             };
           }
         }
-        throw toMailRequestError(res, `Could not load conversations (${res.response.status}).`);
+        throw await toMailRequestError(
+          res,
+          `Could not load conversations (${res.response.status}).`,
+        );
       }
 
       if (folderId) {
@@ -1741,7 +1771,7 @@ export async function fetchMailListPage(
           };
         }
       }
-      throw toMailRequestError(res, `Could not load messages (${res.response.status}).`);
+      throw await toMailRequestError(res, `Could not load messages (${res.response.status}).`);
     }
 
     if (folderId) {
@@ -2193,12 +2223,14 @@ export async function fetchMailConversation(
         };
       }
 
+      const appTooOld = await extractMailAppTooOld(res.response, res.error);
       return {
         conversation: null,
         latestSeq: null,
         fromCache: false,
         notFound: false,
         status: res.response.status,
+        ...(appTooOld ? { appTooOld } : {}),
         cacheWrite: makeEmptyCacheWrite('none'),
       };
     }
@@ -2416,12 +2448,14 @@ export async function fetchMailMessageDetail(
         };
       }
 
+      const appTooOld = await extractMailAppTooOld(res.response, res.error);
       return {
         message: null,
         latestSeq: null,
         fromCache: false,
         notFound: false,
         status: res.response.status,
+        ...(appTooOld ? { appTooOld } : {}),
         cacheWrite: makeEmptyCacheWrite('none'),
       };
     }
@@ -2637,6 +2671,7 @@ export async function fetchMailMessageHtml(
     if (accessToken) {
       let htmlResponseStatus: number | null = null;
       let htmlLatestSeq: string | null = null;
+      let htmlAppTooOld: AppTooOldDetails | undefined;
       let hasTransientInlineImageFailure = false;
 
       const observingFetch: typeof fetch = async (input, init) => {
@@ -2659,6 +2694,12 @@ export async function fetchMailMessageHtml(
         if (htmlResponseStatus === null && isHtmlEndpoint) {
           htmlResponseStatus = response.status;
           htmlLatestSeq = extractLatestSeq(response);
+          if (response.status === 426) {
+            const parsed426 = await parseAppTooOldResponse(response);
+            if (parsed426.minMobileProtocolRevision !== undefined) {
+              htmlAppTooOld = parsed426;
+            }
+          }
         } else if (!isHtmlEndpoint && isTransientInlineImageStatus(response.status)) {
           hasTransientInlineImageFailure = true;
         }
@@ -2704,6 +2745,8 @@ export async function fetchMailMessageHtml(
             throw new MailRequestError(
               htmlResponseStatus,
               `Failed to fetch message HTML (${htmlResponseStatus}).`,
+              undefined,
+              htmlAppTooOld,
             );
           }
           // Preserve original JSON parse / pipeline errors on 2xx responses.
@@ -2749,7 +2792,10 @@ export async function fetchMailMessageHtml(
     }
 
     if (!res.response.ok || !res.data) {
-      throw toMailRequestError(res, `Failed to fetch message HTML (${res.response.status}).`);
+      throw await toMailRequestError(
+        res,
+        `Failed to fetch message HTML (${res.response.status}).`,
+      );
     }
 
     const rawDoc = res.data as unknown as MailMessageHtmlResource;

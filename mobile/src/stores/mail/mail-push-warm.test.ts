@@ -934,6 +934,353 @@ describe('stores.mail warmNewMailPush (#1787)', () => {
       await harness.close();
     }
   });
+
+  it('preserves minMobileProtocolRevision on downstream 426 (Inbox list and message detail) and handles downstream 401', async () => {
+    const appTooOldCalls: AppTooOldDetails[] = [];
+    let mode: 'inbox_426' | 'message_426' | 'empty_426' | 'inbox_401' = 'inbox_426';
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/push/notifications/{id}') {
+          return {
+            response: jsonResponse({}),
+            data: {
+              type: 'mail',
+              target_kind: 'mail_message',
+              target_id: 'msg_down_1',
+              resolved: false,
+            },
+          };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return { response: jsonResponse({}), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          if (mode === 'inbox_426') {
+            return {
+              response: new Response(
+                JSON.stringify({ detail: 'Upgrade', min_mobile_protocol_revision: 14 }),
+                { status: 426, headers: { 'Content-Type': 'application/json' } },
+              ),
+              error: { detail: 'Upgrade', min_mobile_protocol_revision: 14 },
+            };
+          }
+          if (mode === 'empty_426') {
+            return {
+              response: new Response(JSON.stringify({ detail: 'Upgrade' }), {
+                status: 426,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+              error: { detail: 'Upgrade' },
+            };
+          }
+          if (mode === 'inbox_401') {
+            return { response: jsonResponse({}, { status: 401 }) };
+          }
+          return { response: jsonResponse({}), data: { items: [], has_more: false } };
+        }
+        if (route === '/api/v1/mail/messages/{id}' && mode === 'message_426') {
+          return {
+            response: new Response(
+              JSON.stringify({ detail: 'Upgrade', min_mobile_protocol_revision: 15 }),
+              { status: 426, headers: { 'Content-Type': 'application/json' } },
+            ),
+            error: { detail: 'Upgrade', min_mobile_protocol_revision: 15 },
+          };
+        }
+        return { response: jsonResponse({}, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const harness = await createPushWarmHarness({ apiClient });
+    try {
+      const inbox426 = await harness.pushWarm.warmNewMailPush({
+        reference: 'prf_down_1',
+        onAppTooOld: (d) => appTooOldCalls.push(d),
+      });
+      expect(inbox426.status).toBe('app_too_old');
+      expect(appTooOldCalls).toEqual([{ minMobileProtocolRevision: 14 }]);
+
+      mode = 'message_426';
+      const msg426 = await harness.pushWarm.warmNewMailPush({
+        reference: 'prf_down_2',
+        onAppTooOld: (d) => appTooOldCalls.push(d),
+      });
+      expect(msg426.status).toBe('app_too_old');
+      expect(appTooOldCalls).toEqual([
+        { minMobileProtocolRevision: 14 },
+        { minMobileProtocolRevision: 15 },
+      ]);
+
+      // Empty downstream 426 body does NOT emit empty `{}` (which would erase a prior revision).
+      mode = 'empty_426';
+      const empty426 = await harness.pushWarm.warmNewMailPush({
+        reference: 'prf_down_empty',
+        onAppTooOld: (d) => appTooOldCalls.push(d),
+      });
+      expect(empty426.status).toBe('app_too_old');
+      expect(appTooOldCalls).toHaveLength(2);
+
+      mode = 'inbox_401';
+      const inbox401 = await harness.pushWarm.warmNewMailPush({ reference: 'prf_down_401' });
+      expect(inbox401.status).toBe('unauthorized');
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('discards an in-flight message detail write when rebuild generation bumps mid-fetch', async () => {
+    const msgGate = createDeferred<void>();
+    const msgStarted = createDeferred<void>();
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/push/notifications/{id}') {
+          return {
+            response: jsonResponse({}),
+            data: {
+              type: 'mail',
+              target_kind: 'mail_message',
+              target_id: 'msg_mid_rebuild',
+              resolved: false,
+            },
+          };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return { response: jsonResponse({}), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          return { response: jsonResponse({}), data: { items: [], has_more: false } };
+        }
+        if (route === '/api/v1/mail/messages/{id}') {
+          msgStarted.resolve();
+          await msgGate.promise;
+          return {
+            response: jsonResponse({}, { seq: 500 }),
+            data: makeMessageDetail({ id: 'msg_mid_rebuild', thread_id: 'thr_mid_rebuild' }),
+          };
+        }
+        return { response: jsonResponse({}, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const harness = await createPushWarmHarness({ apiClient });
+    try {
+      const steps: MailPushWarmStepEvent[] = [];
+      const runPromise = harness.pushWarm.warmNewMailPush({
+        reference: 'prf_mid_rebuild',
+        onStep: (e) => {
+          steps.push(e);
+        },
+      });
+      await msgStarted.promise;
+      await harness.ctx.cache.rebuild();
+      msgGate.resolve();
+
+      const res = await runPromise;
+      expect(res.status).toBe('stale_generation');
+      expect(res.staleGeneration).toBe(true);
+      expect(res.messagesCached).toBe(0);
+      expect(steps.some((s) => s.kind === 'message_detail')).toBe(false);
+      expect(await harness.reader.readMessageDetail('msg_mid_rebuild')).toBeNull();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('skips emitting fully fenced Inbox pages, filters partly fenced Inbox rows, supports multiple inboxTargets, and latches foreground deferral', async () => {
+    let fenceMode: 'all' | 'partial' | 'none' = 'all';
+    const listGate = createDeferred<void>();
+    const listStarted = createDeferred<void>();
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/push/notifications/{id}') {
+          return {
+            response: jsonResponse({}),
+            data: {
+              type: 'mail',
+              target_kind: 'mail_message',
+              target_id: 'msg_keep',
+              resolved: true,
+            },
+          };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return { response: jsonResponse({}), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          if (fenceMode === 'all') {
+            listStarted.resolve();
+            await listGate.promise;
+            return {
+              response: jsonResponse({}, { seq: 601 }),
+              data: {
+                items: [
+                  {
+                    id: 'thr_fenced_only',
+                    account_id: 'acc_1',
+                    latest_message_id: 'msg_fenced_only',
+                    subject: 'Deleted thread',
+                    snippet: 'Gone',
+                    latest_at: '2026-12-23T10:00:00.000Z',
+                    sort_at: '2026-12-23T10:00:00.000Z',
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    has_attachments: false,
+                    message_count: 1,
+                    unread_count: 1,
+                  },
+                ],
+                has_more: false,
+              },
+            };
+          }
+          if (fenceMode === 'partial') {
+            return {
+              response: jsonResponse({}, { seq: 602 }),
+              data: {
+                items: [
+                  {
+                    id: 'thr_fenced_partial',
+                    account_id: 'acc_1',
+                    latest_message_id: 'msg_fenced_partial',
+                    subject: 'Deleted mid-flight',
+                    snippet: 'Gone',
+                    latest_at: '2026-12-23T10:01:00.000Z',
+                    sort_at: '2026-12-23T10:01:00.000Z',
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    has_attachments: false,
+                    message_count: 1,
+                    unread_count: 1,
+                  },
+                  {
+                    id: 'thr_alive',
+                    account_id: 'acc_1',
+                    latest_message_id: 'msg_alive',
+                    subject: 'Still alive',
+                    snippet: 'Here',
+                    latest_at: '2026-12-23T10:00:00.000Z',
+                    sort_at: '2026-12-23T10:00:00.000Z',
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    has_attachments: false,
+                    message_count: 1,
+                    unread_count: 1,
+                  },
+                ],
+                has_more: false,
+              },
+            };
+          }
+          return { response: jsonResponse({}, { seq: 603 }), data: { items: [], has_more: false } };
+        }
+        if (route === '/api/v1/mail/messages') {
+          return { response: jsonResponse({}, { seq: 604 }), data: { items: [], has_more: false } };
+        }
+        return { response: jsonResponse({}, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const harness = await createPushWarmHarness({ apiClient });
+    try {
+      // 1. Fully fenced Inbox page: must NOT emit inbox_page or set inboxSynced.
+      const fencedSteps: MailPushWarmStepEvent[] = [];
+      const fencedRun = harness.pushWarm.warmNewMailPush({
+        reference: 'prf_fenced_all',
+        onStep: (e) => {
+          fencedSteps.push(e);
+        },
+      });
+      await listStarted.promise;
+      harness.ctx.core.fences.fenceId('mail', 'thr_fenced_only');
+      listGate.resolve();
+      const fencedRes = await fencedRun;
+      expect(fencedRes.status).toBe('completed');
+      expect(fencedRes.inboxSynced).toBe(false);
+      expect(fencedSteps.some((s) => s.kind === 'inbox_page')).toBe(false);
+
+      // 2. Partly fenced Inbox page: fenced thread filtered out before emitting inbox_page.
+      fenceMode = 'partial';
+      const partialSteps: MailPushWarmStepEvent[] = [];
+      const partialGate = createDeferred<void>();
+      const partialStarted = createDeferred<void>();
+      const origGet = apiClient.GET as jest.Mock;
+      const origImpl = origGet.getMockImplementation()!;
+      origGet.mockImplementation(async (route: string, opts?: unknown) => {
+        if (route === '/api/v1/mail/conversations' && fenceMode === 'partial') {
+          partialStarted.resolve();
+          await partialGate.promise;
+        }
+        return origImpl(route, opts);
+      });
+      const partialRun = harness.pushWarm.warmNewMailPush({
+        reference: 'prf_fenced_partial',
+        onStep: (e) => {
+          partialSteps.push(e);
+        },
+      });
+      await partialStarted.promise;
+      harness.ctx.core.fences.fenceId('mail', 'thr_fenced_partial');
+      partialGate.resolve();
+      const partialRes = await partialRun;
+      expect(partialRes.status).toBe('completed');
+      expect(partialRes.inboxSynced).toBe(true);
+      const inboxEvent = partialSteps.find((s) => s.kind === 'inbox_page');
+      expect(inboxEvent?.kind).toBe('inbox_page');
+      if (inboxEvent?.kind === 'inbox_page') {
+        expect(inboxEvent.page.items.map((i) => i.id)).toEqual(['thr_alive']);
+      }
+
+      // 3. Multiple inboxTargets variants both fetched and emitted.
+      fenceMode = 'none';
+      const multiSteps: MailPushWarmStepEvent[] = [];
+      const multiRes = await harness.pushWarm.warmNewMailPush({
+        reference: 'prf_multi_targets',
+        inboxTargets: [
+          { grouping: true, sort: 'default' },
+          { grouping: false, sort: 'newest' },
+          { grouping: true, sort: 'default' },
+        ],
+        onStep: (e) => {
+          multiSteps.push(e);
+        },
+      });
+      expect(multiRes.status).toBe('completed');
+      const emittedInboxSteps = multiSteps.filter((s) => s.kind === 'inbox_page');
+      expect(emittedInboxSteps).toHaveLength(2);
+      expect(emittedInboxSteps[0]).toMatchObject({
+        grouping: true,
+        sort: 'default',
+        latestSeq: '603',
+        preserveScrolledPagesRefetchType: 'none',
+      });
+      expect(emittedInboxSteps[1]).toMatchObject({
+        grouping: false,
+        sort: 'newest',
+        latestSeq: '604',
+        preserveScrolledPagesRefetchType: 'none',
+      });
+
+      // 4. Transient foreground blip mid-run stays latched as 'deferred_foreground'.
+      let fgCallCount = 0;
+      const fgBlipRes = await harness.pushWarm.warmNewMailPush({
+        reference: 'prf_fg_blip',
+        isForeground: () => {
+          fgCallCount += 1;
+          // Return true right after push ref completes, then false on subsequent calls.
+          return fgCallCount === 2;
+        },
+      });
+      expect(fgBlipRes.status).toBe('deferred_foreground');
+      expect(fgBlipRes.inboxSynced).toBe(false);
+    } finally {
+      await harness.close();
+    }
+  });
 });
 
 describe('stores.mail warmFollowUpPush (#1787)', () => {
@@ -1212,6 +1559,83 @@ describe('stores.mail warmFollowUpPush (#1787)', () => {
       });
       expect(diskFullRes.status).toBe('disk_full');
       expect(diskFullRes.stoppedOnDiskFull).toBe(true);
+
+      // Mid-run SQLite SQLITE_FULL during follow-ups list write is contained per run.
+      harness.ctx.sqlite.failNextTransaction(makeSqliteFullError());
+      const midDiskFull = await harness.pushWarm.warmFollowUpPush({ reference: 'prf_mid_disk' });
+      expect(midDiskFull.status).toBe('disk_full');
+      expect(midDiskFull.stoppedOnDiskFull).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('handles mid-run rebuild discard and downstream 401/426 in warmFollowUpPush', async () => {
+    const followUpsGate = createDeferred<void>();
+    const followUpsStarted = createDeferred<void>();
+    let followUpsMode: 'wait_rebuild' | '401' | '426' = 'wait_rebuild';
+    const appTooOldCalls: AppTooOldDetails[] = [];
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/push/notifications/{id}') {
+          return {
+            response: jsonResponse({}),
+            data: { type: 'mail_followup', id: 'mfu_mid', resolved: false },
+          };
+        }
+        if (route === '/api/v1/mail/follow-ups') {
+          if (followUpsMode === 'wait_rebuild') {
+            followUpsStarted.resolve();
+            await followUpsGate.promise;
+            return {
+              response: jsonResponse({}, { seq: 701 }),
+              data: { due: [], waiting: [] },
+            };
+          }
+          if (followUpsMode === '401') {
+            return { response: jsonResponse({}, { status: 401 }) };
+          }
+          return {
+            response: new Response(
+              JSON.stringify({ detail: 'Upgrade', min_mobile_protocol_revision: 16 }),
+              { status: 426, headers: { 'Content-Type': 'application/json' } },
+            ),
+            error: { detail: 'Upgrade', min_mobile_protocol_revision: 16 },
+          };
+        }
+        return { response: jsonResponse({}, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const harness = await createPushWarmHarness({ apiClient });
+    try {
+      const steps: MailPushWarmStepEvent[] = [];
+      const rebuildRun = harness.pushWarm.warmFollowUpPush({
+        reference: 'prf_fu_rebuild',
+        onStep: (e) => {
+          steps.push(e);
+        },
+      });
+      await followUpsStarted.promise;
+      await harness.ctx.cache.rebuild();
+      followUpsGate.resolve();
+      const rebuildRes = await rebuildRun;
+      expect(rebuildRes.status).toBe('stale_generation');
+      expect(rebuildRes.staleGeneration).toBe(true);
+      expect(steps).toEqual([]);
+
+      followUpsMode = '401';
+      const unauthRes = await harness.pushWarm.warmFollowUpPush({ reference: 'prf_fu_401' });
+      expect(unauthRes.status).toBe('unauthorized');
+
+      followUpsMode = '426';
+      const oldRes = await harness.pushWarm.warmFollowUpPush({
+        reference: 'prf_fu_426',
+        onAppTooOld: (d) => appTooOldCalls.push(d),
+      });
+      expect(oldRes.status).toBe('app_too_old');
+      expect(appTooOldCalls).toEqual([{ minMobileProtocolRevision: 16 }]);
     } finally {
       await harness.close();
     }

@@ -329,6 +329,57 @@ describe('createMailReadThroughStore assembly (#1787)', () => {
     }
   });
 
+  it('does not hang registerSessionTeardown when a push-warm onStep callback stalls', async () => {
+    const ctx = await createStoreCoreTestContext();
+    const teardownCallbacks: SessionTeardownCallback[] = [];
+    const stepEntered = createDeferred<void>();
+    const neverResolves = new Promise<void>(() => undefined);
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/push/notifications/{id}') {
+          return {
+            response: jsonResponse({}),
+            data: { type: 'mail', target_kind: 'mail_message', target_id: 'msg_1', resolved: true },
+          };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return { response: jsonResponse({}, { seq: 1 }), data: { items: [] } };
+        }
+        return { response: jsonResponse({}, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    try {
+      const store = createMailReadThroughStore({
+        core: ctx.core,
+        userId: 'usr_1',
+        apiClient,
+        backgroundApiClient: apiClient,
+        registerSessionTeardown: (fn) => {
+          teardownCallbacks.push(fn);
+          return () => undefined;
+        },
+      });
+
+      const runPromise = store.warmNewMailPush({
+        reference: 'prf_stalled_step',
+        onStep: async () => {
+          stepEntered.resolve();
+          await neverResolves;
+        },
+      });
+
+      await stepEntered.promise;
+      await teardownCallbacks[0]!();
+      const res = await runPromise;
+      expect(res.status).toBe('aborted');
+      expect(res.aborted).toBe(true);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it('isolates write epochs and tombstone fences across two store instances (ADR-0036)', async () => {
     const ctxA = await createStoreCoreTestContext();
     const ctxB = await createStoreCoreTestContext();
