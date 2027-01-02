@@ -67,9 +67,12 @@ const FOLDER_PRIORITY_ORDER: readonly string[] = ['inbox', 'sent', 'drafts', 'sn
 
 const LOW_PRIORITY_ROLES: ReadonlySet<string> = new Set(['trash', 'spam']);
 
+const SKIP_EMPTY_VIEW_ROLES: ReadonlySet<string> = new Set(['drafts', 'trash', 'spam']);
+
 interface FolderBackfillState {
   readonly resumeCursor: string | null;
   readonly completedWindowDays: number | null;
+  readonly headIncomplete?: boolean;
   readonly updatedAt: string;
 }
 
@@ -78,6 +81,19 @@ interface FolderScanEntry {
   readonly folder: MailFolderResource;
   readonly windowDays: number;
   readonly cutoffMs: number;
+}
+
+interface PendingShortHydrationItem {
+  readonly item: MailConversationSummary;
+  readonly cutoffMs: number;
+  readonly pageFenceToken: FenceToken;
+  readonly folderId: string;
+  readonly existingBeforeUpsert: MailCachedConversationRecord<
+    MailConversationSummary,
+    MailConversation
+  > | null;
+  readonly includeTrash: boolean;
+  readonly skipAuthoritativeEmptyViews: boolean;
 }
 
 /** Explicit Inbox list variant (`grouping` + `sort`) to refresh in Step 2. */
@@ -274,6 +290,13 @@ function selectApiClient(
   return clientMode === 'background' ? deps.backgroundApiClient : deps.apiClient;
 }
 
+function isSkipEmptyViewRole(role: string | undefined): boolean {
+  if (!role) {
+    return false;
+  }
+  return SKIP_EMPTY_VIEW_ROLES.has(role.trim().toLowerCase());
+}
+
 function folderPriorityRank(folder: MailFolderResource): number {
   const role = (folder.role ?? '').trim().toLowerCase();
   const idx = FOLDER_PRIORITY_ORDER.indexOf(role);
@@ -444,22 +467,39 @@ function isConversationCacheUpToDate(
   ) {
     return false;
   }
+  if (typeof summary.is_read === 'boolean' && summary.is_read !== cached.isRead) {
+    return false;
+  }
+  if (typeof summary.is_flagged === 'boolean' && summary.is_flagged !== cached.isFlagged) {
+    return false;
+  }
+  if (detailMsgs.length > 0) {
+    if (typeof summary.is_read === 'boolean' && summary.is_read !== detailMsgs.every((m) => m.is_read)) {
+      return false;
+    }
+    if (
+      typeof summary.is_flagged === 'boolean' &&
+      summary.is_flagged !== detailMsgs.some((m) => m.is_flagged)
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 
-function findNewestConversationMessage(
+function findNewestConversationTimestamp(
   messages: readonly MailConversationMessage[],
-): MailConversationMessage | null {
-  let newest: MailConversationMessage | null = null;
-  let newestMs = -1;
+): { readonly iso: string; readonly ms: number } {
+  let bestIso = '';
+  let bestMs = 0;
   for (const msg of messages) {
-    const ms = parseMailTimestampMs(msg.received_at);
-    if (!newest || ms > newestMs) {
-      newest = msg;
-      newestMs = ms;
+    const effective = resolveEffectiveMailLatestAt(msg.received_at, msg.sort_at);
+    if (effective.ms > bestMs || (!bestIso && effective.iso)) {
+      bestMs = effective.ms;
+      bestIso = effective.iso;
     }
   }
-  return newest;
+  return { iso: bestIso, ms: bestMs };
 }
 
 function isFolderBackfillStateRecord(value: unknown): value is Record<string, unknown> {
@@ -481,8 +521,8 @@ function isFolderBackfillStateRecord(value: unknown): value is Record<string, un
  *    orphaned legacy `mail:html:*` sweep (using the minimum/longest-window safe cutoff).
  * 5. Fair multi-account Inbox-first folder backfill with per-page fresh `fenceToken`
  *    capture, Drafts/Trash/Spam `skipAuthoritativeEmptyViews` preservation, `short`
- *    15-conversation / 25-message caps, `mail:prefetch:folder:<folderId>` resume cursor
- *    & window expansion, and ADR-0034 strictly blocked safe-HTML prefetch.
+ *    15-conversation / 25-message round-robin caps, `mail:prefetch:folder:<folderId>`
+ *    resume cursor & window expansion, and ADR-0034 strictly blocked safe-HTML prefetch.
  *
  * Strictly React-free and `QueryClient`-free. Halts cleanly on `signal`,
  * `teardownSignal`, rebuild-generation mismatch, or a tripped per-run `DiskFullGuard`
@@ -509,6 +549,7 @@ export async function prefetchMailBackground(
   const signal = linked.signal;
 
   const failedSteps: string[] = [];
+  const folderRoleById = new Map<string, string>();
   let accountsProcessed = 0;
   let foldersScanned = 0;
   let mailViewsPrefetched = 0;
@@ -588,6 +629,7 @@ export async function prefetchMailBackground(
           typeof raw.completedWindowDays === 'number' && Number.isFinite(raw.completedWindowDays)
             ? raw.completedWindowDays
             : null,
+        headIncomplete: raw.headIncomplete === true,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
       };
     } catch {
@@ -599,18 +641,24 @@ export async function prefetchMailBackground(
     if (shouldStop()) {
       return;
     }
-    await writeCacheValueEnvelope(deps.core.cache, mailFolderBackfillStateKey(folderId), state, {
-      queue: deps.core.queue,
-      laneKey: MAIL_WRITE_LANE,
-      priority: 'background',
-      expectedGeneration: runGeneration,
-      signal,
-      diskFullGuard,
-      now: nowIso,
-    });
+    try {
+      await writeCacheValueEnvelope(deps.core.cache, mailFolderBackfillStateKey(folderId), state, {
+        queue: deps.core.queue,
+        laneKey: MAIL_WRITE_LANE,
+        priority: 'background',
+        expectedGeneration: runGeneration,
+        signal,
+        diskFullGuard,
+        now: nowIso,
+      });
+    } catch (error) {
+      if (!isDiskFullError(error) && !shouldStop()) {
+        deps.onBackgroundError?.(error);
+      }
+    }
   };
 
-  let hydratedMessageDetailsCount = 0;
+  let shortHydratedMessageDetailsCount = 0;
 
   const hydrateMessageDetailAndHtml = async (
     messageId: string,
@@ -621,6 +669,8 @@ export async function prefetchMailBackground(
       readonly dateIso?: string;
       readonly etag?: string;
       readonly hasHtml?: boolean;
+      readonly isRead?: boolean;
+      readonly isFlagged?: boolean;
       readonly forceRefresh?: boolean;
       readonly respectShortLimit?: boolean;
       readonly skipAuthoritativeEmptyViews?: boolean;
@@ -634,7 +684,7 @@ export async function prefetchMailBackground(
     if (
       budget === 'short' &&
       respectShortLimit &&
-      hydratedMessageDetailsCount >= SHORT_BUDGET_NEWEST_MESSAGE_LIMIT
+      shortHydratedMessageDetailsCount >= SHORT_BUDGET_NEWEST_MESSAGE_LIMIT
     ) {
       return { threadId: knownMeta.threadId ?? null, hadError: false };
     }
@@ -649,7 +699,13 @@ export async function prefetchMailBackground(
     const knownEtag = (knownMeta.etag ?? '').trim();
     const existingEtag = (existing?.detail?.etag ?? '').trim();
     const etagChanged = Boolean(knownEtag && existingEtag && knownEtag !== existingEtag);
-    const needsDetail = Boolean(knownMeta.forceRefresh) || !existing?.detail || etagChanged;
+    const flagsChanged = Boolean(
+      existing?.detail &&
+        ((knownMeta.isRead !== undefined && existing.detail.is_read !== knownMeta.isRead) ||
+          (knownMeta.isFlagged !== undefined && existing.detail.is_flagged !== knownMeta.isFlagged)),
+    );
+    const needsDetail =
+      Boolean(knownMeta.forceRefresh) || !existing?.detail || etagChanged || flagsChanged;
     const knownHasHtml = knownMeta.hasHtml ?? existing?.detail?.has_html;
 
     let effectiveDetail: MailMessageDetail | null = existing?.detail ?? null;
@@ -700,9 +756,12 @@ export async function prefetchMailBackground(
             return { threadId: resolvedThreadId, hadError: false };
           }
 
+          const effectiveSkipEmptyViews =
+            Boolean(knownMeta.skipAuthoritativeEmptyViews) ||
+            isSkipEmptyViewRole(folderRoleById.get(detail.folder_id || resolvedFolderId || ''));
           const msgViewIds = Array.isArray(detail.views)
             ? detail.views
-            : hasMailViewSummaries && !knownMeta.skipAuthoritativeEmptyViews
+            : hasMailViewSummaries && !effectiveSkipEmptyViews
               ? []
               : undefined;
           const msgInput: MailCachedMessageInput = {
@@ -726,16 +785,19 @@ export async function prefetchMailBackground(
             writeToken: detailFenceToken,
             now: nowIso,
           });
+          messagesCached += writeRes.writtenCount;
           if (!writeRes.ok || shouldStop()) {
             return { threadId: resolvedThreadId, hadError };
           }
-          messagesCached += writeRes.writtenCount;
-          hydratedMessageDetailsCount += 1;
+          if (respectShortLimit) {
+            shortHydratedMessageDetailsCount += 1;
+          }
         }
       } catch (error) {
         if (isDiskFullError(error) || shouldStop()) {
           return { threadId: resolvedThreadId, hadError };
         }
+        deps.onBackgroundError?.(error);
         hadError = true;
       }
     }
@@ -781,6 +843,10 @@ export async function prefetchMailBackground(
         skippedUnsafeHtmlCount += 1;
         return { threadId: resolvedThreadId, hadError };
       }
+      if (htmlRes.hasUnresolvedInlineImages) {
+        hadError = true;
+        return { threadId: resolvedThreadId, hadError };
+      }
       if (htmlRes.cacheWrite.committed && htmlRes.cacheWrite.writtenCount > 0) {
         safeHtmlCached += 1;
       } else if (htmlRes.cacheWrite.status === 'failed') {
@@ -790,13 +856,37 @@ export async function prefetchMailBackground(
       if (isDiskFullError(error) || shouldStop()) {
         return { threadId: resolvedThreadId, hadError };
       }
+      deps.onBackgroundError?.(error);
       hadError = true;
     }
 
     return { threadId: resolvedThreadId, hadError };
   };
 
-  const hydratedThreadIds = new Set<string>();
+  // Keyed by `<threadId>:normal` vs `<threadId>:trash` so hydrating a mixed
+  // Inbox+Trash thread without `includeTrash` never suppresses its Trash copy.
+  const hydratedThreadKeys = new Set<string>();
+  let shortHydratedThreadsCount = 0;
+
+  const isThreadAlreadyHydrated = (threadId: string, includeTrash: boolean): boolean => {
+    if (hydratedThreadKeys.has(`${threadId}:trash`)) {
+      return true;
+    }
+    return !includeTrash && hydratedThreadKeys.has(`${threadId}:normal`);
+  };
+
+  const markThreadHydrated = (
+    threadId: string,
+    includeTrash: boolean,
+    respectShortLimit: boolean,
+  ): void => {
+    const wasHydratedAtAll =
+      hydratedThreadKeys.has(`${threadId}:normal`) || hydratedThreadKeys.has(`${threadId}:trash`);
+    hydratedThreadKeys.add(`${threadId}:${includeTrash ? 'trash' : 'normal'}`);
+    if (respectShortLimit && !wasHydratedAtAll) {
+      shortHydratedThreadsCount += 1;
+    }
+  };
 
   const hydrateConversationDetail = async (
     threadId: string,
@@ -813,14 +903,15 @@ export async function prefetchMailBackground(
       readonly skipAuthoritativeEmptyViews?: boolean;
     },
   ): Promise<boolean> => {
-    if (shouldStop() || (!opts?.forceRefresh && hydratedThreadIds.has(threadId))) {
+    const includeTrash = Boolean(opts?.includeTrash);
+    if (shouldStop() || (!opts?.forceRefresh && isThreadAlreadyHydrated(threadId, includeTrash))) {
       return false;
     }
     const respectShortLimit = opts?.respectShortLimit !== false;
     if (
       budget === 'short' &&
       respectShortLimit &&
-      hydratedThreadIds.size >= SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT
+      shortHydratedThreadsCount >= SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT
     ) {
       return false;
     }
@@ -856,6 +947,8 @@ export async function prefetchMailBackground(
             dateIso: msg.received_at,
             etag: msg.etag,
             hasHtml: msg.has_html,
+            isRead: msg.is_read,
+            isFlagged: msg.is_flagged,
             respectShortLimit,
             skipAuthoritativeEmptyViews: opts?.skipAuthoritativeEmptyViews,
           },
@@ -865,7 +958,9 @@ export async function prefetchMailBackground(
           hadError = true;
         }
       }
-      hydratedThreadIds.add(threadId);
+      if (!hadError) {
+        markThreadHydrated(threadId, includeTrash, respectShortLimit);
+      }
       return hadError;
     }
 
@@ -873,7 +968,7 @@ export async function prefetchMailBackground(
     try {
       const res = await deps.fetches.fetchConversation({
         threadId,
-        includeTrash: opts?.includeTrash,
+        includeTrash,
         client: clientMode,
         priority: 'background',
         signal,
@@ -905,18 +1000,32 @@ export async function prefetchMailBackground(
             .filter((fid): fid is string => Boolean(fid && fid.trim())),
         ),
       );
-      const newestMsg = findNewestConversationMessage(convMessages);
+      const effectiveSkipEmptyViews =
+        Boolean(opts?.skipAuthoritativeEmptyViews) ||
+        (convFolderIds.length > 0 &&
+          convFolderIds.every((fid) => isSkipEmptyViewRole(folderRoleById.get(fid))));
 
-      const summaryLatestMs = parseMailTimestampMs(summary?.latest_at);
+      // Derive read/flag/latestAt strictly from the fresh `conv` (never writing stale
+      // page `summary` fields under the newer `convFenceToken` so concurrent live
+      // read/flag updates are never undone). When `summary` was already persisted on
+      // the page and carries a resurfaced `sort_at` newer than `conv`, omit `latestAt`
+      // so SQLite preserves `sort_at` ordering without clobbering newer timestamps.
+      const newestConvTs = findNewestConversationTimestamp(convMessages);
       const summarySortMs = parseMailTimestampMs(summary?.sort_at);
-      const effectiveLatestAt =
-        summarySortMs > summaryLatestMs && summary?.sort_at
-          ? summary.sort_at
-          : summary?.latest_at || newestMsg?.received_at || undefined;
+      const shouldOmitLatestAtForResurfacedSort =
+        summary !== null && summarySortMs > newestConvTs.ms;
+      const effectiveLatestAt = shouldOmitLatestAtForResurfacedSort
+        ? undefined
+        : newestConvTs.iso || undefined;
+      const effectiveLatestAtMs = shouldOmitLatestAtForResurfacedSort
+        ? undefined
+        : newestConvTs.ms > 0
+          ? newestConvTs.ms
+          : undefined;
 
       const convViewIds = Array.isArray(conv.views)
         ? conv.views
-        : hasMailViewSummaries && !opts?.skipAuthoritativeEmptyViews
+        : hasMailViewSummaries && !effectiveSkipEmptyViews
           ? []
           : undefined;
 
@@ -929,15 +1038,12 @@ export async function prefetchMailBackground(
             folderIds: convFolderIds,
             mergeFolderIds: false,
             ...(convViewIds !== undefined ? { viewIds: convViewIds, mergeViewIds: false } : {}),
-            subject: conv.subject || summary?.subject || '',
-            latestAt: effectiveLatestAt,
-            isRead:
-              summary?.is_read ??
-              (convMessages.length > 0 ? convMessages.every((m) => m.is_read) : undefined),
+            subject: conv.subject || '',
+            ...(effectiveLatestAt !== undefined ? { latestAt: effectiveLatestAt } : {}),
+            ...(effectiveLatestAtMs !== undefined ? { latestAtMs: effectiveLatestAtMs } : {}),
+            isRead: convMessages.length > 0 ? convMessages.every((m) => m.is_read) : undefined,
             isFlagged:
-              summary?.is_flagged ??
-              (convMessages.length > 0 ? convMessages.some((m) => m.is_flagged) : undefined),
-            ...(summary ? { summary } : {}),
+              convMessages.length > 0 ? convMessages.some((m) => m.is_flagged) : undefined,
             detail: conv,
           },
         ],
@@ -955,8 +1061,6 @@ export async function prefetchMailBackground(
         return hadError;
       }
 
-      hydratedThreadIds.add(threadId);
-
       // Skip message hydration if the conversation itself was fenced or stale.
       if (convWrite.skippedFencedCount > 0 || convWrite.skippedStaleCount > 0) {
         return hadError;
@@ -972,9 +1076,11 @@ export async function prefetchMailBackground(
 
       if (inWindowMessages.length > 0 && !shouldStop()) {
         const msgInputs: MailCachedMessageInput[] = inWindowMessages.map((msg) => {
+          const msgSkipEmpty =
+            effectiveSkipEmptyViews || isSkipEmptyViewRole(folderRoleById.get(msg.folder_id));
           const msgViewIds = Array.isArray(msg.views)
             ? msg.views
-            : hasMailViewSummaries && !opts?.skipAuthoritativeEmptyViews
+            : hasMailViewSummaries && !msgSkipEmpty
               ? []
               : undefined;
           return {
@@ -1007,6 +1113,8 @@ export async function prefetchMailBackground(
           if (shouldStop()) {
             return hadError;
           }
+          const msgSkipEmpty =
+            effectiveSkipEmptyViews || isSkipEmptyViewRole(folderRoleById.get(msg.folder_id));
           const msgOutcome = await hydrateMessageDetailAndHtml(
             msg.id,
             {
@@ -1016,8 +1124,10 @@ export async function prefetchMailBackground(
               dateIso: msg.received_at,
               etag: msg.etag,
               hasHtml: msg.has_html,
+              isRead: msg.is_read,
+              isFlagged: msg.is_flagged,
               respectShortLimit,
-              skipAuthoritativeEmptyViews: opts?.skipAuthoritativeEmptyViews,
+              skipAuthoritativeEmptyViews: msgSkipEmpty,
             },
             accountCutoffMs,
           );
@@ -1026,10 +1136,15 @@ export async function prefetchMailBackground(
           }
         }
       }
+
+      if (!hadError) {
+        markThreadHydrated(threadId, includeTrash, respectShortLimit);
+      }
     } catch (error) {
       if (isDiskFullError(error) || shouldStop()) {
         return hadError;
       }
+      deps.onBackgroundError?.(error);
       hadError = true;
     }
 
@@ -1133,6 +1248,9 @@ export async function prefetchMailBackground(
         failedSteps.push('mail:folders');
       } else {
         folders = foldersRes.data;
+        for (const folder of folders) {
+          folderRoleById.set(folder.id, (folder.role ?? '').trim().toLowerCase());
+        }
         const stepOutcome = await emitStep({
           kind: 'folders',
           items: folders,
@@ -1442,6 +1560,7 @@ export async function prefetchMailBackground(
       await hydrateConversationDetail(threadId, null, null, {
         forceRefresh: true,
         respectShortLimit: false,
+        includeTrash: true,
       });
     }
 
@@ -1472,30 +1591,42 @@ export async function prefetchMailBackground(
         const account = accounts[idx]!;
         const cutoffMs = cutoffByAccountId.get(account.id)!;
         const isLastAccount = idx === accounts.length - 1;
-        const pruneRes = isLastAccount && Number.isFinite(minAccountCutoffMs)
-          ? await deps.sqlite.pruneBefore(account.id, cutoffMs, {
-              priority: 'background',
-              expectedGeneration: runGeneration,
-              signal,
-              diskFullGuard,
-              sweepOrphanLegacyHtml: true,
-              sweepOrphanLegacyHtmlCutoffMs: minAccountCutoffMs,
-            })
-          : await deps.sqlite.pruneBefore(account.id, cutoffMs, {
-              priority: 'background',
-              expectedGeneration: runGeneration,
-              signal,
-              diskFullGuard,
+        try {
+          const pruneRes =
+            isLastAccount && Number.isFinite(minAccountCutoffMs)
+              ? await deps.sqlite.pruneBefore(account.id, cutoffMs, {
+                  priority: 'background',
+                  expectedGeneration: runGeneration,
+                  signal,
+                  diskFullGuard,
+                  sweepOrphanLegacyHtml: true,
+                  sweepOrphanLegacyHtmlCutoffMs: minAccountCutoffMs,
+                })
+              : await deps.sqlite.pruneBefore(account.id, cutoffMs, {
+                  priority: 'background',
+                  expectedGeneration: runGeneration,
+                  signal,
+                  diskFullGuard,
+                });
+          if (!pruneRes.ok || shouldStop()) {
+            return makeResult({
+              stoppedOnDiskFull: pruneRes.stoppedReason === 'disk_full' || isDiskFull(),
+              staleGeneration: pruneRes.stoppedReason === 'stale_generation' || isStaleGeneration(),
             });
-        if (!pruneRes.ok || shouldStop()) {
-          return makeResult({
-            stoppedOnDiskFull: pruneRes.stoppedReason === 'disk_full' || isDiskFull(),
-            staleGeneration: pruneRes.stoppedReason === 'stale_generation' || isStaleGeneration(),
-          });
+          }
+          prunedConversations += pruneRes.deletedConversations;
+          prunedMessages += pruneRes.deletedMessages;
+          sweptOrphanLegacyHtmlKeys += pruneRes.sweptOrphanLegacyHtmlKeys;
+        } catch (error) {
+          if (isDiskFullError(error) || isDiskFull()) {
+            return makeResult({ stoppedOnDiskFull: true });
+          }
+          if (shouldStop()) {
+            return makeResult();
+          }
+          deps.onBackgroundError?.(error);
+          failedSteps.push(`mail:prune:${account.id}`);
         }
-        prunedConversations += pruneRes.deletedConversations;
-        prunedMessages += pruneRes.deletedMessages;
-        sweptOrphanLegacyHtmlKeys += pruneRes.sweptOrphanLegacyHtmlKeys;
       }
     }
 
@@ -1532,6 +1663,11 @@ export async function prefetchMailBackground(
     const orderedEntries: FolderScanEntry[] =
       budget === 'short' ? inboxEntries : [...inboxEntries, ...otherFolderEntries];
 
+    // On multi-account 'short' bursts, collect Inbox page-1 hydration candidates
+    // per Inbox and hydrate them round-robin so Account 1 cannot starve Account 2
+    // of the 15-conversation / 25-message short caps.
+    const shortHydrationQueues: PendingShortHydrationItem[][] = [];
+
     for (const { account, folder, windowDays, cutoffMs } of orderedEntries) {
       if (shouldStop()) {
         return makeResult();
@@ -1539,8 +1675,7 @@ export async function prefetchMailBackground(
       foldersScanned += 1;
 
       const folderRoleLower = (folder.role ?? '').trim().toLowerCase();
-      const skipAuthoritativeEmptyViews =
-        folderRoleLower === 'drafts' || folderRoleLower === 'trash' || folderRoleLower === 'spam';
+      const skipAuthoritativeEmptyViews = isSkipEmptyViewRole(folderRoleLower);
       const isTrashOrSpam = folderRoleLower === 'trash' || folderRoleLower === 'spam';
 
       const priorState = budget === 'full' ? await readFolderState(folder.id) : null;
@@ -1557,7 +1692,8 @@ export async function prefetchMailBackground(
         priorState?.completedWindowDays !== null &&
         priorState?.completedWindowDays !== undefined &&
         priorState.completedWindowDays >= windowDays &&
-        !priorState.resumeCursor;
+        !priorState.resumeCursor &&
+        !priorState.headIncomplete;
       const effectivePriorCompletedWindowDays = windowExpanded
         ? null
         : (priorState?.completedWindowDays ?? null);
@@ -1569,26 +1705,42 @@ export async function prefetchMailBackground(
         persistCursor: boolean,
         reconcileHeadRange: boolean,
         stopAtCursor?: string | null,
+        deferShortHydrationToQueue?: PendingShortHydrationItem[],
+        markHeadIncompleteOnContinue?: {
+          readonly resumeCursor: string;
+          readonly completedWindowDays: number | null;
+        },
       ): Promise<{
         readonly reachedEnd: boolean;
         readonly reachedFolderEnd: boolean;
         readonly nextCursor: string | null;
         readonly hadErrors: boolean;
+        readonly cursorRejected: boolean;
       }> => {
         let cursor: string | undefined = initialCursor;
         let pagesRead = 0;
         let hadErrors = false;
+        let firstErrorCursor: string | null = null;
+        let markedHeadIncomplete = false;
         const observedThreadIds: string[] = [];
         let minScannedNonPinnedLatestMs: number | null = null;
         let reachedEnd = false;
         let reachedFolderEnd = false;
         let firstPageFenceToken: FenceToken | null = null;
 
+        const recordPageError = (pageCursor: string | null): void => {
+          if (!hadErrors) {
+            firstErrorCursor = pageCursor;
+          }
+          hadErrors = true;
+        };
+
         while (!shouldStop()) {
           if (maxPages !== null && pagesRead >= maxPages) {
             break;
           }
 
+          const pageCursor = cursor ?? null;
           // Capture a fresh fenceToken strictly before EVERY page GET so a long
           // backfill never uses a single stale token across pages.
           const pageFenceToken = deps.core.fences.captureFetchToken();
@@ -1613,16 +1765,19 @@ export async function prefetchMailBackground(
               return {
                 reachedEnd: false,
                 reachedFolderEnd: false,
-                nextCursor: cursor ?? null,
+                nextCursor: hadErrors ? firstErrorCursor : pageCursor,
                 hadErrors: true,
+                cursorRejected: false,
               };
             }
+            recordPageError(pageCursor);
             failedSteps.push(`mail:folder:${folder.id}`);
             return {
               reachedEnd: false,
               reachedFolderEnd: false,
-              nextCursor: cursor ?? null,
+              nextCursor: firstErrorCursor,
               hadErrors: true,
+              cursorRejected: false,
             };
           }
 
@@ -1630,18 +1785,34 @@ export async function prefetchMailBackground(
             return {
               reachedEnd: false,
               reachedFolderEnd: false,
-              nextCursor: cursor ?? null,
+              nextCursor: hadErrors ? firstErrorCursor : pageCursor,
               hadErrors,
+              cursorRejected: false,
             };
           }
 
           if (!res.response.ok || !res.data) {
+            if (
+              initialCursor &&
+              pagesRead === 0 &&
+              (res.response.status === 400 || res.response.status === 422)
+            ) {
+              return {
+                reachedEnd: false,
+                reachedFolderEnd: false,
+                nextCursor: null,
+                hadErrors: true,
+                cursorRejected: true,
+              };
+            }
+            recordPageError(pageCursor);
             failedSteps.push(`mail:folder:${folder.id}`);
             return {
               reachedEnd: false,
               reachedFolderEnd: false,
-              nextCursor: cursor ?? null,
+              nextCursor: firstErrorCursor,
               hadErrors: true,
+              cursorRejected: false,
             };
           }
 
@@ -1676,8 +1847,8 @@ export async function prefetchMailBackground(
           }
 
           if (inWindowItems.length > 0) {
-            // Snapshot existing cached rows BEFORE upserting summaries so new replies on
-            // already-cached threads are accurately detected against prior `detail`.
+            // Snapshot existing cached rows BEFORE upserting summaries so new replies or
+            // flag changes on already-cached threads are detected against prior `detail`.
             const existingByThreadId = new Map<
               string,
               MailCachedConversationRecord<MailConversationSummary, MailConversation> | null
@@ -1688,8 +1859,9 @@ export async function prefetchMailBackground(
                 return {
                   reachedEnd: false,
                   reachedFolderEnd: false,
-                  nextCursor: cursor ?? null,
+                  nextCursor: hadErrors ? firstErrorCursor : pageCursor,
                   hadErrors,
+                  cursorRejected: false,
                 };
               }
               const existing = await deps.reader
@@ -1707,42 +1879,88 @@ export async function prefetchMailBackground(
                 skipAuthoritativeEmptyViews,
               }),
             );
-            const writeRes = await deps.sqlite.upsertConversations(cacheInputs, {
-              priority: 'background',
-              expectedGeneration: runGeneration,
-              signal,
-              diskFullGuard,
-              writeToken: pageFenceToken,
-              now: nowIso,
-            });
-            conversationsCached += writeRes.writtenCount;
-            if (!writeRes.ok || shouldStop()) {
-              return {
-                reachedEnd: false,
-                reachedFolderEnd: false,
-                nextCursor: cursor ?? null,
-                hadErrors,
-              };
-            }
-
-            const searchRes = await deps.searchIndexer.upsertSearchFromConversations(
-              inWindowItems,
-              {
-                folderId: folder.id,
+            try {
+              const writeRes = await deps.sqlite.upsertConversations(cacheInputs, {
                 priority: 'background',
                 expectedGeneration: runGeneration,
                 signal,
                 diskFullGuard,
                 writeToken: pageFenceToken,
                 now: nowIso,
-              },
-            );
-            if (!searchRes.ok || shouldStop()) {
+              });
+              conversationsCached += writeRes.writtenCount;
+              if (!writeRes.ok || shouldStop()) {
+                return {
+                  reachedEnd: false,
+                  reachedFolderEnd: false,
+                  nextCursor: hadErrors ? firstErrorCursor : pageCursor,
+                  hadErrors,
+                  cursorRejected: false,
+                };
+              }
+            } catch (error) {
+              if (isDiskFullError(error) || shouldStop()) {
+                return {
+                  reachedEnd: false,
+                  reachedFolderEnd: false,
+                  nextCursor: hadErrors ? firstErrorCursor : pageCursor,
+                  hadErrors: true,
+                  cursorRejected: false,
+                };
+              }
+              deps.onBackgroundError?.(error);
+              recordPageError(pageCursor);
+              failedSteps.push(`mail:folder:${folder.id}`);
               return {
                 reachedEnd: false,
                 reachedFolderEnd: false,
-                nextCursor: cursor ?? null,
-                hadErrors,
+                nextCursor: firstErrorCursor,
+                hadErrors: true,
+                cursorRejected: false,
+              };
+            }
+
+            try {
+              const searchRes = await deps.searchIndexer.upsertSearchFromConversations(
+                inWindowItems,
+                {
+                  folderId: folder.id,
+                  priority: 'background',
+                  expectedGeneration: runGeneration,
+                  signal,
+                  diskFullGuard,
+                  writeToken: pageFenceToken,
+                  now: nowIso,
+                },
+              );
+              if (!searchRes.ok || shouldStop()) {
+                return {
+                  reachedEnd: false,
+                  reachedFolderEnd: false,
+                  nextCursor: hadErrors ? firstErrorCursor : pageCursor,
+                  hadErrors,
+                  cursorRejected: false,
+                };
+              }
+            } catch (error) {
+              if (isDiskFullError(error) || shouldStop()) {
+                return {
+                  reachedEnd: false,
+                  reachedFolderEnd: false,
+                  nextCursor: hadErrors ? firstErrorCursor : pageCursor,
+                  hadErrors: true,
+                  cursorRejected: false,
+                };
+              }
+              deps.onBackgroundError?.(error);
+              recordPageError(pageCursor);
+              failedSteps.push(`mail:folder:${folder.id}`);
+              return {
+                reachedEnd: false,
+                reachedFolderEnd: false,
+                nextCursor: firstErrorCursor,
+                hadErrors: true,
+                cursorRejected: false,
               };
             }
 
@@ -1751,8 +1969,9 @@ export async function prefetchMailBackground(
                 return {
                   reachedEnd: false,
                   reachedFolderEnd: false,
-                  nextCursor: cursor ?? null,
+                  nextCursor: hadErrors ? firstErrorCursor : pageCursor,
                   hadErrors,
+                  cursorRejected: false,
                 };
               }
               if (
@@ -1762,13 +1981,25 @@ export async function prefetchMailBackground(
               ) {
                 continue;
               }
+              if (deferShortHydrationToQueue) {
+                deferShortHydrationToQueue.push({
+                  item,
+                  cutoffMs,
+                  pageFenceToken,
+                  folderId: folder.id,
+                  existingBeforeUpsert: existingByThreadId.get(item.id) ?? null,
+                  includeTrash: isTrashOrSpam,
+                  skipAuthoritativeEmptyViews,
+                });
+                continue;
+              }
               const itemHadError = await hydrateConversationDetail(item.id, item, cutoffMs, {
                 existingBeforeUpsert: existingByThreadId.get(item.id) ?? null,
                 includeTrash: isTrashOrSpam,
                 skipAuthoritativeEmptyViews,
               });
               if (itemHadError) {
-                hadErrors = true;
+                recordPageError(pageCursor);
               }
             }
 
@@ -1800,10 +2031,24 @@ export async function prefetchMailBackground(
           }
 
           cursor = nextCursor;
-          if (persistCursor && budget === 'full') {
+          // Persist headIncomplete before walking past page 1 of a head catch-up scan so
+          // an OS wake abort on page 2 forces the next wake to bridge the head gap instead
+          // of stopping early on the already-cached page 1.
+          if (markHeadIncompleteOnContinue && !markedHeadIncomplete && budget === 'full') {
+            markedHeadIncomplete = true;
+            await writeFolderState(folder.id, {
+              resumeCursor: markHeadIncompleteOnContinue.resumeCursor,
+              completedWindowDays: markHeadIncompleteOnContinue.completedWindowDays,
+              headIncomplete: true,
+              updatedAt: nowIso,
+            });
+          }
+          // Never advance the saved deep checkpoint past the first page that had an error.
+          if (persistCursor && budget === 'full' && !hadErrors) {
             await writeFolderState(folder.id, {
               resumeCursor: cursor,
               completedWindowDays: effectivePriorCompletedWindowDays,
+              headIncomplete: false,
               updatedAt: nowIso,
             });
           }
@@ -1819,41 +2064,68 @@ export async function prefetchMailBackground(
           pagesRead > 0 &&
           firstPageFenceToken !== null
         ) {
-          await deps.sqlite.reconcileFolderLinks(folder.id, observedThreadIds, {
-            minLatestAtMs: minScannedNonPinnedLatestMs,
-            accountId: account.id,
-            priority: 'background',
-            expectedGeneration: runGeneration,
-            signal,
-            diskFullGuard,
-            writeToken: firstPageFenceToken,
-          });
+          try {
+            await deps.sqlite.reconcileFolderLinks(folder.id, observedThreadIds, {
+              minLatestAtMs: minScannedNonPinnedLatestMs,
+              accountId: account.id,
+              priority: 'background',
+              expectedGeneration: runGeneration,
+              signal,
+              diskFullGuard,
+              writeToken: firstPageFenceToken,
+            });
+          } catch (error) {
+            if (isDiskFullError(error) || shouldStop()) {
+              return {
+                reachedEnd: false,
+                reachedFolderEnd: false,
+                nextCursor: hadErrors ? firstErrorCursor : (cursor ?? null),
+                hadErrors: true,
+                cursorRejected: false,
+              };
+            }
+            deps.onBackgroundError?.(error);
+            hadErrors = true;
+            failedSteps.push(`mail:folder:${folder.id}`);
+          }
         }
 
         return {
           reachedEnd,
           reachedFolderEnd,
-          nextCursor: reachedEnd ? null : (cursor ?? null),
+          nextCursor: hadErrors ? firstErrorCursor : reachedEnd ? null : (cursor ?? null),
           hadErrors,
+          cursorRejected: false,
         };
       };
 
       if (budget === 'short') {
-        await scanPagesFromCursor(undefined, 1, false, false, true);
+        const folderQueue: PendingShortHydrationItem[] = [];
+        await scanPagesFromCursor(undefined, 1, false, false, true, null, folderQueue);
+        if (folderQueue.length > 0) {
+          shortHydrationQueues.push(folderQueue);
+        }
         continue;
       }
 
       // Full budget:
       if (priorState?.resumeCursor && !windowExpanded) {
         // 1. Catch up new head items from page 1 until reaching already-cached mail or
-        //    the saved deep cursor without overwriting `resumeCursor`.
+        //    the saved deep cursor without overwriting `resumeCursor`. If a prior wake
+        //    was interrupted mid-head-catch-up (`headIncomplete === true`), disable the
+        //    known-page stop until the head scan reaches `priorState.resumeCursor` or end.
         const headOutcome = await scanPagesFromCursor(
           undefined,
           null,
-          true,
+          !priorState.headIncomplete,
           false,
           true,
           priorState.resumeCursor,
+          undefined,
+          {
+            resumeCursor: priorState.resumeCursor,
+            completedWindowDays: priorState.completedWindowDays,
+          },
         );
         if (shouldStop()) {
           return makeResult();
@@ -1864,10 +2136,24 @@ export async function prefetchMailBackground(
             await writeFolderState(folder.id, {
               resumeCursor: null,
               completedWindowDays: windowDays,
+              headIncomplete: false,
               updatedAt: nowIso,
             });
           }
           continue;
+        }
+
+        // Clear `headIncomplete` once head catch-up completes cleanly up to `resumeCursor`.
+        if (!headOutcome.hadErrors && priorState.headIncomplete) {
+          await writeFolderState(folder.id, {
+            resumeCursor: priorState.resumeCursor,
+            completedWindowDays: priorState.completedWindowDays,
+            headIncomplete: false,
+            updatedAt: nowIso,
+          });
+          if (shouldStop()) {
+            return makeResult();
+          }
         }
 
         // 2. Continue backfilling from the saved deep cursor where the prior run left off.
@@ -1882,17 +2168,52 @@ export async function prefetchMailBackground(
           return makeResult();
         }
 
+        if (resumeOutcome.cursorRejected) {
+          // Server rejected the saved cursor (400/422): clear it and perform one clean rescan.
+          await writeFolderState(folder.id, {
+            resumeCursor: null,
+            completedWindowDays: null,
+            headIncomplete: false,
+            updatedAt: nowIso,
+          });
+          if (shouldStop()) {
+            return makeResult();
+          }
+          const rescanOutcome = await scanPagesFromCursor(undefined, null, false, true, true);
+          if (shouldStop()) {
+            return makeResult();
+          }
+          if (rescanOutcome.reachedEnd && !rescanOutcome.hadErrors) {
+            await writeFolderState(folder.id, {
+              resumeCursor: null,
+              completedWindowDays: windowDays,
+              headIncomplete: false,
+              updatedAt: nowIso,
+            });
+          } else if (rescanOutcome.nextCursor) {
+            await writeFolderState(folder.id, {
+              resumeCursor: rescanOutcome.nextCursor,
+              completedWindowDays: null,
+              headIncomplete: false,
+              updatedAt: nowIso,
+            });
+          }
+          continue;
+        }
+
         const combinedErrors = headOutcome.hadErrors || resumeOutcome.hadErrors;
         if (resumeOutcome.reachedEnd && !combinedErrors) {
           await writeFolderState(folder.id, {
             resumeCursor: null,
             completedWindowDays: windowDays,
+            headIncomplete: false,
             updatedAt: nowIso,
           });
         } else if (resumeOutcome.nextCursor) {
           await writeFolderState(folder.id, {
             resumeCursor: resumeOutcome.nextCursor,
             completedWindowDays: priorState.completedWindowDays,
+            headIncomplete: headOutcome.hadErrors,
             updatedAt: nowIso,
           });
         }
@@ -1915,14 +2236,57 @@ export async function prefetchMailBackground(
         await writeFolderState(folder.id, {
           resumeCursor: null,
           completedWindowDays: windowDays,
+          headIncomplete: false,
           updatedAt: nowIso,
         });
       } else if (scanOutcome.nextCursor) {
         await writeFolderState(folder.id, {
           resumeCursor: scanOutcome.nextCursor,
           completedWindowDays: effectivePriorCompletedWindowDays,
+          headIncomplete: false,
           updatedAt: nowIso,
         });
+      }
+    }
+
+    // Round-robin short-budget detail hydration across all Inbox queues so multi-account
+    // users get fair hydration slots under the 15-conversation / 25-message short caps.
+    if (budget === 'short' && shortHydrationQueues.length > 0 && !shouldStop()) {
+      const queueIndices = shortHydrationQueues.map(() => 0);
+      let remaining = true;
+      while (remaining && !shouldStop()) {
+        if (shortHydratedThreadsCount >= SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT) {
+          break;
+        }
+        remaining = false;
+        for (let q = 0; q < shortHydrationQueues.length; q += 1) {
+          if (
+            shouldStop() ||
+            shortHydratedThreadsCount >= SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT
+          ) {
+            break;
+          }
+          const queue = shortHydrationQueues[q]!;
+          const idx = queueIndices[q]!;
+          if (idx >= queue.length) {
+            continue;
+          }
+          queueIndices[q] = idx + 1;
+          remaining = true;
+          const pending = queue[idx]!;
+          if (
+            deps.core.fences.isIdFenced('mail', pending.item.id, pending.pageFenceToken) ||
+            deps.core.fences.isIdFenced('mail', pending.item.account_id, pending.pageFenceToken) ||
+            deps.core.fences.isIdFenced('mail', pending.folderId, pending.pageFenceToken)
+          ) {
+            continue;
+          }
+          await hydrateConversationDetail(pending.item.id, pending.item, pending.cutoffMs, {
+            existingBeforeUpsert: pending.existingBeforeUpsert,
+            includeTrash: pending.includeTrash,
+            skipAuthoritativeEmptyViews: pending.skipAuthoritativeEmptyViews,
+          });
+        }
       }
     }
 

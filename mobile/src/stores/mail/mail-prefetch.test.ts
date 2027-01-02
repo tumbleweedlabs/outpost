@@ -1723,4 +1723,723 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       await env.cleanup();
     }
   });
+
+  it('does not overwrite a concurrent read/flag update with stale page summary fields under a newer convFenceToken (Finding 1) and refreshes cached conversation bodies when read/flag changes arrive (Finding 10)', async () => {
+    const recentIso = new Date(NOW - 1 * DAY_MS).toISOString();
+    const conv1Entered = createDeferred<void>();
+    const conv1Gate = createDeferred<void>();
+    let liveReadFlagApplied = false;
+
+    const env = await createMailPrefetchEnv({
+      fetchHandler: async (url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d')] });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({ items: [makeFolder('fld_inbox', 'acc_1', 'inbox', 'Inbox')] });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          if (!folderId) {
+            return jsonResponse({ items: [], has_more: false, next_cursor: null });
+          }
+          // Page GET returns thr_2 as unread & unflagged (before live read/flag change).
+          return jsonResponse({
+            items: [
+              makeConvSummary('thr_1', 'acc_1', recentIso, {
+                latest_message_id: 'msg_1',
+                is_read: false,
+                is_flagged: false,
+              }),
+              makeConvSummary('thr_2', 'acc_1', recentIso, {
+                latest_message_id: 'msg_2',
+                is_read: false,
+                is_flagged: false,
+              }),
+            ],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        if (url.pathname === '/api/v1/mail/conversations/thr_1') {
+          conv1Entered.resolve();
+          await conv1Gate.promise;
+          return jsonResponse(
+            makeConversation('thr_1', 'acc_1', [
+              makeConvMessage('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, {
+                is_read: false,
+                is_flagged: false,
+                has_html: false,
+              }),
+            ]),
+          );
+        }
+        if (url.pathname === '/api/v1/mail/conversations/thr_2') {
+          // Server returns fresh conversation reflecting the user's live read + flag change.
+          return jsonResponse(
+            makeConversation('thr_2', 'acc_1', [
+              makeConvMessage('msg_2', 'thr_2', 'acc_1', 'fld_inbox', recentIso, {
+                is_read: liveReadFlagApplied,
+                is_flagged: liveReadFlagApplied,
+                has_html: false,
+              }),
+            ]),
+          );
+        }
+        if (url.pathname.startsWith('/api/v1/mail/messages/')) {
+          const id = url.pathname.split('/').pop()!;
+          const thrId = id === 'msg_1' ? 'thr_1' : 'thr_2';
+          const isMsg2 = id === 'msg_2';
+          return jsonResponse(
+            makeMessageDetail(id, thrId, 'acc_1', 'fld_inbox', recentIso, {
+              is_read: isMsg2 && liveReadFlagApplied,
+              is_flagged: isMsg2 && liveReadFlagApplied,
+              has_html: false,
+            }),
+          );
+        }
+        return jsonResponse({ items: [] });
+      },
+    });
+
+    try {
+      const runPromise = env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
+      await conv1Entered.promise;
+
+      // While thr_1 hydrates, the user reads + flags thr_2 (commits BEFORE thr_2 captures convFenceToken).
+      liveReadFlagApplied = true;
+      await env.sqlite.upsertConversations([
+        {
+          threadId: 'thr_2',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'Thread thr_2',
+          latestAt: recentIso,
+          isRead: true,
+          isFlagged: true,
+          summary: makeConvSummary('thr_2', 'acc_1', recentIso, {
+            latest_message_id: 'msg_2',
+            is_read: true,
+            is_flagged: true,
+          }),
+        },
+      ]);
+
+      conv1Gate.resolve();
+      const res = await runPromise;
+      expect(res.failedSteps).toEqual([]);
+
+      // Fresh read/flag state AND live summary survived (NOT undone by stale page summary).
+      const cached2 = await env.reader.readCachedConversation<
+        MailConversationSummary,
+        MailConversation
+      >('thr_2');
+      expect(cached2?.isRead).toBe(true);
+      expect(cached2?.isFlagged).toBe(true);
+      expect(cached2?.summary?.is_read).toBe(true);
+      expect(cached2?.summary?.is_flagged).toBe(true);
+      expect(cached2?.detail?.messages?.[0]?.is_read).toBe(true);
+
+      // Finding 10: A subsequent run where thr_1 was read & flagged on Web refreshes
+      // the cached conversation detail & message detail even though latest_message_id is unchanged.
+      env.setFetchHandler((url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d')] });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({ items: [makeFolder('fld_inbox', 'acc_1', 'inbox', 'Inbox')] });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          if (!folderId) return jsonResponse({ items: [], has_more: false, next_cursor: null });
+          return jsonResponse({
+            items: [
+              makeConvSummary('thr_1', 'acc_1', recentIso, {
+                latest_message_id: 'msg_1',
+                is_read: true,
+                is_flagged: true,
+              }),
+              makeConvSummary('thr_2', 'acc_1', recentIso, {
+                latest_message_id: 'msg_2',
+                is_read: true,
+                is_flagged: true,
+              }),
+            ],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        if (url.pathname === '/api/v1/mail/conversations/thr_1') {
+          return jsonResponse(
+            makeConversation('thr_1', 'acc_1', [
+              makeConvMessage('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, {
+                is_read: true,
+                is_flagged: true,
+                has_html: false,
+              }),
+            ]),
+          );
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_1') {
+          return jsonResponse(
+            makeMessageDetail('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, {
+              is_read: true,
+              is_flagged: true,
+              has_html: false,
+            }),
+          );
+        }
+        return jsonResponse({ items: [] });
+      });
+
+      const res2 = await env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
+      expect(res2.failedSteps).toEqual([]);
+      const updated1 = await env.reader.readCachedConversation('thr_1');
+      expect(updated1?.detail?.messages?.[0]?.is_read).toBe(true);
+      expect(updated1?.detail?.messages?.[0]?.is_flagged).toBe(true);
+      expect((await env.reader.readCachedMessage('msg_1'))?.detail?.is_read).toBe(true);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('halts checkpoint advancement on transient page-2 hydration 503 (Finding 2), preserves interrupted head catch-up gaps via headIncomplete (Finding 3), and clears rejected 400 resume cursors (Finding 6)', async () => {
+    const recentIso = new Date(NOW - 1 * DAY_MS).toISOString();
+    const midIso = new Date(NOW - 10 * DAY_MS).toISOString();
+    const olderIso = new Date(NOW - 20 * DAY_MS).toISOString();
+
+    let failThrP2 = true;
+    const env = await createMailPrefetchEnv({
+      fetchHandler: (url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d')] });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({ items: [makeFolder('fld_arch', 'acc_1', 'archive', 'Archive')] });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          const cursor = url.searchParams.get('cursor');
+          if (!folderId) return jsonResponse({ items: [], has_more: false, next_cursor: null });
+          if (!cursor) {
+            return jsonResponse({
+              items: [makeConvSummary('thr_p1', 'acc_1', recentIso, { latest_message_id: 'msg_p1' })],
+              has_more: true,
+              next_cursor: 'cur_p2',
+            });
+          }
+          if (cursor === 'cur_p2') {
+            return jsonResponse({
+              items: [makeConvSummary('thr_p2', 'acc_1', midIso, { latest_message_id: 'msg_p2' })],
+              has_more: true,
+              next_cursor: 'cur_p3',
+            });
+          }
+          if (cursor === 'cur_p3') {
+            return jsonResponse({
+              items: [makeConvSummary('thr_p3', 'acc_1', olderIso, { latest_message_id: 'msg_p3' })],
+              has_more: false,
+              next_cursor: null,
+            });
+          }
+        }
+        if (url.pathname.startsWith('/api/v1/mail/conversations/')) {
+          const id = url.pathname.split('/').pop()!;
+          if (id === 'thr_p2' && failThrP2) {
+            return jsonResponse({ detail: 'temporary outage' }, { status: 503 });
+          }
+          const msgId = `msg_${id.replace(/^thr_/, '')}`;
+          return jsonResponse(
+            makeConversation(id, 'acc_1', [
+              makeConvMessage(msgId, id, 'acc_1', 'fld_arch', midIso, { has_html: false }),
+            ]),
+          );
+        }
+        if (url.pathname.startsWith('/api/v1/mail/messages/')) {
+          const id = url.pathname.split('/').pop()!;
+          const thrId = `thr_${id.replace(/^msg_/, '')}`;
+          return jsonResponse(
+            makeMessageDetail(id, thrId, 'acc_1', 'fld_arch', midIso, { has_html: false }),
+          );
+        }
+        return jsonResponse({ items: [] });
+      },
+    });
+
+    try {
+      // Finding 2: thr_p2 returns 503 on page 2 -> resumeCursor MUST stay at 'cur_p2' (NOT 'cur_p3' or null!).
+      await env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
+      const stateAfter503 = await readCacheValue<{
+        resumeCursor: string | null;
+        completedWindowDays: number | null;
+      }>(env.harness.cache, mailFolderBackfillStateKey('fld_arch'));
+      expect(stateAfter503?.resumeCursor).toBe('cur_p2');
+      expect(stateAfter503?.completedWindowDays).toBeNull();
+      expect((await env.reader.readCachedConversation('thr_p2'))?.detail).toBeNull();
+
+      // Next run recovers: retries cur_p2, hydrates thr_p2, and marks window complete!
+      failThrP2 = false;
+      const recovered = await env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
+      expect(recovered.failedSteps).toEqual([]);
+      expect((await env.reader.readCachedConversation('thr_p2'))?.detail).toBeTruthy();
+      const stateAfterRecover = await readCacheValue<{
+        resumeCursor: string | null;
+        completedWindowDays: number | null;
+      }>(env.harness.cache, mailFolderBackfillStateKey('fld_arch'));
+      expect(stateAfterRecover?.resumeCursor).toBeNull();
+      expect(stateAfterRecover?.completedWindowDays).toBe(90);
+
+      // Finding 3: Interrupted head catch-up with 2 new pages before saved deep cursor 'cur_deep'.
+      await env.harness.cache.setValue(
+        mailFolderBackfillStateKey('fld_arch'),
+        {
+          data: {
+            resumeCursor: 'cur_deep',
+            completedWindowDays: null,
+            headIncomplete: false,
+            updatedAt: recentIso,
+          },
+          cachedAt: recentIso,
+        },
+        recentIso,
+      );
+
+      const abortController = new AbortController();
+      let abortedHeadPage2 = false;
+      env.setFetchHandler((url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d')] });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({ items: [makeFolder('fld_arch', 'acc_1', 'archive', 'Archive')] });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          const cursor = url.searchParams.get('cursor');
+          if (!folderId) return jsonResponse({ items: [], has_more: false, next_cursor: null });
+          if (!cursor) {
+            return jsonResponse({
+              items: [makeConvSummary('thr_new_head_1', 'acc_1', recentIso, { latest_message_id: 'msg_nh1' })],
+              has_more: true,
+              next_cursor: 'cur_new_head_2',
+            });
+          }
+          if (cursor === 'cur_new_head_2') {
+            if (!abortedHeadPage2) {
+              abortedHeadPage2 = true;
+              abortController.abort();
+              return jsonResponse({ items: [], has_more: true, next_cursor: 'cur_deep' });
+            }
+            return jsonResponse({
+              items: [makeConvSummary('thr_new_head_2', 'acc_1', recentIso, { latest_message_id: 'msg_nh2' })],
+              has_more: true,
+              next_cursor: 'cur_deep',
+            });
+          }
+          if (cursor === 'cur_deep') {
+            return jsonResponse({
+              items: [makeConvSummary('thr_deep_1', 'acc_1', olderIso, { latest_message_id: 'msg_deep_1' })],
+              has_more: false,
+              next_cursor: null,
+            });
+          }
+        }
+        if (url.pathname.startsWith('/api/v1/mail/conversations/')) {
+          const id = url.pathname.split('/').pop()!;
+          const msgId = `msg_${id.replace(/^thr_/, '')}`;
+          return jsonResponse(
+            makeConversation(id, 'acc_1', [
+              makeConvMessage(msgId, id, 'acc_1', 'fld_arch', recentIso, { has_html: false }),
+            ]),
+          );
+        }
+        if (url.pathname.startsWith('/api/v1/mail/messages/')) {
+          const id = url.pathname.split('/').pop()!;
+          const thrId = `thr_${id.replace(/^msg_/, '')}`;
+          return jsonResponse(
+            makeMessageDetail(id, thrId, 'acc_1', 'fld_arch', recentIso, { has_html: false }),
+          );
+        }
+        return jsonResponse({ items: [] });
+      });
+
+      const headInterrupted = await env.prefetch.prefetchBackground({
+        budget: 'full',
+        signal: abortController.signal,
+        now: NOW,
+      });
+      expect(headInterrupted.aborted).toBe(true);
+      const stateAfterHeadAbort = await readCacheValue<{
+        resumeCursor: string | null;
+        headIncomplete?: boolean;
+      }>(env.harness.cache, mailFolderBackfillStateKey('fld_arch'));
+      expect(stateAfterHeadAbort?.resumeCursor).toBe('cur_deep');
+      expect(stateAfterHeadAbort?.headIncomplete).toBe(true);
+      expect(await env.reader.readCachedConversation('thr_new_head_2')).toBeNull();
+
+      // Next wakeup MUST NOT stop at already-cached head page 1; it bridges cur_new_head_2 AND cur_deep!
+      const headRecovered = await env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
+      expect(headRecovered.failedSteps).toEqual([]);
+      expect((await env.reader.readCachedConversation('thr_new_head_2'))?.detail).toBeTruthy();
+      expect((await env.reader.readCachedConversation('thr_deep_1'))?.detail).toBeTruthy();
+
+      // Finding 6: Rejected 400 saved resume cursor clears poison cursor and completes rescan.
+      await env.harness.cache.setValue(
+        mailFolderBackfillStateKey('fld_arch'),
+        {
+          data: {
+            resumeCursor: 'cur_malformed_legacy',
+            completedWindowDays: null,
+            headIncomplete: false,
+            updatedAt: recentIso,
+          },
+          cachedAt: recentIso,
+        },
+        recentIso,
+      );
+
+      env.setFetchHandler((url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d')] });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({ items: [makeFolder('fld_arch', 'acc_1', 'archive', 'Archive')] });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          const cursor = url.searchParams.get('cursor');
+          if (!folderId) return jsonResponse({ items: [], has_more: false, next_cursor: null });
+          if (cursor === 'cur_malformed_legacy') {
+            return jsonResponse({ detail: 'invalid cursor format' }, { status: 400 });
+          }
+          return jsonResponse({
+            items: [makeConvSummary('thr_clean_rescan', 'acc_1', recentIso, { latest_message_id: 'msg_clean' })],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        if (url.pathname === '/api/v1/mail/conversations/thr_clean_rescan') {
+          return jsonResponse(
+            makeConversation('thr_clean_rescan', 'acc_1', [
+              makeConvMessage('msg_clean', 'thr_clean_rescan', 'acc_1', 'fld_arch', recentIso, {
+                has_html: false,
+              }),
+            ]),
+          );
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_clean') {
+          return jsonResponse(
+            makeMessageDetail('msg_clean', 'thr_clean_rescan', 'acc_1', 'fld_arch', recentIso, {
+              has_html: false,
+            }),
+          );
+        }
+        return jsonResponse({ items: [] });
+      });
+
+      const rescanRes = await env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
+      expect(rescanRes.failedSteps).toEqual([]);
+      expect((await env.reader.readCachedConversation('thr_clean_rescan'))?.detail).toBeTruthy();
+      const finalState = await readCacheValue<{
+        resumeCursor: string | null;
+        completedWindowDays: number | null;
+      }>(env.harness.cache, mailFolderBackfillStateKey('fld_arch'));
+      expect(finalState?.resumeCursor).toBeNull();
+      expect(finalState?.completedWindowDays).toBe(90);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('contains non-disk-full SQLite errors per prune/folder step (Finding 4), honors Trash/Drafts rules on targeted refresh & mixed Inbox+Trash threads (Findings 5 & 9), allocates multi-account short caps round-robin (Finding 8), and stops cleanly on mid-run teardownSignal', async () => {
+    const recentIso = new Date(NOW - 1 * DAY_MS).toISOString();
+    const convQueries: string[] = [];
+
+    const env = await createMailPrefetchEnv({
+      capabilities: ['mail', MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+      fetchHandler: (url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({
+            items: [makeAccount('acc_1', '90d'), makeAccount('acc_2', '90d')],
+          });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({
+            items: [
+              makeFolder('fld_1_inbox', 'acc_1', 'inbox', 'Inbox'),
+              makeFolder('fld_1_trash', 'acc_1', 'trash', 'Trash'),
+              makeFolder('fld_2_inbox', 'acc_2', 'inbox', 'Inbox'),
+            ],
+          });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          if (folderId === 'fld_1_inbox') {
+            return jsonResponse({
+              items: [
+                makeConvSummary('thr_mix', 'acc_1', recentIso, { latest_message_id: 'msg_mix_inbox' }),
+              ],
+              has_more: false,
+              next_cursor: null,
+            });
+          }
+          if (folderId === 'fld_1_trash') {
+            return jsonResponse({
+              items: [
+                makeConvSummary('thr_mix', 'acc_1', recentIso, { latest_message_id: 'msg_mix_trash' }),
+              ],
+              has_more: false,
+              next_cursor: null,
+            });
+          }
+          if (folderId === 'fld_2_inbox') {
+            return jsonResponse({
+              items: [
+                makeConvSummary('thr_acc2_ok', 'acc_2', recentIso, { latest_message_id: 'msg_acc2_ok' }),
+              ],
+              has_more: false,
+              next_cursor: null,
+            });
+          }
+          return jsonResponse({ items: [], has_more: false, next_cursor: null });
+        }
+        if (url.pathname.startsWith('/api/v1/mail/conversations/')) {
+          const id = url.pathname.split('/').pop()!;
+          convQueries.push(`${id}${url.search}`);
+          if (id === 'thr_mix') {
+            const includeTrash = url.searchParams.get('include_trash') === 'true';
+            const msgs = includeTrash
+              ? [
+                  makeConvMessage('msg_mix_inbox', 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, { has_html: false }),
+                  makeConvMessage('msg_mix_trash', 'thr_mix', 'acc_1', 'fld_1_trash', recentIso, { has_html: false }),
+                ]
+              : [
+                  makeConvMessage('msg_mix_inbox', 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, { has_html: false }),
+                ];
+            return jsonResponse(makeConversation('thr_mix', 'acc_1', msgs));
+          }
+          if (id === 'thr_target_trash') {
+            if (url.searchParams.get('include_trash') !== 'true') {
+              return jsonResponse({ detail: 'not found without include_trash' }, { status: 404 });
+            }
+            return jsonResponse(
+              makeConversation('thr_target_trash', 'acc_1', [
+                makeConvMessage('msg_target_trash', 'thr_target_trash', 'acc_1', 'fld_1_trash', recentIso, {
+                  has_html: false,
+                }),
+              ]),
+            );
+          }
+          return jsonResponse(
+            makeConversation(id, 'acc_2', [
+              makeConvMessage('msg_acc2_ok', id, 'acc_2', 'fld_2_inbox', recentIso, { has_html: false }),
+            ]),
+          );
+        }
+        if (url.pathname.startsWith('/api/v1/mail/messages/')) {
+          const id = url.pathname.split('/').pop()!;
+          if (id === 'msg_target_trash') {
+            return jsonResponse(
+              makeMessageDetail(id, 'thr_target_trash', 'acc_1', 'fld_1_trash', recentIso, { has_html: false }),
+            );
+          }
+          if (id === 'msg_mix_trash') {
+            return jsonResponse(
+              makeMessageDetail(id, 'thr_mix', 'acc_1', 'fld_1_trash', recentIso, { has_html: false }),
+            );
+          }
+          if (id === 'msg_mix_inbox') {
+            return jsonResponse(
+              makeMessageDetail(id, 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, { has_html: false }),
+            );
+          }
+          return jsonResponse(
+            makeMessageDetail(id, 'thr_acc2_ok', 'acc_2', 'fld_2_inbox', recentIso, { has_html: false }),
+          );
+        }
+        return jsonResponse({ items: [] });
+      },
+    });
+
+    try {
+      // Findings 5 & 9: Pre-seed a Trash thread with 'vip' view link; targeted delta refresh
+      // MUST fetch with include_trash=true and preserve 'vip' view link!
+      await env.sqlite.upsertConversations([
+        {
+          threadId: 'thr_target_trash',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_1_trash',
+          folderIds: ['fld_1_trash'],
+          viewIds: ['vip'],
+          subject: 'Trashed VIP',
+          latestAt: recentIso,
+        },
+      ]);
+      await env.sqlite.upsertMessages([
+        {
+          messageId: 'msg_target_trash',
+          threadId: 'thr_target_trash',
+          accountId: 'acc_1',
+          folderId: 'fld_1_trash',
+          dateIso: recentIso,
+          viewIds: ['vip'],
+        },
+      ]);
+
+      // Finding 4: Inject a non-disk-full SQLite error on prune for acc_1 (tx 7 on targeted run:
+      // accounts, folders, views, fu_counts, sn_counts, vips = 6, then target msg/conv, then prune).
+      // Use a clean dedicated test for non-disk-full SQLite error on prune/folder:
+      const targetedRes = await env.prefetch.prefetchBackground({
+        budget: 'full',
+        targetMessageIds: ['msg_target_trash'],
+        now: NOW,
+      });
+      expect(targetedRes.failedSteps).toEqual([]);
+
+      // Finding 5: thr_target_trash refreshed with include_trash=true and kept its 'vip' view!
+      expect(convQueries).toContain('thr_target_trash?include_trash=true');
+      expect((await env.reader.readCachedConversation('thr_target_trash'))?.detail).toBeTruthy();
+      expect((await env.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toContain(
+        'thr_target_trash',
+      );
+      expect((await env.reader.listCachedMessages({ viewId: 'vip' })).map((m) => m.messageId)).toContain(
+        'msg_target_trash',
+      );
+
+      // Finding 9: Mixed Inbox+Trash thread hydrated BOTH without and with include_trash=true!
+      expect(convQueries).toContain('thr_mix');
+      expect(convQueries).toContain('thr_mix?include_trash=true');
+      expect((await env.reader.readConversation('thr_mix'))?.messages?.map((m) => m.id)).toEqual([
+        'msg_mix_inbox',
+        'msg_mix_trash',
+      ]);
+
+      // Finding 4: Non-disk-full SQLite error on acc_1's prune does NOT reject prefetchBackground
+      // and still completes acc_2's folder backfill!
+      env.harness.sqlite.resetCounts();
+      // Metadata: accounts(1), folders(2), 8 parallel best-effort(3..10) -> acc_1 prune is tx 11!
+      env.harness.sqlite.failOnTransactionNumber(11, new Error('SQLITE_BUSY: database is locked'));
+      const busyRes = await env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
+      expect(busyRes.stoppedOnDiskFull).toBe(false);
+      expect(busyRes.failedSteps).toContain('mail:prune:acc_1');
+      expect((await env.reader.readCachedConversation('thr_acc2_ok'))?.detail).toBeTruthy();
+
+      // Finding 8: Multi-account short budget distributes 15 conversation slots round-robin!
+      const acc1Summaries = Array.from({ length: 12 }, (_, i) =>
+        makeConvSummary(`thr_a1_${i + 1}`, 'acc_1', recentIso, { latest_message_id: `msg_a1_${i + 1}` }),
+      );
+      const acc2Summaries = Array.from({ length: 12 }, (_, i) =>
+        makeConvSummary(`thr_a2_${i + 1}`, 'acc_2', recentIso, { latest_message_id: `msg_a2_${i + 1}` }),
+      );
+      const shortHydratedOrder: string[] = [];
+
+      env.setFetchHandler((url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d'), makeAccount('acc_2', '90d')] });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({
+            items: [
+              makeFolder('fld_1_inbox', 'acc_1', 'inbox', 'Inbox'),
+              makeFolder('fld_2_inbox', 'acc_2', 'inbox', 'Inbox'),
+            ],
+          });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          if (folderId === 'fld_1_inbox') {
+            return jsonResponse({ items: acc1Summaries, has_more: false, next_cursor: null });
+          }
+          if (folderId === 'fld_2_inbox') {
+            return jsonResponse({ items: acc2Summaries, has_more: false, next_cursor: null });
+          }
+          return jsonResponse({ items: [], has_more: false, next_cursor: null });
+        }
+        if (url.pathname.startsWith('/api/v1/mail/conversations/')) {
+          const id = url.pathname.split('/').pop()!;
+          shortHydratedOrder.push(id);
+          const accId = id.startsWith('thr_a1_') ? 'acc_1' : 'acc_2';
+          const fldId = accId === 'acc_1' ? 'fld_1_inbox' : 'fld_2_inbox';
+          const msgId = id.replace(/^thr_/, 'msg_');
+          return jsonResponse(
+            makeConversation(id, accId, [
+              makeConvMessage(msgId, id, accId, fldId, recentIso, { has_html: false }),
+            ]),
+          );
+        }
+        if (url.pathname.startsWith('/api/v1/mail/messages/')) {
+          const id = url.pathname.split('/').pop()!;
+          const thrId = id.replace(/^msg_/, 'thr_');
+          const accId = id.startsWith('msg_a1_') ? 'acc_1' : 'acc_2';
+          const fldId = accId === 'acc_1' ? 'fld_1_inbox' : 'fld_2_inbox';
+          return jsonResponse(makeMessageDetail(id, thrId, accId, fldId, recentIso, { has_html: false }));
+        }
+        return jsonResponse({ items: [] });
+      });
+
+      const multiShortRes = await env.prefetch.prefetchBackground({ budget: 'short', now: NOW });
+      expect(multiShortRes.failedSteps).toEqual([]);
+      expect(shortHydratedOrder).toHaveLength(SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT);
+      const a1Count = shortHydratedOrder.filter((id) => id.startsWith('thr_a1_')).length;
+      const a2Count = shortHydratedOrder.filter((id) => id.startsWith('thr_a2_')).length;
+      expect(a1Count).toBe(8);
+      expect(a2Count).toBe(7);
+
+      // Mid-run teardownSignal abort stops promptly, blocks later writes, and leaves usable checkpoint!
+      const p2Entered = createDeferred<void>();
+      env.setFetchHandler((url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d')] });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({ items: [makeFolder('fld_td', 'acc_1', 'archive', 'Archive')] });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          const cursor = url.searchParams.get('cursor');
+          if (!folderId) return jsonResponse({ items: [], has_more: false, next_cursor: null });
+          if (!cursor) {
+            return jsonResponse({
+              items: [makeConvSummary('thr_td_1', 'acc_1', recentIso, { latest_message_id: 'msg_td_1' })],
+              has_more: true,
+              next_cursor: 'cur_td_2',
+            });
+          }
+          p2Entered.resolve();
+          env.harness.teardownAbortController.abort();
+          return jsonResponse({
+            items: [makeConvSummary('thr_td_2', 'acc_1', recentIso, { latest_message_id: 'msg_td_2' })],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        if (url.pathname === '/api/v1/mail/conversations/thr_td_1') {
+          return jsonResponse(
+            makeConversation('thr_td_1', 'acc_1', [
+              makeConvMessage('msg_td_1', 'thr_td_1', 'acc_1', 'fld_td', recentIso, { has_html: false }),
+            ]),
+          );
+        }
+        if (url.pathname === '/api/v1/mail/messages/msg_td_1') {
+          return jsonResponse(
+            makeMessageDetail('msg_td_1', 'thr_td_1', 'acc_1', 'fld_td', recentIso, { has_html: false }),
+          );
+        }
+        return jsonResponse({ items: [] });
+      });
+
+      const tdRes = await env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
+      expect(tdRes.aborted).toBe(true);
+      expect((await env.reader.readCachedConversation('thr_td_1'))?.detail).toBeTruthy();
+      expect(await env.reader.readCachedConversation('thr_td_2')).toBeNull();
+      const tdCheckpoint = await readCacheValue<{ resumeCursor: string | null }>(
+        env.harness.cache,
+        mailFolderBackfillStateKey('fld_td'),
+      );
+      expect(tdCheckpoint?.resumeCursor).toBe('cur_td_2');
+    } finally {
+      await env.cleanup();
+    }
+  });
 });
