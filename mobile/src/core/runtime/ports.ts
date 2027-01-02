@@ -38,8 +38,8 @@ import type {
   DownloadJob,
   DurableAvailableOfflineStore,
 } from '../../storage/available-offline-store';
-import type { DiskFullGuard } from '../../storage/bulk-cache';
 import type { CacheStore } from '../../storage/cache-db';
+import type { DiskFullGuard } from '../../storage/disk-full';
 import type { DurableStore } from '../../storage/durable-db';
 import type { DurableNotesStagingStore } from '../../storage/durable-notes-staging';
 import type { StorageRootPaths } from '../../storage/paths';

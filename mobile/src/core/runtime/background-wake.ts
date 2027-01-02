@@ -43,8 +43,8 @@ import { registerNoteReplayRules } from '../../queue/notes-replay-rules';
 import { createPendingChangesRegistry } from '../../queue/registry';
 import { registerTaskReplayRules } from '../../queue/tasks-replay-rules';
 import type { WaitingMailReminderController } from '../../queue/waiting-reminder';
-import { createDiskFullGuard } from '../../storage/bulk-cache';
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
+import { createDiskFullGuard } from '../../storage/disk-full';
 import { openDurableDatabase, type DurableStore } from '../../storage/durable-db';
 import {
   createDurableNotesStagingStore,
