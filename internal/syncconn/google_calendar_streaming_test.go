@@ -452,12 +452,12 @@ func TestGoogleCalendarScopedIncrementalSyncHTTP(t *testing.T) {
 }
 
 // TestGoogleCalendar410FallbackPruningAndEmptyGuardHTTP verifies AC #5:
-// - Expired syncToken (410) falls back to a full streaming resync, holding
-//   pruning until the final page completes and then pruning deleted events.
-// - Mid-pagination 410 during an incremental sync cleanly falls back to a full
-//   streaming resync.
-// - Expired syncToken (410) returning 0 events preserves local events under
-//   StateEmptyGuard until confirmed via allow-empty.
+//   - Expired syncToken (410) falls back to a full streaming resync, holding
+//     pruning until the final page completes and then pruning deleted events.
+//   - Mid-pagination 410 during an incremental sync cleanly falls back to a full
+//     streaming resync.
+//   - Expired syncToken (410) returning 0 events preserves local events under
+//     StateEmptyGuard until confirmed via allow-empty.
 func TestGoogleCalendar410FallbackPruningAndEmptyGuardHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleFixture(t)
@@ -593,5 +593,287 @@ func TestGoogleCalendarMultiPageIncrementalDeleteAndAddDoesNotFalseGuardHTTP(t *
 	events := subscriptionEvents(t, f.syncFixture)
 	if len(events) != 1 || events["Replacement Event"].ID == "" || strings.Contains(personal.Detail, "empty") {
 		t.Fatalf("expected Replacement Event after delete+add across incremental pages, got %+v", events)
+	}
+}
+
+// TestGoogleCalendarRepeatApplySameHrefAcrossPagesAndBatchesHTTP verifies
+// critic finding #1: re-applying the same series href across incremental pages
+// or across the 200-event batch boundary on one page, and transferring shared
+// iCalUID ownership to a smaller Google ID during full sync, all update in
+// place instead of being misclassified as duplicates and dropped.
+func TestGoogleCalendarRepeatApplySameHrefAcrossPagesAndBatchesHTTP(t *testing.T) {
+	t.Parallel()
+
+	t.Run("incremental two edited occurrences on different pages", func(t *testing.T) {
+		t.Parallel()
+		f := newGoogleFixture(t)
+		addSimpleGooglePrimaryCalendar(f.google)
+		f.google.setEventsPageSize(10)
+
+		f.google.put(googlePrimary, googleEvent("standup", "Standup", "2027-07-05T09:00:00-04:00", map[string]any{
+			"recurrence": []string{"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=8"},
+		}))
+		f.connectGoogle(t, nil)
+
+		// Deliver two edited occurrences of the same series on separate pages.
+		f.google.setEventsPageSize(1)
+		f.google.put(googlePrimary, googleEvent("standup_20270712T130000Z", "Standup (moved 1)", "2027-07-12T10:00:00-04:00", map[string]any{
+			"iCalUID":           "standup@google.com",
+			"recurringEventId":  "standup",
+			"originalStartTime": map[string]any{"dateTime": "2027-07-12T09:00:00-04:00", "timeZone": "America/New_York"},
+		}))
+		f.google.put(googlePrimary, googleEvent("standup_20270719T130000Z", "Standup (moved 2)", "2027-07-19T11:00:00-04:00", map[string]any{
+			"iCalUID":           "standup@google.com",
+			"recurringEventId":  "standup",
+			"originalStartTime": map[string]any{"dateTime": "2027-07-19T09:00:00-04:00", "timeZone": "America/New_York"},
+		}))
+		f.syncNow(t, "succeeded")
+
+		personal := f.collection(t, "Personal")
+		if personal.State != "" || personal.Detail != "" {
+			t.Fatalf("expected clean collection state, got %+v", personal)
+		}
+		standup := subscriptionEvents(t, f.syncFixture)["Standup"]
+		if standup.ID == "" {
+			t.Fatal("Standup series missing after multi-page occurrence edits")
+		}
+		assertICal(t, "standup across pages", f.event(t, standup.ID).ICalendar,
+			"RECURRENCE-ID;TZID=America/New_York:20270712T090000",
+			"SUMMARY:Standup (moved 1)",
+			"RECURRENCE-ID;TZID=America/New_York:20270719T090000",
+			"SUMMARY:Standup (moved 2)",
+		)
+	})
+
+	t.Run("incremental two edited occurrences across 200-event batch boundary on same page", func(t *testing.T) {
+		t.Parallel()
+		f := newGoogleFixture(t)
+		addSimpleGooglePrimaryCalendar(f.google)
+		f.google.setEventsPageSize(500)
+
+		f.google.put(googlePrimary, googleEvent("standup", "Standup", "2027-07-05T09:00:00-04:00", map[string]any{
+			"recurrence": []string{"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=8"},
+		}))
+		f.connectGoogle(t, nil)
+
+		// Put 205 delta items on ONE page with two occurrences of "standup"
+		// placed before and after the 200-event batch boundary.
+		order := make([]string, 0, 205)
+		occ1ID := "standup_20270712T130000Z"
+		occ2ID := "standup_20270719T130000Z"
+		f.google.put(googlePrimary, googleEvent(occ1ID, "Standup (batch 1)", "2027-07-12T10:00:00-04:00", map[string]any{
+			"iCalUID":           "standup@google.com",
+			"recurringEventId":  "standup",
+			"originalStartTime": map[string]any{"dateTime": "2027-07-12T09:00:00-04:00", "timeZone": "America/New_York"},
+		}))
+		order = append(order, occ1ID)
+		base := time.Date(2027, 8, 1, 9, 0, 0, 0, time.UTC)
+		for i := range 203 {
+			id := fmt.Sprintf("pad-%03d", i)
+			start := base.Add(time.Duration(i) * time.Hour)
+			f.google.put(googlePrimary, map[string]any{
+				"kind": "calendar#event", "id": id, "status": "confirmed",
+				"iCalUID": id + "@google.com", "summary": fmt.Sprintf("Pad %03d", i),
+				"updated": "2027-01-03T10:00:00Z",
+				"start":   map[string]any{"dateTime": start.Format(time.RFC3339)},
+				"end":     map[string]any{"dateTime": start.Add(30 * time.Minute).Format(time.RFC3339)},
+			})
+			order = append(order, id)
+		}
+		f.google.put(googlePrimary, googleEvent(occ2ID, "Standup (batch 2)", "2027-07-19T11:00:00-04:00", map[string]any{
+			"iCalUID":           "standup@google.com",
+			"recurringEventId":  "standup",
+			"originalStartTime": map[string]any{"dateTime": "2027-07-19T09:00:00-04:00", "timeZone": "America/New_York"},
+		}))
+		order = append(order, occ2ID)
+		f.google.setEventOrder(googlePrimary, order)
+
+		f.syncNow(t, "succeeded")
+
+		personal := f.collection(t, "Personal")
+		if personal.State != "" || personal.Detail != "" {
+			t.Fatalf("expected clean collection state, got %+v", personal)
+		}
+		var kind string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT kind FROM dav_objects WHERE collection_id = ? AND href = 'standup@google.com'`, personal.ID).Scan(&kind); err != nil {
+			t.Fatal(err)
+		}
+		if kind != "event" {
+			t.Fatalf("dav_objects kind for standup@google.com = %q, want %q", kind, "event")
+		}
+		standup := subscriptionEvents(t, f.syncFixture)["Standup"]
+		if standup.ID == "" {
+			t.Fatal("Standup series missing after same-page cross-batch edits")
+		}
+		assertICal(t, "standup across batch boundary", f.event(t, standup.ID).ICalendar,
+			"RECURRENCE-ID;TZID=America/New_York:20270712T090000",
+			"SUMMARY:Standup (batch 1)",
+			"RECURRENCE-ID;TZID=America/New_York:20270719T090000",
+			"SUMMARY:Standup (batch 2)",
+		)
+	})
+
+	t.Run("full sync shared iCalUID where later event has smaller Google ID", func(t *testing.T) {
+		t.Parallel()
+		f := newGoogleFixture(t)
+		addSimpleGooglePrimaryCalendar(f.google)
+		f.google.setEventsPageSize(1)
+
+		// Deliver "ev-b" on page 1 and "ev-a" (smaller ID, same iCalUID) on page 2.
+		f.google.put(googlePrimary, googleEvent("ev-b", "Later ID B", "2027-07-10T09:00:00-04:00", map[string]any{
+			"iCalUID": "shared@google.com",
+		}))
+		f.google.put(googlePrimary, googleEvent("ev-a", "Smaller ID A", "2027-07-11T09:00:00-04:00", map[string]any{
+			"iCalUID": "shared@google.com",
+		}))
+		f.google.setEventOrder(googlePrimary, []string{"ev-b", "ev-a"})
+
+		f.connectGoogle(t, nil)
+
+		personal := f.collection(t, "Personal")
+		if personal.State != "" || personal.Detail != "" {
+			t.Fatalf("expected clean collection state, got %+v", personal)
+		}
+		events := subscriptionEvents(t, f.syncFixture)
+		if len(events) != 2 || events["Smaller ID A"].ID == "" || events["Later ID B"].ID == "" {
+			t.Fatalf("expected both shared-UID events mirrored cleanly, got %+v", events)
+		}
+		assertICal(t, "master ev-a", f.event(t, events["Smaller ID A"].ID).ICalendar,
+			"UID:shared@google.com", "SUMMARY:Smaller ID A")
+		assertICal(t, "extra ev-b", f.event(t, events["Later ID B"].ID).ICalendar,
+			"UID:ev-b", "SUMMARY:Later ID B")
+	})
+}
+
+// TestGoogleCalendarInterruptedIncrementalSeriesSupersedesLoneOccurrenceHTTP
+// verifies critic finding #2: if page 1 of an incremental sync delivers a
+// series master replacing a previously stored lone invited occurrence and
+// page 2 fails transiently, the retry completes cleanly with only the series
+// mirrored (no permanent duplicate lone occurrence).
+func TestGoogleCalendarInterruptedIncrementalSeriesSupersedesLoneOccurrenceHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleFixture(t)
+	addSimpleGooglePrimaryCalendar(f.google)
+	f.google.setEventsPageSize(1)
+
+	f.google.put(googlePrimary, googleEvent("party_20270320T230000Z", "Lone", "2027-03-20T18:00:00-04:00", map[string]any{
+		"iCalUID":           "party@other.example.test",
+		"recurringEventId":  "party",
+		"originalStartTime": map[string]any{"dateTime": "2027-03-20T18:00:00-04:00", "timeZone": "America/New_York"},
+	}))
+	f.connectGoogle(t, nil)
+
+	if events := subscriptionEvents(t, f.syncFixture); len(events) != 1 || events["Lone"].ID == "" {
+		t.Fatalf("expected initial lone occurrence, got %+v", events)
+	}
+
+	// Incremental sync: page 1 delivers the full series master "party", page 2
+	// delivers an unrelated event "other" — fail page 2 once with 503.
+	f.google.put(googlePrimary, googleEvent("party", "Series", "2027-03-13T18:00:00-04:00", map[string]any{
+		"iCalUID":    "party@other.example.test",
+		"recurrence": []string{"RRULE:FREQ=WEEKLY;BYDAY=SA;COUNT=5"},
+	}))
+	f.google.put(googlePrimary, googleEvent("other", "Other Event", "2027-03-25T10:00:00-04:00"))
+	f.google.setEventOrder(googlePrimary, []string{"party", "other"})
+	f.google.failEventsPageOnce("1", http.StatusServiceUnavailable)
+
+	// First sync fails page 2 (collection records provider error, token not advanced).
+	f.syncNow(t, "succeeded")
+	if personal := f.collection(t, "Personal"); personal.State != "error" {
+		t.Fatalf("expected collection error after page-2 503, got %+v", personal)
+	}
+
+	// Retry succeeds: only "Series" and "Other Event" exist, no duplicate "Lone".
+	f.syncNow(t, "succeeded")
+	if personal := f.collection(t, "Personal"); personal.State != "" {
+		t.Fatalf("expected clean state after retry, got %+v", personal)
+	}
+	events := subscriptionEvents(t, f.syncFixture)
+	if len(events) != 2 || events["Series"].ID == "" || events["Other Event"].ID == "" || events["Lone"].ID != "" {
+		t.Fatalf("expected only Series and Other Event after retry (no duplicate Lone), got %+v", events)
+	}
+	assertICal(t, "Series", f.event(t, events["Series"].ID).ICalendar,
+		"UID:party@other.example.test",
+		"RRULE:FREQ=WEEKLY;BYDAY=SA;COUNT=5",
+		"RECURRENCE-ID;TZID=America/New_York:20270320T180000",
+		"SUMMARY:Lone",
+	)
+}
+
+// TestGoogleCalendarInternalDBErrorFailsJobNotCollectionDetailHTTP verifies
+// critic finding #3: internal SQLite write errors fail the sync job rather
+// than being persisted into user-visible collection detail with job success.
+func TestGoogleCalendarInternalDBErrorFailsJobNotCollectionDetailHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleFixture(t)
+	addSimpleGooglePrimaryCalendar(f.google)
+	f.google.put(googlePrimary, googleEvent("ev1", "Initial", "2027-08-01T09:00:00-04:00"))
+	f.connectGoogle(t, nil)
+
+	// Inject an internal SQLite error on the next google_calendar_items write.
+	if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `
+		CREATE TRIGGER test_fail_google_item_write
+		BEFORE INSERT ON google_calendar_items
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated internal sqlite failure');
+		END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = f.TI.DB.Writer().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS test_fail_google_item_write`)
+	}()
+
+	f.google.put(googlePrimary, googleEvent("ev2", "Triggers DB Error", "2027-08-02T09:00:00-04:00"))
+	f.syncNow(t, "failed")
+
+	personal := f.collection(t, "Personal")
+	if strings.Contains(personal.Detail, "simulated internal sqlite failure") || personal.State == "error" {
+		t.Fatalf("internal DB error leaked into collection state/detail: %+v", personal)
+	}
+	conn := f.connection(t)
+	if strings.Contains(conn.Detail, "simulated internal sqlite failure") {
+		t.Fatalf("internal DB error leaked into connection detail: %+v", conn)
+	}
+}
+
+// TestGoogleCalendarCancelledUnstoredMasterClearsLoneOccurrenceHTTP verifies
+// critic finding #4: a cancelled series master that was never stored locally
+// still clears any stored lone invited occurrences referencing it.
+func TestGoogleCalendarCancelledUnstoredMasterClearsLoneOccurrenceHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleFixture(t)
+	addSimpleGooglePrimaryCalendar(f.google)
+	f.google.setEventsPageSize(10)
+
+	f.google.put(googlePrimary, googleEvent("keep", "Keep Me", "2027-09-01T09:00:00-04:00"))
+	f.google.put(googlePrimary, googleEvent("party_20270320T230000Z", "Neighbour party", "2027-03-20T18:00:00-04:00", map[string]any{
+		"iCalUID":           "party@other.example.test",
+		"recurringEventId":  "party",
+		"originalStartTime": map[string]any{"dateTime": "2027-03-20T18:00:00-04:00", "timeZone": "America/New_York"},
+	}))
+	f.connectGoogle(t, nil)
+
+	if events := subscriptionEvents(t, f.syncFixture); len(events) != 2 || events["Neighbour party"].ID == "" {
+		t.Fatalf("expected initial lone occurrence, got %+v", events)
+	}
+
+	// Google sends a cancelled tombstone for the unstored master "party" alone
+	// (without a separate cancellation for "party_20270320T230000Z").
+	f.google.put(googlePrimary, map[string]any{
+		"kind":   "calendar#event",
+		"id":     "party",
+		"status": "cancelled",
+	})
+	f.syncNow(t, "succeeded")
+
+	events := subscriptionEvents(t, f.syncFixture)
+	if len(events) != 1 || events["Keep Me"].ID == "" || events["Neighbour party"].ID != "" {
+		t.Fatalf("cancelled unstored master did not clear lone occurrence: %+v", events)
+	}
+	personal := f.collection(t, "Personal")
+	if got := f.googleItems(t, personal.ID); got != 1 {
+		t.Fatalf("google_calendar_items = %d, want 1", got)
 	}
 }

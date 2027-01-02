@@ -52,6 +52,8 @@ type googleProvider struct {
 	holdPageToken     string
 	eventsPageSize    int
 	expireOnPageToken string
+	failPageToken     string
+	failPageStatus    int
 	eventOrder        map[string][]string
 	// now dates channel expirations; tests point it at the Instance clock.
 	now      func() time.Time
@@ -291,6 +293,13 @@ func (p *googleProvider) expireIncrementalOnPage(pageToken string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.expireOnPageToken = pageToken
+}
+
+func (p *googleProvider) failEventsPageOnce(pageToken string, status int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failPageToken = pageToken
+	p.failPageStatus = status
 }
 
 // holdEvents makes the next events request wait. It returns a channel closed
@@ -605,6 +614,13 @@ func (p *googleProvider) events(w http.ResponseWriter, req *http.Request, c *goo
 		return
 	}
 	since := -1
+	if p.failPageToken != "" && query.Get("pageToken") == p.failPageToken {
+		status := p.failPageStatus
+		p.failPageToken = ""
+		p.failPageStatus = 0
+		googleError(w, status, "Temporary backend error.")
+		return
+	}
 	if token := query.Get("syncToken"); token != "" {
 		if p.expireOnPageToken != "" && query.Get("pageToken") == p.expireOnPageToken {
 			p.expireOnPageToken = ""

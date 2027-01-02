@@ -51,6 +51,15 @@ WHERE collection_id = ? AND kind = 'event' AND event_id IS NOT NULL;
 -- name: HasCollectionSyncConflicts :one
 SELECT EXISTS(SELECT 1 FROM sync_conflicts WHERE collection_id = ?);
 
+-- Stored lone instances of a series whose master was never visible to this
+-- account, so a cancelled master tombstone can still clear them.
+-- name: ListGoogleItemUIDsByRecurringEventID :many
+SELECT DISTINCT ical_uid FROM google_calendar_items
+WHERE collection_id = sqlc.arg(collection_id)
+  AND json_valid(data)
+  AND json_extract(data, '$.recurringEventId') = CAST(sqlc.arg(recurring_event_id) AS TEXT)
+ORDER BY ical_uid;
+
 -- name: GetGoogleChannel :one
 SELECT * FROM google_calendar_channels WHERE id = ?;
 

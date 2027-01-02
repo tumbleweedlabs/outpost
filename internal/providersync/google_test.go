@@ -84,9 +84,13 @@ func TestGoogleClientListsAndPages(t *testing.T) {
 	if href != "http://calendar.example.test/calendar/v3/calendars/team%23work@group.calendar.google.com" {
 		t.Fatalf("href = %q", href)
 	}
-	changes, err := client.Events(context.Background(), href, "")
-	if err != nil || changes.Token != "s1" || len(changes.Events) != 2 || !changes.Events[1].Cancelled() {
-		t.Fatalf("events = %+v, %v", changes, err)
+	var events []GoogleEvent
+	token, err := client.StreamEvents(context.Background(), href, "", func(page []GoogleEvent) error {
+		events = append(events, page...)
+		return nil
+	})
+	if err != nil || token != "s1" || len(events) != 2 || !events[1].Cancelled() {
+		t.Fatalf("events = %+v, token=%q, err=%v", events, token, err)
 	}
 	for _, req := range *seen {
 		if req.Method != http.MethodGet || req.Host != "calendar.example.test" {
@@ -112,11 +116,11 @@ func TestGoogleClientErrors(t *testing.T) {
 		w.WriteHeader(status)
 	})
 	href := client.CalendarHref("primary")
-	if _, err := client.Events(context.Background(), href, "s1"); !errors.Is(err, ErrUnauthorized) {
+	if _, err := client.StreamEvents(context.Background(), href, "s1", nil); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("401 = %v", err)
 	}
 	status = http.StatusGone
-	if _, err := client.Events(context.Background(), href, "s1"); !errors.Is(err, ErrInvalidSyncToken) {
+	if _, err := client.StreamEvents(context.Background(), href, "s1", nil); !errors.Is(err, ErrInvalidSyncToken) {
 		t.Fatalf("410 = %v", err)
 	}
 	if query := (*seen)[len(*seen)-1].URL.Query(); query.Get("syncToken") != "s1" || query.Has("showDeleted") {
@@ -128,11 +132,11 @@ func TestGoogleClientErrors(t *testing.T) {
 		t.Fatalf("redirect followed: %v (%d requests)", err, len(*seen)-before)
 	}
 	status = http.StatusOK
-	if _, err := client.Events(context.Background(), href, ""); err == nil {
+	if _, err := client.StreamEvents(context.Background(), href, "", nil); err == nil {
 		t.Fatal("a listing without a sync token was accepted")
 	}
 	before = len(*seen)
-	if _, err := client.Events(context.Background(), "http://elsewhere.example.test/calendars/x", ""); !errors.Is(err, ErrOutOfScope) || len(*seen) != before {
+	if _, err := client.StreamEvents(context.Background(), "http://elsewhere.example.test/calendars/x", "", nil); !errors.Is(err, ErrOutOfScope) || len(*seen) != before {
 		t.Fatalf("out of scope = %v", err)
 	}
 }

@@ -431,6 +431,44 @@ func (q *Queries) ListGoogleItemIDsPage(ctx context.Context, arg ListGoogleItemI
 	return items, nil
 }
 
+const listGoogleItemUIDsByRecurringEventID = `-- name: ListGoogleItemUIDsByRecurringEventID :many
+SELECT DISTINCT ical_uid FROM google_calendar_items
+WHERE collection_id = ?1
+  AND json_valid(data)
+  AND json_extract(data, '$.recurringEventId') = CAST(?2 AS TEXT)
+ORDER BY ical_uid
+`
+
+type ListGoogleItemUIDsByRecurringEventIDParams struct {
+	CollectionID     string `json:"collection_id"`
+	RecurringEventID string `json:"recurring_event_id"`
+}
+
+// Stored lone instances of a series whose master was never visible to this
+// account, so a cancelled master tombstone can still clear them.
+func (q *Queries) ListGoogleItemUIDsByRecurringEventID(ctx context.Context, arg ListGoogleItemUIDsByRecurringEventIDParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleItemUIDsByRecurringEventID, arg.CollectionID, arg.RecurringEventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var ical_uid string
+		if err := rows.Scan(&ical_uid); err != nil {
+			return nil, err
+		}
+		items = append(items, ical_uid)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGoogleItemUIDsPage = `-- name: ListGoogleItemUIDsPage :many
 SELECT DISTINCT ical_uid FROM google_calendar_items
 WHERE collection_id = ?1 AND ical_uid > ?2

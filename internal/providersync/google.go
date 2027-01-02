@@ -200,13 +200,6 @@ func (e GoogleEvent) Instance() bool { return e.RecurringEventID != "" && e.Orig
 // ErrGoogleNotFound reports a calendar or event Google no longer has.
 var ErrGoogleNotFound = errors.New("Google Calendar no longer lists this Calendar.")
 
-// GoogleChanges is one events.list result. A full listing has every live
-// event; an incremental one has only changes, including cancellations.
-type GoogleChanges struct {
-	Events []GoogleEvent
-	Token  string
-}
-
 // GoogleClient reads Calendars through the Calendar API with a bearer token.
 // Requests never leave the API origin, and redirects are refused so the token
 // is only sent where the Admin pointed the application.
@@ -378,10 +371,10 @@ func (c *GoogleClient) Calendars(ctx context.Context) ([]GoogleCalendar, error) 
 	return nil, errors.New("Google Calendar returned too many pages of calendars.")
 }
 
-// ErrTooManyChanges reports more changes since a sync token than Outpost
-// reads at once, such as after a bulk import. Listing the calendar again
+// ErrTooManyChanges reports more contact changes since a sync token than
+// Outpost reads at once, such as after a bulk import. Listing contacts again
 // reads only what is live.
-var ErrTooManyChanges = errors.New("Google Calendar reported too many changes to read at once.")
+var ErrTooManyChanges = errors.New("Google Contacts reported too many changes to read at once.")
 
 // GoogleEventPage is one page of a Google Calendar events.list response.
 type GoogleEventPage struct {
@@ -454,19 +447,4 @@ func (c *GoogleClient) StreamEvents(ctx context.Context, href, syncToken string,
 		pageToken = page.NextPageToken
 	}
 	return "", errors.New("Google Calendar returned too many pages of events.")
-}
-
-// Events lists a calendar into memory using StreamEvents. Production sync uses
-// StreamEvents directly so large calendars are processed page by page.
-func (c *GoogleClient) Events(ctx context.Context, href, syncToken string) (GoogleChanges, error) {
-	var result GoogleChanges
-	token, err := c.StreamEvents(ctx, href, syncToken, func(events []GoogleEvent) error {
-		result.Events = append(result.Events, events...)
-		return nil
-	})
-	if err != nil {
-		return result, err
-	}
-	result.Token = token
-	return result, nil
 }

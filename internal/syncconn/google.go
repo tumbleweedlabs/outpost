@@ -250,11 +250,30 @@ var (
 	errGoogleOutboundPolicyChanged = errors.New("The Instance outbound policy changed during refresh. Try Sync now again.")
 )
 
+// googleProviderError marks an error returned by the Google Calendar HTTP
+// client (as opposed to an internal SQLite/DB error) so syncGoogleCalendar
+// records only provider/transport failures on the collection while letting
+// internal storage errors fail the sync job cleanly.
+type googleProviderError struct{ err error }
+
+func (e googleProviderError) Error() string { return e.err.Error() }
+func (e googleProviderError) Unwrap() error { return e.err }
+
+// googleInternalError marks an internal storage error during streaming Google
+// Calendar sync so runDAVJob fails the job rather than showing raw database
+// errors in collection or connection details.
+type googleInternalError struct{ err error }
+
+func (e googleInternalError) Error() string { return e.err.Error() }
+func (e googleInternalError) Unwrap() error { return e.err }
+
 func isGoogleConnectionAbort(err error) bool {
+	var internalErr googleInternalError
 	return errors.Is(err, providersync.ErrUnauthorized) ||
 		errors.Is(err, jobs.ErrLeaseLost) ||
 		errors.Is(err, errGoogleConnectionFenced) ||
-		errors.Is(err, errGoogleOutboundPolicyChanged)
+		errors.Is(err, errGoogleOutboundPolicyChanged) ||
+		errors.As(err, &internalErr)
 }
 
 type googleSyncFence struct {
@@ -270,7 +289,7 @@ func (s *Service) googleCollectionWriteTx(
 	collection sqlcgen.DavCollection,
 	fn func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error,
 ) error {
-	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		ok, err := s.davJobCurrent(ctx, q, fence.job, fence.connectionID, fence.session.Cipher)
 		if err != nil {
 			return err
@@ -300,6 +319,14 @@ func (s *Service) googleCollectionWriteTx(
 		}
 		return fn(ctx, q, fresh)
 	})
+	if err == nil ||
+		errors.Is(err, jobs.ErrLeaseLost) ||
+		errors.Is(err, errGoogleConnectionFenced) ||
+		errors.Is(err, errGoogleCollectionUnfollowed) ||
+		errors.Is(err, errGoogleOutboundPolicyChanged) {
+		return err
+	}
+	return googleInternalError{err: err}
 }
 
 func (s *Service) fetchGoogleAndSyncChannels(ctx context.Context, job jobs.Job, session *Session, settings sqlcgen.SyncProviderSetting,
@@ -544,6 +571,7 @@ func (s *Service) syncGoogleCalendar(
 	}
 	if collection.SyncToken != "" {
 		res, err := s.syncGoogleCalendarIncremental(ctx, fence, client, collection, remote, account, ctag)
+		var providerErr googleProviderError
 		switch {
 		case err == nil:
 			return res, nil
@@ -552,20 +580,26 @@ func (s *Service) syncGoogleCalendar(
 			// streaming resync.
 		case errors.Is(err, errGoogleCollectionUnfollowed) || isGoogleConnectionAbort(err):
 			return item, err
-		default:
-			item.Err = err
+		case errors.As(err, &providerErr):
+			item.Err = providerErr.err
 			return item, nil
+		default:
+			return item, googleInternalError{err: err}
 		}
 	}
 	res, err := s.syncGoogleCalendarFull(ctx, fence, client, collection, remote, account, ctag)
-	if errors.Is(err, errGoogleCollectionUnfollowed) || isGoogleConnectionAbort(err) {
+	var providerErr googleProviderError
+	switch {
+	case err == nil:
+		return res, nil
+	case errors.Is(err, errGoogleCollectionUnfollowed) || isGoogleConnectionAbort(err):
 		return item, err
-	}
-	if err != nil {
-		item.Err = err
+	case errors.As(err, &providerErr):
+		item.Err = providerErr.err
 		return item, nil
+	default:
+		return item, googleInternalError{err: err}
 	}
-	return res, nil
 }
 
 func decodeGoogleItemRow(row sqlcgen.GoogleCalendarItem) (providersync.GoogleEvent, bool) {
@@ -618,7 +652,7 @@ func (s *Service) applyGoogleObjectTx(
 	pending map[string]sqlcgen.DavPush,
 	hasConflicts bool,
 	object providersync.Object,
-	attached, attachedTrash map[string]bool,
+	attached, attachedTrash map[string]string,
 ) (bool, bool, error) {
 	stored := make(map[string]sqlcgen.DavObject, 1)
 	existing, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{
@@ -630,10 +664,10 @@ func (s *Service) applyGoogleObjectTx(
 		stored[existing.Href] = existing
 		if existing.Etag == object.ETag {
 			if existing.EventID.Valid {
-				attached[existing.EventID.String] = true
+				attached[existing.EventID.String] = object.Href
 			}
 			if existing.TrashEventID.Valid {
-				attachedTrash[existing.TrashEventID.String] = true
+				attachedTrash[existing.TrashEventID.String] = object.Href
 			}
 			return false, true, nil
 		}
@@ -646,10 +680,10 @@ func (s *Service) applyGoogleObjectTx(
 		}
 		if kept, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{CollectionID: collection.ID, Href: object.Href}); err == nil {
 			if kept.EventID.Valid {
-				attached[kept.EventID.String] = true
+				attached[kept.EventID.String] = object.Href
 			}
 			if kept.TrashEventID.Valid {
-				attachedTrash[kept.TrashEventID.String] = true
+				attachedTrash[kept.TrashEventID.String] = object.Href
 			}
 		}
 		return true, true, nil
@@ -674,7 +708,7 @@ func (s *Service) removeGoogleHrefTx(
 	collection sqlcgen.DavCollection,
 	pending map[string]sqlcgen.DavPush,
 	href string,
-	attached, attachedTrash map[string]bool,
+	attached, attachedTrash map[string]string,
 ) (bool, error) {
 	object, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{
 		CollectionID: collection.ID,
@@ -699,11 +733,15 @@ func (s *Service) removeGoogleHrefTx(
 		return true, nil
 	}
 	var eventID, trashEventID string
-	if object.EventID.Valid && !attached[object.EventID.String] {
-		eventID = object.EventID.String
+	if object.EventID.Valid {
+		if owner, claimed := attached[object.EventID.String]; !claimed || owner == href {
+			eventID = object.EventID.String
+		}
 	}
-	if object.TrashEventID.Valid && !attachedTrash[object.TrashEventID.String] {
-		trashEventID = object.TrashEventID.String
+	if object.TrashEventID.Valid {
+		if owner, claimed := attachedTrash[object.TrashEventID.String]; !claimed || owner == href {
+			trashEventID = object.TrashEventID.String
+		}
 	}
 	if err := s.calendar.DeleteRemoteEventTx(ctx, q, calendar.DeleteRemoteEventInput{
 		WorkspaceID:  collection.WorkspaceID,
@@ -743,12 +781,13 @@ func (s *Service) syncGoogleCalendarFull(
 	seenStandaloneUIDs := make(map[string]struct{})
 	deferredUIDs := make(map[string]struct{})
 	instancesByMaster := make(map[string][]string)
-	attached := make(map[string]bool)
-	attachedTrash := make(map[string]bool)
+	attached := make(map[string]string)
+	attachedTrash := make(map[string]string)
 	var skipped int
 	var appliedItems int64
 	var mirroredObjects int
 
+	var cbErr error
 	nextSyncToken, err := client.StreamEvents(ctx, collection.Href, "", func(page []providersync.GoogleEvent) error {
 		for start := 0; start < len(page); start += googleSyncWriteBatch {
 			chunk := page[start:min(start+googleSyncWriteBatch, len(page))]
@@ -808,13 +847,17 @@ func (s *Service) syncGoogleCalendarFull(
 				}
 				return nil
 			}); err != nil {
+				cbErr = err
 				return err
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return item, err
+		if cbErr != nil {
+			return item, cbErr
+		}
+		return item, googleProviderError{err: err}
 	}
 
 	// Phase 2a: Link cross-page recurring instances to their master's iCalUID
@@ -964,7 +1007,7 @@ func (s *Service) syncGoogleCalendarFull(
 			PageLimit:    googleSyncWriteBatch,
 		})
 		if err != nil {
-			return item, err
+			return item, googleInternalError{err: err}
 		}
 		for _, obj := range page {
 			if _, present := seenHrefs[obj.Href]; !present {
@@ -1036,7 +1079,7 @@ func (s *Service) syncGoogleCalendarFull(
 			PageLimit:    1000,
 		})
 		if err != nil {
-			return item, err
+			return item, googleInternalError{err: err}
 		}
 		for _, googleID := range page {
 			if _, seen := seenGoogleIDs[googleID]; !seen {
@@ -1105,8 +1148,8 @@ func (s *Service) syncGoogleCalendarIncremental(
 	pendingDeletes := make(map[string]struct{})
 	pendingRemovals := make(map[string]struct{})
 	deferredInstances := make(map[string][]providersync.GoogleEvent)
-	attached := make(map[string]bool)
-	attachedTrash := make(map[string]bool)
+	attached := make(map[string]string)
+	attachedTrash := make(map[string]string)
 	var skipped int
 	var appliedItems int64
 	var upsertedObjects int
@@ -1186,13 +1229,30 @@ func (s *Service) syncGoogleCalendarIncremental(
 			}
 		}
 		for _, href := range beforeHrefs {
-			if !afterHrefs[href] {
-				pendingRemovals[href] = struct{}{}
+			if afterHrefs[href] {
+				continue
 			}
+			if len(afterObjects) > 0 {
+				// Replacement/supersession (e.g. a series master replacing a
+				// previously stored lone-instance href): remove the superseded
+				// href atomically in this same transaction so an interrupted
+				// later page cannot leave a permanent duplicate.
+				delete(pendingRemovals, href)
+				removed, err := s.removeGoogleHrefTx(ctx, q, fresh, pending, href, attached, attachedTrash)
+				if err != nil {
+					return err
+				}
+				if removed {
+					appliedItems++
+				}
+				continue
+			}
+			pendingRemovals[href] = struct{}{}
 		}
 		return nil
 	}
 
+	var cbErr error
 	nextSyncToken, err := client.StreamEvents(ctx, collection.Href, collection.SyncToken, func(page []providersync.GoogleEvent) error {
 		for start := 0; start < len(page); start += googleSyncWriteBatch {
 			chunk := page[start:min(start+googleSyncWriteBatch, len(page))]
@@ -1263,10 +1323,22 @@ func (s *Service) syncGoogleCalendarIncremental(
 						}
 						if !ev.Instance() {
 							delete(deferredInstances, ev.ID)
-							if !hasPrev {
+							if hasPrev {
+								deltaByUID[prevEv.ICalUID] = append(deltaByUID[prevEv.ICalUID], ev)
 								continue
 							}
-							deltaByUID[prevEv.ICalUID] = append(deltaByUID[prevEv.ICalUID], ev)
+							// A cancelled series master not stored locally can
+							// still have stored lone occurrences referencing it.
+							loneUIDs, err := q.ListGoogleItemUIDsByRecurringEventID(ctx, sqlcgen.ListGoogleItemUIDsByRecurringEventIDParams{
+								CollectionID:     collection.ID,
+								RecurringEventID: ev.ID,
+							})
+							if err != nil {
+								return err
+							}
+							for _, uid := range loneUIDs {
+								deltaByUID[uid] = append(deltaByUID[uid], ev)
+							}
 							continue
 						}
 						uid := ""
@@ -1400,20 +1472,32 @@ func (s *Service) syncGoogleCalendarIncremental(
 						after[href] = true
 					}
 					for _, href := range movedBeforeHrefs[oldUID] {
-						if !after[href] {
-							pendingRemovals[href] = struct{}{}
+						if after[href] {
+							continue
+						}
+						delete(pendingRemovals, href)
+						removed, err := s.removeGoogleHrefTx(ctx, q, fresh, pending, href, attached, attachedTrash)
+						if err != nil {
+							return err
+						}
+						if removed {
+							appliedItems++
 						}
 					}
 				}
 				return nil
 			}); err != nil {
+				cbErr = err
 				return err
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return item, err
+		if cbErr != nil {
+			return item, cbErr
+		}
+		return item, googleProviderError{err: err}
 	}
 
 	// Phase 2: Reconcile any incremental instances whose master was never seen
@@ -1483,7 +1567,7 @@ func (s *Service) syncGoogleCalendarIncremental(
 				PageLimit:    googleSyncWriteBatch,
 			})
 			if err != nil {
-				return item, err
+				return item, googleInternalError{err: err}
 			}
 			if len(uids) == 0 {
 				break
