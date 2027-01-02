@@ -63,8 +63,13 @@ type accountSyncRun struct {
 	wire   *imapWire
 	conn   net.Conn
 	acct   sqlcgen.GetMailAccountForSyncRow
+	slot   *heldCommandSlot
 	mode   syncMode
 	start  time.Time
+}
+
+func (run *accountSyncRun) shouldYield() bool {
+	return run != nil && run.slot != nil && run.slot.ShouldYield()
 }
 
 // syncAccountFolders lists the account's folders, records them and their
@@ -74,13 +79,14 @@ func (s *Service) syncAccountFolders(
 	client *imapclient.Client,
 	conn net.Conn,
 	acct sqlcgen.GetMailAccountForSyncRow,
+	slot *heldCommandSlot,
 ) (mailboxSyncResult, error) {
 	var res mailboxSyncResult
 	if err := s.rethreadAccount(ctx, acct.WorkspaceID, acct.ID); err != nil {
 		s.logger.Warn("mail: grouping stored mail into conversations failed", "account_id", acct.ID, "error", err)
 	}
 	s.bootstrapAccountAuthFilterFromCache(ctx, acct.WorkspaceID, acct)
-	run := &accountSyncRun{client: client, conn: conn, acct: acct, start: time.Now()}
+	run := &accountSyncRun{client: client, conn: conn, acct: acct, slot: slot, start: time.Now()}
 	run.wire, _ = conn.(*imapWire)
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPCommandTimeout))
@@ -103,9 +109,18 @@ func (s *Service) syncAccountFolders(
 		return res, err
 	}
 
-	listed, serverListed, err := run.listFolders(caps)
+	if run.shouldYield() {
+		res.hasMore = true
+		return res, nil
+	}
+
+	listed, serverListed, yielded, err := run.listFolders(caps)
 	if err != nil {
 		return res, err
+	}
+	if yielded {
+		res.hasMore = true
+		return res, nil
 	}
 	folders, err := s.storeListedFolders(ctx, acct, before, listed, serverListed)
 	if err != nil {
@@ -125,6 +140,10 @@ func (s *Service) syncAccountFolders(
 		fingerprint := statusFingerprint(statusByName[f.ImapName])
 		if !inbox && !run.folderNeedsSync(f, fingerprint, now) {
 			continue
+		}
+		if run.shouldYield() {
+			res.hasMore = true
+			break
 		}
 		if res.progressMade && time.Since(run.start) >= defaultSyncRunBudget {
 			res.hasMore = true
@@ -170,7 +189,9 @@ func (s *Service) syncAccountFolders(
 		}
 		// Bodies inside the local-copy window that were never downloaded:
 		// mail synced before the window was widened. Evicted bodies are
-		// left until they are opened.
+		// left until they are opened. prefetchWindowBodies checks
+		// run.shouldYield() before selecting any folder, so a completed sync
+		// with nothing to prefetch finishes without enqueueing a no-op run.
 		r, err := s.prefetchWindowBodies(ctx, run)
 		res.progressMade = res.progressMade || r.progressMade
 		res.hasMore = r.hasMore
@@ -234,7 +255,7 @@ func (run *accountSyncRun) statusOptions() *imap.StatusOptions {
 //
 // serverListed is false when LIST came back empty. That is a server hiccup,
 // not an account with no folders, so nothing cached is dropped for it.
-func (run *accountSyncRun) listFolders(caps imap.CapSet) (_ []listedFolder, serverListed bool, _ error) {
+func (run *accountSyncRun) listFolders(caps imap.CapSet) (_ []listedFolder, serverListed bool, yielded bool, _ error) {
 	opts := &imap.ListOptions{ReturnSpecialUse: caps.Has(imap.CapSpecialUse)}
 	listStatus := caps.Has(imap.CapListStatus)
 	if listStatus {
@@ -243,7 +264,7 @@ func (run *accountSyncRun) listFolders(caps imap.CapSet) (_ []listedFolder, serv
 	_ = run.conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 	rows, err := run.client.List("", "*", opts).Collect()
 	if err != nil {
-		return nil, false, fmt.Errorf("list folders: %w", err)
+		return nil, false, false, fmt.Errorf("list folders: %w", err)
 	}
 	out := make([]listedFolder, 0, len(rows))
 	seen := make(map[string]bool, len(rows))
@@ -271,6 +292,9 @@ func (run *accountSyncRun) listFolders(caps imap.CapSet) (_ []listedFolder, serv
 			if !out[i].Selectable {
 				continue
 			}
+			if run.shouldYield() {
+				return nil, false, true, nil
+			}
 			_ = run.conn.SetDeadline(time.Now().Add(defaultIMAPCommandTimeout))
 			st, err := run.client.Status(out[i].IMAPName, run.statusOptions()).Wait()
 			if err != nil {
@@ -278,12 +302,12 @@ func (run *accountSyncRun) listFolders(caps imap.CapSet) (_ []listedFolder, serv
 				if errors.As(err, &imapErr) {
 					continue // Sync opens it anyway; no fingerprint means no skip.
 				}
-				return nil, false, fmt.Errorf("status %s: %w", out[i].IMAPName, err)
+				return nil, false, false, fmt.Errorf("status %s: %w", out[i].IMAPName, err)
 			}
 			out[i].Status = st
 		}
 	}
-	return out, len(rows) > 0, nil
+	return out, len(rows) > 0, false, nil
 }
 
 // storeListedFolders records the listed folders, drops folders the server no
@@ -477,7 +501,7 @@ func (s *Service) syncFolder(ctx context.Context, run *accountSyncRun, f sqlcgen
 		return mailboxSyncResult{}, fmt.Errorf("select %s: %w", f.ImapName, err)
 	}
 	if f.Uidvalidity == 0 || f.Uidvalidity != int64(sel.UIDValidity) {
-		return s.syncAccountMailbox(ctx, run.client, run.conn, run.acct, f, sel, run.start)
+		return s.syncAccountMailbox(ctx, run.client, run.conn, run.acct, f, sel, run.start, run.shouldYield)
 	}
 	return s.syncFolderChanges(ctx, run, f, sel)
 }
@@ -524,6 +548,11 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 	for _, r := range localRows {
 		local[imap.UID(r.Uid)] = r
 		localMax = max(localMax, imap.UID(r.Uid))
+	}
+
+	if run.shouldYield() {
+		res.hasMore = true
+		return res, nil
 	}
 
 	var delta folderDelta
@@ -599,6 +628,10 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 		s.emitNewMail(ctx, out)
 	}()
 	for start := 0; start < len(delta.newUIDs); start += syncBatchSize {
+		if run.shouldYield() {
+			res.hasMore = true
+			break
+		}
 		if start > 0 && time.Since(run.start) >= defaultSyncRunBudget {
 			res.hasMore = true
 			break

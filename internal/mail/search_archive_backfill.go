@@ -1772,7 +1772,7 @@ func (s *Service) fetchArchiveSection(
 	uids []imap.UID,
 	section []int,
 	isFull bool,
-	slot *lowPriorityCommandSlot,
+	slot *heldCommandSlot,
 	dailyBudget int64,
 	dailyBytesUsed *int64,
 	stopBudgetReached func() bool,

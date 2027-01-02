@@ -495,10 +495,11 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 	if err != nil {
 		return nil, nil, err
 	}
-	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	ctx, slot, err := s.acquireBackgroundDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, nil, err
 	}
+	releaseSlot := slot.Release
 	client, conn, err := s.DialIMAP(ctx, IMAPConnectConfig{
 		WorkspaceID: acct.WorkspaceID,
 		AccountID:   acct.ID,

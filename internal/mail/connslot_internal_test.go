@@ -176,17 +176,21 @@ func TestCommandSlotPriorityPreemptionForWaitingCallers(t *testing.T) {
 		},
 	}
 
-	lowQueued := make(chan struct{}, 1)
-	highQueued := make(chan struct{}, 8)
+	lowQueued := make(chan struct{}, 2)
+	bgQueued := make(chan struct{}, 8)
+	interactiveQueued := make(chan struct{}, 8)
 	setTestCommandSlotWaitHook(f.svc, func(accountID string, priority commandSlotPriority) {
 		if accountID != acct {
 			return
 		}
-		if priority == commandSlotPriorityLow {
+		switch priority {
+		case commandSlotPriorityLow:
 			lowQueued <- struct{}{}
-			return
+		case commandSlotPriorityBackgroundSync:
+			bgQueued <- struct{}{}
+		case commandSlotPriorityInteractive:
+			interactiveQueued <- struct{}{}
 		}
-		highQueued <- struct{}{}
 	})
 
 	// Hold the account's command slot so all subsequent callers queue.
@@ -198,7 +202,7 @@ func TestCommandSlotPriorityPreemptionForWaitingCallers(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	// Queue the low-priority archive backfill caller FIRST.
+	// Queue the Tier-3 (Low) archive backfill caller FIRST.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -209,21 +213,20 @@ func TestCommandSlotPriorityPreemptionForWaitingCallers(t *testing.T) {
 		}
 		defer slot.Release()
 		if slot.ShouldYield() {
-			t.Errorf("ShouldYield = true after all normal-priority waiters finished")
+			t.Errorf("ShouldYield = true after all higher-priority waiters finished")
 		}
 		record("archive-backfill")
 	}()
 	<-lowQueued
 
-	if f.svc.commandSlotFor(acct).hasHigherPriorityWaiter() {
+	if f.svc.commandSlotFor(acct).hasHigherPriorityWaiter(commandSlotPriorityLow) {
 		t.Fatal("low-priority waiter must not mark a higher-priority waiter as queued")
 	}
 
-	// Queue real production normal-priority callers AFTER the low-priority
-	// caller: IMAP sync, on-demand message open, Outbox Sent copy, flag
-	// write-back (openTriageSession), OAuth check (withCommandSlot), and
-	// reconnect (withAccountCommandSlot).
-	normalCallers := []struct {
+	// Queue Tier-2 (BackgroundSync) production callers SECOND: IMAP sync,
+	// flag/move write-back (openTriageSession), draft sync (dialDraftIMAP),
+	// and Outbox Sent copy (saveSentCopy).
+	backgroundCallers := []struct {
 		name string
 		run  func(context.Context)
 	}{
@@ -234,9 +237,21 @@ func TestCommandSlotPriorityPreemptionForWaitingCallers(t *testing.T) {
 			},
 		},
 		{
-			name: "open",
+			name: "flag-writeback",
 			run: func(ctx context.Context) {
-				_, _ = f.svc.downloadMessageBody(ctx, msgRow)
+				_, _, closeFn, _ := f.svc.openTriageSession(ctx, f.ws, acct)
+				if closeFn != nil {
+					closeFn()
+				}
+			},
+		},
+		{
+			name: "draft-sync",
+			run: func(ctx context.Context) {
+				_, cleanup, _ := f.svc.dialDraftIMAP(ctx, acctRow)
+				if cleanup != nil {
+					cleanup()
+				}
 			},
 		},
 		{
@@ -247,12 +262,53 @@ func TestCommandSlotPriorityPreemptionForWaitingCallers(t *testing.T) {
 				})
 			},
 		},
+	}
+
+	for _, c := range backgroundCallers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.run(context.WithValue(t.Context(), callerKey{}, c.name))
+		}()
+		<-bgQueued
+	}
+
+	if !f.svc.commandSlotFor(acct).hasHigherPriorityWaiter(commandSlotPriorityLow) {
+		t.Fatal("hasHigherPriorityWaiter(low) = false while background callers are queued")
+	}
+	if f.svc.commandSlotFor(acct).hasHigherPriorityWaiter(commandSlotPriorityBackgroundSync) {
+		t.Fatal("hasHigherPriorityWaiter(background) = true before any interactive caller queued")
+	}
+
+	// Queue Tier-1 (Interactive) production callers LAST: folder management
+	// (withFolderSession — CreateFolder/RenameFolder/DeleteFolder), on-demand
+	// body/part open (downloadMessageBody), remote search
+	// (openRemoteSearchConnection), OAuth check (withCommandSlot), and
+	// reconnect / connection test (withAccountCommandSlot).
+	interactiveCallers := []struct {
+		name string
+		run  func(context.Context)
+	}{
 		{
-			name: "flag-writeback",
+			name: "folder-manage",
 			run: func(ctx context.Context) {
-				_, _, closeFn, _ := f.svc.openTriageSession(ctx, f.ws, acct)
-				if closeFn != nil {
-					closeFn()
+				_ = f.svc.withFolderSession(ctx, f.ws, acct, func(context.Context, *triageSession) error {
+					return nil
+				})
+			},
+		},
+		{
+			name: "open",
+			run: func(ctx context.Context) {
+				_, _ = f.svc.downloadMessageBody(ctx, msgRow)
+			},
+		},
+		{
+			name: "remote-search",
+			run: func(ctx context.Context) {
+				c, _ := f.svc.openRemoteSearchConnection(ctx, acctRow)
+				if c != nil {
+					c.close()
 				}
 			},
 		},
@@ -280,25 +336,27 @@ func TestCommandSlotPriorityPreemptionForWaitingCallers(t *testing.T) {
 		},
 	}
 
-	for _, c := range normalCallers {
+	for _, c := range interactiveCallers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			c.run(context.WithValue(t.Context(), callerKey{}, c.name))
 		}()
-		// Wait for each normal-priority caller to register in queue order so
-		// FIFO ordering among normal callers is deterministic.
-		<-highQueued
+		<-interactiveQueued
 	}
 
-	if !f.svc.commandSlotFor(acct).hasHigherPriorityWaiter() {
-		t.Fatal("hasHigherPriorityWaiter = false while normal callers are queued")
+	if !f.svc.commandSlotFor(acct).hasHigherPriorityWaiter(commandSlotPriorityBackgroundSync) {
+		t.Fatal("hasHigherPriorityWaiter(background) = false while interactive callers are queued")
 	}
 
 	releaseHolder()
 	wg.Wait()
 
-	want := []string{"sync", "open", "send", "flag-writeback", "oauth-check", "reconnect", "archive-backfill"}
+	want := []string{
+		"folder-manage", "open", "remote-search", "oauth-check", "reconnect",
+		"sync", "flag-writeback", "draft-sync", "send",
+		"archive-backfill",
+	}
 	if len(order) != len(want) {
 		t.Fatalf("acquisition order = %v, want %v", order, want)
 	}
@@ -359,26 +417,27 @@ func TestCommandSlotLowPriorityYieldsBetweenSlicesAndDoesNotStarve(t *testing.T)
 	default:
 	}
 
-	// Queue a normal-priority caller on account A (e.g., on-demand message open).
-	highAcquiredA := make(chan struct{})
-	releaseHighA := make(chan struct{})
-	highDoneA := make(chan error, 1)
+	// Queue a BackgroundSync caller on account A (e.g., background account sync)
+	// and verify low-priority backfill yields to it.
+	bgAcquiredA := make(chan struct{})
+	releaseBgA := make(chan struct{})
+	bgDoneA := make(chan error, 1)
 	go func() {
-		_, release, err := f.svc.acquireDialSlot(t.Context(), f.ws, acctA)
+		_, bgSlot, err := f.svc.acquireBackgroundDialSlot(t.Context(), f.ws, acctA)
 		if err != nil {
-			highDoneA <- err
+			bgDoneA <- err
 			return
 		}
-		close(highAcquiredA)
-		<-releaseHighA
-		release()
-		highDoneA <- nil
+		close(bgAcquiredA)
+		<-releaseBgA
+		bgSlot.Release()
+		bgDoneA <- nil
 	}()
 
-	// The normal-priority caller records itself before blocking, closing YieldCh.
+	// The BackgroundSync caller records itself before blocking, closing YieldCh.
 	<-yieldChA
 	if !slotA.ShouldYield() {
-		t.Fatal("slotA.ShouldYield = false after normal-priority caller queued on acctA")
+		t.Fatal("slotA.ShouldYield = false after BackgroundSync caller queued on acctA")
 	}
 	if slotB.ShouldYield() {
 		t.Fatal("slotB.ShouldYield = true when waiter is queued only on acctA")
@@ -386,10 +445,10 @@ func TestCommandSlotLowPriorityYieldsBetweenSlicesAndDoesNotStarve(t *testing.T)
 
 	// Low-priority caller yields immediately between slices.
 	slotA.Release()
-	<-highAcquiredA
+	<-bgAcquiredA
 
-	// Low-priority caller queues for its next slice while the normal caller holds
-	// the slot, then resumes cleanly once the normal caller finishes.
+	// Low-priority caller queues for its next slice while BackgroundSync holds
+	// the slot, then resumes cleanly once BackgroundSync finishes.
 	resumed := make(chan struct{})
 	lowResumeDone := make(chan error, 1)
 	go func() {
@@ -400,7 +459,7 @@ func TestCommandSlotLowPriorityYieldsBetweenSlicesAndDoesNotStarve(t *testing.T)
 		}
 		defer slot.Release()
 		if slot.ShouldYield() {
-			lowResumeDone <- errors.New("ShouldYield was true after normal caller finished")
+			lowResumeDone <- errors.New("ShouldYield was true after BackgroundSync caller finished")
 			return
 		}
 		close(resumed)
@@ -410,17 +469,47 @@ func TestCommandSlotLowPriorityYieldsBetweenSlicesAndDoesNotStarve(t *testing.T)
 
 	select {
 	case <-resumed:
-		t.Fatal("low-priority caller resumed while normal caller still held the slot")
+		t.Fatal("low-priority caller resumed while BackgroundSync caller still held the slot")
 	default:
 	}
 
-	close(releaseHighA)
-	if err := <-highDoneA; err != nil {
-		t.Fatalf("normal caller on acctA: %v", err)
+	close(releaseBgA)
+	if err := <-bgDoneA; err != nil {
+		t.Fatalf("BackgroundSync caller on acctA: %v", err)
 	}
 	<-resumed
 	if err := <-lowResumeDone; err != nil {
 		t.Fatalf("low-priority resume on acctA: %v", err)
+	}
+
+	// Verify low-priority backfill also yields to Interactive callers.
+	_, slotA2, err := f.svc.acquireLowPriorityDialSlot(t.Context(), f.ws, acctA)
+	if err != nil {
+		t.Fatalf("acquireLowPriorityDialSlot(acctA, interactive check): %v", err)
+	}
+	defer slotA2.Release()
+
+	yieldChA2 := slotA2.YieldCh()
+	interactiveAcquired := make(chan struct{})
+	interactiveDone := make(chan error, 1)
+	go func() {
+		_, rel, err := f.svc.acquireInteractiveDialSlot(t.Context(), f.ws, acctA)
+		if err != nil {
+			interactiveDone <- err
+			return
+		}
+		close(interactiveAcquired)
+		rel()
+		interactiveDone <- nil
+	}()
+	<-yieldChA2
+	if !slotA2.ShouldYield() {
+		t.Fatal("slotA2.ShouldYield = false after Interactive caller queued on acctA")
+	}
+	slotA2.Release()
+	<-interactiveAcquired
+	if err := <-interactiveDone; err != nil {
+		t.Fatalf("Interactive caller on acctA: %v", err)
 	}
 }
 
@@ -450,7 +539,7 @@ func TestCommandSlotYieldResetsOnNormalWaiterCancelAndIgnoresLowWaiters(t *testi
 	if err != nil {
 		t.Fatalf("acquireCommandSlotWithPriority(low, 1): %v", err)
 	}
-	slot1 := &lowPriorityCommandSlot{slot: s.commandSlotFor(acct), release: releaseLow1}
+	slot1 := &heldCommandSlot{slot: s.commandSlotFor(acct), priority: commandSlotPriorityLow, release: releaseLow1}
 	defer slot1.Release()
 
 	// A pre-canceled normal caller must fail immediately without triggering yield.
@@ -530,6 +619,185 @@ func TestCommandSlotYieldResetsOnNormalWaiterCancelAndIgnoresLowWaiters(t *testi
 	<-low2Acquired
 	if err := <-low2Done; err != nil {
 		t.Fatalf("second low-priority caller: %v", err)
+	}
+}
+
+func TestCommandSlotBackgroundSyncYieldsToInteractiveAndResetsOnCancel(t *testing.T) {
+	t.Parallel()
+
+	f := newThreadFixture(t)
+	acctA := f.account(f.ws)
+	acctB := f.account(f.ws)
+
+	interactiveQueued := make(chan struct{}, 4)
+	bgQueued := make(chan struct{}, 4)
+	lowQueued := make(chan struct{}, 4)
+	setTestCommandSlotWaitHook(f.svc, func(accountID string, priority commandSlotPriority) {
+		if accountID != acctA {
+			return
+		}
+		switch priority {
+		case commandSlotPriorityInteractive:
+			interactiveQueued <- struct{}{}
+		case commandSlotPriorityBackgroundSync:
+			bgQueued <- struct{}{}
+		case commandSlotPriorityLow:
+			lowQueued <- struct{}{}
+		}
+	})
+
+	_, bgSlotA, err := f.svc.acquireBackgroundDialSlot(t.Context(), f.ws, acctA)
+	if err != nil {
+		t.Fatalf("acquireBackgroundDialSlot(acctA): %v", err)
+	}
+	defer bgSlotA.Release()
+
+	_, bgSlotB, err := f.svc.acquireBackgroundDialSlot(t.Context(), f.ws, acctB)
+	if err != nil {
+		t.Fatalf("acquireBackgroundDialSlot(acctB): %v", err)
+	}
+	defer bgSlotB.Release()
+
+	if bgSlotA.ShouldYield() {
+		t.Fatal("bgSlotA.ShouldYield = true with no waiters")
+	}
+
+	// Pre-canceled Interactive caller must fail without triggering yield.
+	preCanceled, cancelPre := context.WithCancel(t.Context())
+	cancelPre()
+	if _, _, err := f.svc.acquireInteractiveDialSlot(preCanceled, f.ws, acctA); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled interactive acquire err = %v, want context.Canceled", err)
+	}
+	if bgSlotA.ShouldYield() {
+		t.Fatal("bgSlotA.ShouldYield = true after pre-canceled interactive caller")
+	}
+
+	// Queued BackgroundSync and Low callers must NOT trigger yield on a BackgroundSync holder.
+	var (
+		orderMu sync.Mutex
+		order   []string
+	)
+	record := func(name string) {
+		orderMu.Lock()
+		order = append(order, name)
+		orderMu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, s, err := f.svc.acquireLowPriorityDialSlot(t.Context(), f.ws, acctA)
+		if err != nil {
+			t.Errorf("queued low acquire: %v", err)
+			return
+		}
+		record("low")
+		s.Release()
+	}()
+	<-lowQueued
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, s, err := f.svc.acquireBackgroundDialSlot(t.Context(), f.ws, acctA)
+		if err != nil {
+			t.Errorf("queued background acquire: %v", err)
+			return
+		}
+		record("background")
+		s.Release()
+	}()
+	<-bgQueued
+
+	if bgSlotA.ShouldYield() {
+		t.Fatal("bgSlotA.ShouldYield = true when only BackgroundSync and Low waiters are queued")
+	}
+	yieldCh1 := bgSlotA.YieldCh()
+	select {
+	case <-yieldCh1:
+		t.Fatal("bgSlotA.YieldCh closed when no Interactive waiter is queued")
+	default:
+	}
+
+	// Queue two Interactive waiters, then cancel both before handoff.
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	err1 := make(chan error, 1)
+	go func() {
+		_, rel, err := f.svc.acquireInteractiveDialSlot(ctx1, f.ws, acctA)
+		if err == nil {
+			rel()
+		}
+		err1 <- err
+	}()
+	<-interactiveQueued
+	<-yieldCh1
+
+	if !bgSlotA.ShouldYield() {
+		t.Fatal("bgSlotA.ShouldYield = false while Interactive waiter 1 is queued")
+	}
+	if bgSlotB.ShouldYield() {
+		t.Fatal("bgSlotB.ShouldYield = true when Interactive waiter is queued only on acctA")
+	}
+
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	err2 := make(chan error, 1)
+	go func() {
+		_, rel, err := f.svc.acquireInteractiveDialSlot(ctx2, f.ws, acctA)
+		if err == nil {
+			rel()
+		}
+		err2 <- err
+	}()
+	<-interactiveQueued
+
+	cancel1()
+	if err := <-err1; !errors.Is(err, context.Canceled) {
+		t.Fatalf("interactive waiter 1 err = %v, want context.Canceled", err)
+	}
+	if !bgSlotA.ShouldYield() {
+		t.Fatal("bgSlotA.ShouldYield = false while Interactive waiter 2 is still queued")
+	}
+
+	cancel2()
+	if err := <-err2; !errors.Is(err, context.Canceled) {
+		t.Fatalf("interactive waiter 2 err = %v, want context.Canceled", err)
+	}
+	if bgSlotA.ShouldYield() {
+		t.Fatal("bgSlotA.ShouldYield = true after all Interactive waiters canceled")
+	}
+	yieldCh2 := bgSlotA.YieldCh()
+	select {
+	case <-yieldCh2:
+		t.Fatal("reset bgSlotA.YieldCh is already closed with no Interactive waiters")
+	default:
+	}
+
+	// Now queue a real Interactive waiter and release bgSlotA: handoff order
+	// must be interactive -> background -> low.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, rel, err := f.svc.acquireInteractiveDialSlot(t.Context(), f.ws, acctA)
+		if err != nil {
+			t.Errorf("interactive acquire: %v", err)
+			return
+		}
+		record("interactive")
+		rel()
+	}()
+	<-interactiveQueued
+	<-yieldCh2
+	if !bgSlotA.ShouldYield() {
+		t.Fatal("bgSlotA.ShouldYield = false after Interactive waiter 3 queued")
+	}
+
+	bgSlotA.Release()
+	wg.Wait()
+
+	want := []string{"interactive", "background", "low"}
+	if len(order) != len(want) || order[0] != want[0] || order[1] != want[1] || order[2] != want[2] {
+		t.Fatalf("handoff order = %v, want %v", order, want)
 	}
 }
 
@@ -720,10 +988,11 @@ func TestCommandSlotConcurrentPriorityAndCancellationStress(t *testing.T) {
 	}
 
 	const (
-		accountID     = "mac_stress"
-		normalWorkers = 12
-		lowWorkers    = 8
-		rounds        = 20
+		accountID          = "mac_stress"
+		interactiveWorkers = 8
+		backgroundWorkers  = 8
+		lowWorkers         = 8
+		rounds             = 20
 	)
 
 	var (
@@ -744,7 +1013,7 @@ func TestCommandSlotConcurrentPriorityAndCancellationStress(t *testing.T) {
 
 	start := make(chan struct{})
 
-	for w := range normalWorkers {
+	for w := range interactiveWorkers {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
@@ -759,11 +1028,11 @@ func TestCommandSlotConcurrentPriorityAndCancellationStress(t *testing.T) {
 						cancel()
 					}()
 				}
-				release, err := s.acquireCommandSlot(ctx, accountID)
+				release, err := s.acquireCommandSlotWithPriority(ctx, accountID, commandSlotPriorityInteractive)
 				if err != nil {
 					cancel()
 					if !errors.Is(err, context.Canceled) {
-						t.Errorf("normal worker %d round %d: %v", worker, r, err)
+						t.Errorf("interactive worker %d round %d: %v", worker, r, err)
 					}
 					continue
 				}
@@ -772,6 +1041,40 @@ func TestCommandSlotConcurrentPriorityAndCancellationStress(t *testing.T) {
 				// Exercise idempotent double-release.
 				release()
 				release()
+				cancel()
+			}
+		}(w)
+	}
+
+	for w := range backgroundWorkers {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			<-start
+			for r := range rounds {
+				ctx, cancel := context.WithCancel(t.Context())
+				if (worker+r)%5 == 0 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						cancel()
+					}()
+				}
+				release, err := s.acquireCommandSlotWithPriority(ctx, accountID, commandSlotPriorityBackgroundSync)
+				if err != nil {
+					cancel()
+					if !errors.Is(err, context.Canceled) {
+						t.Errorf("background worker %d round %d: %v", worker, r, err)
+					}
+					continue
+				}
+				slot := &heldCommandSlot{slot: s.commandSlotFor(accountID), priority: commandSlotPriorityBackgroundSync, release: release}
+				done := recordActive()
+				_ = slot.ShouldYield()
+				_ = slot.YieldCh()
+				done()
+				slot.Release()
+				slot.Release()
 				cancel()
 			}
 		}(w)
@@ -799,9 +1102,9 @@ func TestCommandSlotConcurrentPriorityAndCancellationStress(t *testing.T) {
 					}
 					continue
 				}
-				slot := &lowPriorityCommandSlot{slot: s.commandSlotFor(accountID), release: release}
+				slot := &heldCommandSlot{slot: s.commandSlotFor(accountID), priority: commandSlotPriorityLow, release: release}
 				done := recordActive()
-				// Check both yield seams concurrently with normal traffic.
+				// Check both yield seams concurrently with higher-priority traffic.
 				_ = slot.ShouldYield()
 				_ = slot.YieldCh()
 				done()
@@ -818,22 +1121,34 @@ func TestCommandSlotConcurrentPriorityAndCancellationStress(t *testing.T) {
 	if got := maxActive.Load(); got != 1 {
 		t.Fatalf("max concurrent holders = %d, want 1", got)
 	}
-	if s.commandSlotFor(accountID).hasHigherPriorityWaiter() {
-		t.Fatal("hasHigherPriorityWaiter = true after all workers finished")
+	if s.commandSlotFor(accountID).hasHigherPriorityWaiter(commandSlotPriorityLow) {
+		t.Fatal("hasHigherPriorityWaiter(low) = true after all workers finished")
 	}
-	// Verify both priorities can still acquire cleanly with zero leaked state.
+	if s.commandSlotFor(accountID).hasHigherPriorityWaiter(commandSlotPriorityBackgroundSync) {
+		t.Fatal("hasHigherPriorityWaiter(background) = true after all workers finished")
+	}
+	// Verify all three priorities can still acquire cleanly with zero leaked state.
 	relHigh, err := s.acquireCommandSlot(t.Context(), accountID)
 	if err != nil {
 		t.Fatalf("final acquireCommandSlot: %v", err)
 	}
 	relHigh()
+	relBg, err := s.acquireCommandSlotWithPriority(t.Context(), accountID, commandSlotPriorityBackgroundSync)
+	if err != nil {
+		t.Fatalf("final background acquire: %v", err)
+	}
+	finalBg := &heldCommandSlot{slot: s.commandSlotFor(accountID), priority: commandSlotPriorityBackgroundSync, release: relBg}
+	if finalBg.ShouldYield() {
+		t.Fatal("final background ShouldYield = true with no waiters")
+	}
+	finalBg.Release()
 	relLow, err := s.acquireCommandSlotWithPriority(t.Context(), accountID, commandSlotPriorityLow)
 	if err != nil {
 		t.Fatalf("final low-priority acquire: %v", err)
 	}
-	finalLow := &lowPriorityCommandSlot{slot: s.commandSlotFor(accountID), release: relLow}
+	finalLow := &heldCommandSlot{slot: s.commandSlotFor(accountID), priority: commandSlotPriorityLow, release: relLow}
 	if finalLow.ShouldYield() {
-		t.Fatal("final ShouldYield = true with no waiters")
+		t.Fatal("final low ShouldYield = true with no waiters")
 	}
 	finalLow.Release()
 }

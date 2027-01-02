@@ -561,7 +561,7 @@ func (s *Service) ensureSnoozedFolder(ctx context.Context, workspaceID, accountI
 		return s.ensureLocalSnoozedFolder(ctx, workspaceID, accountID) // POP3: no server to create it on
 	}
 
-	sess, ctx, closeFn, err := s.openTriageSession(ctx, workspaceID, accountID)
+	sess, ctx, closeFn, err := s.openInteractiveTriageSession(ctx, workspaceID, accountID)
 	if err != nil {
 		return errors.Join(ErrSnoozeServerUnreachable, err)
 	}
