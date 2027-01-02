@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
@@ -236,12 +239,76 @@ func googleRemindersTag(defaults []providersync.GoogleReminder) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func (s *Service) fetchGoogleAndSyncChannels(ctx context.Context, session *Session, settings sqlcgen.SyncProviderSetting,
+// googleSyncWriteBatch bounds how many events or items are persisted in a
+// single SQLite write transaction during Google Calendar sync so other Apps
+// (Email, Notes, Drive) never stall behind one giant transaction.
+const googleSyncWriteBatch = 200
+
+var (
+	errGoogleConnectionFenced      = errors.New("google connection fenced")
+	errGoogleCollectionUnfollowed  = errors.New("google collection unfollowed")
+	errGoogleOutboundPolicyChanged = errors.New("The Instance outbound policy changed during refresh. Try Sync now again.")
+)
+
+func isGoogleConnectionAbort(err error) bool {
+	return errors.Is(err, providersync.ErrUnauthorized) ||
+		errors.Is(err, jobs.ErrLeaseLost) ||
+		errors.Is(err, errGoogleConnectionFenced) ||
+		errors.Is(err, errGoogleOutboundPolicyChanged)
+}
+
+type googleSyncFence struct {
+	job          jobs.Job
+	connectionID string
+	session      *Session
+	settings     sqlcgen.SyncProviderSetting
+}
+
+func (s *Service) googleCollectionWriteTx(
+	ctx context.Context,
+	fence googleSyncFence,
+	collection sqlcgen.DavCollection,
+	fn func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error,
+) error {
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		ok, err := s.davJobCurrent(ctx, q, fence.job, fence.connectionID, fence.session.Cipher)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errGoogleConnectionFenced
+		}
+		latest, err := q.GetSyncProviderSettings(ctx)
+		if err != nil {
+			return err
+		}
+		if fence.settings.Revision != latest.Revision && fence.settings.PrivateOriginsJson != latest.PrivateOriginsJson {
+			return errGoogleOutboundPolicyChanged
+		}
+		fresh, err := q.GetDAVCollection(ctx, sqlcgen.GetDAVCollectionParams{
+			WorkspaceID: collection.WorkspaceID,
+			ID:          collection.ID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return errGoogleCollectionUnfollowed
+		}
+		if err != nil {
+			return err
+		}
+		if fresh.CalendarID != collection.CalendarID || !fresh.CalendarID.Valid {
+			return errGoogleCollectionUnfollowed
+		}
+		return fn(ctx, q, fresh)
+	})
+}
+
+func (s *Service) fetchGoogleAndSyncChannels(ctx context.Context, job jobs.Job, session *Session, settings sqlcgen.SyncProviderSetting,
 	row sqlcgen.GetDAVConnectionRow, snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (FetchResult, error) {
+	fence := googleSyncFence{job: job, connectionID: row.ID, session: session, settings: settings}
 	var fetched FetchResult
 	err := session.DoGoogle(ctx, func(client *providersync.GoogleClient) error {
 		var err error
-		fetched, err = s.fetchGoogleCollections(ctx, client, GoogleAppAsksForContacts(session.App.Scopes),
+		fetched, err = s.fetchGoogleCollections(ctx, fence, client, row.AccountLabel, GoogleAppAsksForContacts(session.App.Scopes),
 			providersync.GoogleGrantContactWrites(session.Credential.Scope), snapshot, known)
 		if err != nil {
 			return err
@@ -253,12 +320,10 @@ func (s *Service) fetchGoogleAndSyncChannels(ctx context.Context, session *Sessi
 }
 
 // fetchGoogleCollections lists the account's calendars and Address Book and
-// the changes of every followed one. contacts reports whether the sign-in
-// option asks for contacts, and contactWrites whether the account let Outpost
-// change them. known maps each followed collection's object hrefs to the
-// etags already applied.
-func (s *Service) fetchGoogleCollections(ctx context.Context, client *providersync.GoogleClient, contacts, contactWrites bool,
-	snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (FetchResult, error) {
+// syncs every followed one. Google Calendars stream page by page in bounded
+// SQLite write batches; Google Contacts still reconciles through FetchResult.
+func (s *Service) fetchGoogleCollections(ctx context.Context, fence googleSyncFence, client *providersync.GoogleClient, accountLabel string,
+	contacts, contactWrites bool, snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (FetchResult, error) {
 	result := FetchResult{Discovered: []providersync.Collection{}, Listed: map[providersync.Pillar]bool{}}
 	calendars, err := client.Calendars(ctx)
 	if err != nil {
@@ -277,14 +342,21 @@ func (s *Service) fetchGoogleCollections(ctx context.Context, client *providersy
 			result.Label = c.ID // Google names the primary calendar after the account address.
 		}
 	}
+	account := result.Label
+	if account == "" {
+		account = accountLabel
+	}
 	for _, collection := range snapshot {
 		remote, available := listed[collection.Href]
 		if !collection.CalendarID.Valid || !available || collection.Pillar != string(providersync.PillarCalendar) {
 			continue
 		}
-		item := s.fetchGoogleCollection(ctx, client, collection, remote, result.Label, known[collection.ID])
-		if errors.Is(item.Err, providersync.ErrUnauthorized) {
-			return result, item.Err
+		item, err := s.syncGoogleCalendar(ctx, fence, client, collection, remote, account)
+		if errors.Is(err, errGoogleCollectionUnfollowed) {
+			continue
+		}
+		if err != nil {
+			return result, err
 		}
 		result.Collections = append(result.Collections, item)
 	}
@@ -452,87 +524,1131 @@ func applyGoogleContacts(ctx context.Context, q *sqlcgen.Queries, collectionID s
 	return nil
 }
 
-// fetchGoogleCollection reads one calendar's changes and rebuilds its
-// iCalendar objects from the stored pieces merged with those changes. The
-// result always lists every object, so the shared apply step removes what
-// disappeared and the empty-collection guard sees the whole Calendar.
-func (s *Service) fetchGoogleCollection(ctx context.Context, client *providersync.GoogleClient,
-	collection sqlcgen.DavCollection, remote providersync.GoogleCalendar, account string, known map[string]string) FetchedCollection {
-	item := FetchedCollection{Collection: collection, CTag: googleRemindersTag(remote.DefaultReminders), Full: true}
-	rows, err := s.store.Queries().ListGoogleItems(ctx, collection.ID)
-	if err != nil {
-		item.Err = errors.New("Could not read the saved Google events.")
-		return item
+// syncGoogleCalendar syncs one followed Google Calendar directly in bounded
+// SQLite write batches. When a syncToken is saved, it performs a scoped
+// incremental sync touching only the iCalUIDs in the delta; on an empty token
+// or HTTP 410 (ErrInvalidSyncToken), it streams a full listing page by page.
+func (s *Service) syncGoogleCalendar(
+	ctx context.Context,
+	fence googleSyncFence,
+	client *providersync.GoogleClient,
+	collection sqlcgen.DavCollection,
+	remote providersync.GoogleCalendar,
+	account string,
+) (FetchedCollection, error) {
+	ctag := googleRemindersTag(remote.DefaultReminders)
+	item := FetchedCollection{
+		Collection:     collection,
+		CTag:           ctag,
+		AlreadyApplied: true,
 	}
-	token := collection.SyncToken
-	changes, err := client.Events(ctx, collection.Href, token)
-	full := token == ""
-	if (errors.Is(err, providersync.ErrInvalidSyncToken) || errors.Is(err, providersync.ErrTooManyChanges)) && token != "" {
-		// Google expired the cursor, or too much changed since it: list
-		// everything and reconcile by UID.
-		changes, err = client.Events(ctx, collection.Href, "")
-		full = true
+	if collection.SyncToken != "" {
+		res, err := s.syncGoogleCalendarIncremental(ctx, fence, client, collection, remote, account, ctag)
+		switch {
+		case err == nil:
+			return res, nil
+		case errors.Is(err, providersync.ErrInvalidSyncToken):
+			// Google expired the cursor (410 Gone): fall back to a full
+			// streaming resync.
+		case errors.Is(err, errGoogleCollectionUnfollowed) || isGoogleConnectionAbort(err):
+			return item, err
+		default:
+			item.Err = err
+			return item, nil
+		}
+	}
+	res, err := s.syncGoogleCalendarFull(ctx, fence, client, collection, remote, account, ctag)
+	if errors.Is(err, errGoogleCollectionUnfollowed) || isGoogleConnectionAbort(err) {
+		return item, err
 	}
 	if err != nil {
 		item.Err = err
-		return item
+		return item, nil
 	}
-	item.Token = changes.Token
+	return res, nil
+}
 
-	items := make(map[string]providersync.GoogleEvent)
-	update := googleItemUpdate{replace: full}
-	if !full {
+func decodeGoogleItemRow(row sqlcgen.GoogleCalendarItem) (providersync.GoogleEvent, bool) {
+	var event providersync.GoogleEvent
+	if json.Unmarshal([]byte(row.Data), &event) != nil {
+		return providersync.GoogleEvent{}, false
+	}
+	event.ID, event.ICalUID = row.GoogleID, row.IcalUid
+	return event, true
+}
+
+func upsertGoogleItemTx(ctx context.Context, q *sqlcgen.Queries, collectionID string, event providersync.GoogleEvent) error {
+	data, err := event.Data()
+	if err != nil {
+		return err
+	}
+	return q.UpsertGoogleItem(ctx, sqlcgen.UpsertGoogleItemParams{
+		CollectionID: collectionID,
+		GoogleID:     event.ID,
+		IcalUid:      event.ICalUID,
+		Data:         string(data),
+	})
+}
+
+func googleObjectHrefs(pieces []providersync.GoogleEvent) []string {
+	objs := providersync.GoogleObjects(pieces, nil, "")
+	hrefs := make([]string, 0, len(objs))
+	for _, obj := range objs {
+		hrefs = append(hrefs, obj.Href)
+	}
+	return hrefs
+}
+
+func googleSkippedDetail(skipped int) (string, string) {
+	if skipped <= 0 {
+		return "", ""
+	}
+	return "error", fmt.Sprintf("%d %s could not be read and %s skipped.", skipped, plural(skipped, "event", "events"), plural(skipped, "was", "were"))
+}
+
+// applyGoogleObjectTx mirrors one rebuilt Google iCalendar object if its
+// digest changed from dav_objects. Returns (applied, ok, err): applied is true
+// when the object differed from dav_objects and was applied or settled; ok is
+// false when the object could not be read and was skipped.
+func (s *Service) applyGoogleObjectTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	collection sqlcgen.DavCollection,
+	accountAddress string,
+	pending map[string]sqlcgen.DavPush,
+	hasConflicts bool,
+	object providersync.Object,
+	attached, attachedTrash map[string]bool,
+) (bool, bool, error) {
+	stored := make(map[string]sqlcgen.DavObject, 1)
+	existing, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{
+		CollectionID: collection.ID,
+		Href:         object.Href,
+	})
+	switch {
+	case err == nil:
+		stored[existing.Href] = existing
+		if existing.Etag == object.ETag {
+			if existing.EventID.Valid {
+				attached[existing.EventID.String] = true
+			}
+			if existing.TrashEventID.Valid {
+				attachedTrash[existing.TrashEventID.String] = true
+			}
+			return false, true, nil
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, false, err
+	}
+	if settled, err := s.settleIncomingTx(ctx, q, collection, pending, object.Href, &object); settled || err != nil {
+		if err != nil {
+			return false, false, err
+		}
+		if kept, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{CollectionID: collection.ID, Href: object.Href}); err == nil {
+			if kept.EventID.Valid {
+				attached[kept.EventID.String] = true
+			}
+			if kept.TrashEventID.Valid {
+				attachedTrash[kept.TrashEventID.String] = true
+			}
+		}
+		return true, true, nil
+	}
+	ok, err := s.applyRemoteObjectTx(ctx, q, collection, collection.CalendarID.String, accountAddress, stored, object, attached, attachedTrash)
+	if err != nil {
+		return false, false, err
+	}
+	if hasConflicts {
+		if err := refreshFetchedConflicts(ctx, q, collection.ID, object); err != nil {
+			return false, false, err
+		}
+	}
+	return true, ok, nil
+}
+
+// removeGoogleHrefTx deletes one mirrored dav_object and its calendar event,
+// honoring pending local pushes and attached IDs.
+func (s *Service) removeGoogleHrefTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	collection sqlcgen.DavCollection,
+	pending map[string]sqlcgen.DavPush,
+	href string,
+	attached, attachedTrash map[string]bool,
+) (bool, error) {
+	object, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{
+		CollectionID: collection.ID,
+		Href:         href,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if settled, err := s.settleIncomingTx(ctx, q, collection, pending, href, nil); settled || err != nil {
+		return settled, err
+	}
+	if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: href}); err != nil {
+		return false, err
+	}
+	if err := refreshConflicts(ctx, q, collection.ID, href, "", "", ""); err != nil {
+		return false, err
+	}
+	if object.Kind != "event" {
+		return true, nil
+	}
+	var eventID, trashEventID string
+	if object.EventID.Valid && !attached[object.EventID.String] {
+		eventID = object.EventID.String
+	}
+	if object.TrashEventID.Valid && !attachedTrash[object.TrashEventID.String] {
+		trashEventID = object.TrashEventID.String
+	}
+	if err := s.calendar.DeleteRemoteEventTx(ctx, q, calendar.DeleteRemoteEventInput{
+		WorkspaceID:  collection.WorkspaceID,
+		CalendarID:   collection.CalendarID.String,
+		DavHref:      href,
+		EventID:      eventID,
+		TrashEventID: trashEventID,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// syncGoogleCalendarFull streams events.list page by page with no arbitrary
+// event count cap, committing google_calendar_items and mirrored calendar
+// events in bounded SQLite write batches. Recurring series masters and
+// instances (which may span different pages in any order) are persisted as
+// they arrive and assembled from ListGoogleItemsForUID once all pages finish.
+// Stale events are pruned only after the final page returns nextSyncToken,
+// honoring the empty-collection safety guard.
+func (s *Service) syncGoogleCalendarFull(
+	ctx context.Context,
+	fence googleSyncFence,
+	client *providersync.GoogleClient,
+	collection sqlcgen.DavCollection,
+	remote providersync.GoogleCalendar,
+	account, ctag string,
+) (FetchedCollection, error) {
+	item := FetchedCollection{
+		Collection:     collection,
+		CTag:           ctag,
+		Full:           true,
+		AlreadyApplied: true,
+	}
+	seenGoogleIDs := make(map[string]struct{})
+	seenHrefs := make(map[string]struct{})
+	seenStandaloneUIDs := make(map[string]struct{})
+	deferredUIDs := make(map[string]struct{})
+	instancesByMaster := make(map[string][]string)
+	attached := make(map[string]bool)
+	attachedTrash := make(map[string]bool)
+	var skipped int
+	var appliedItems int64
+	var mirroredObjects int
+
+	nextSyncToken, err := client.StreamEvents(ctx, collection.Href, "", func(page []providersync.GoogleEvent) error {
+		for start := 0; start < len(page); start += googleSyncWriteBatch {
+			chunk := page[start:min(start+googleSyncWriteBatch, len(page))]
+			if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+				pending, err := pendingPushes(ctx, q, collection.ID)
+				if err != nil {
+					return err
+				}
+				hasConflicts, err := q.HasCollectionSyncConflicts(ctx, collection.ID)
+				if err != nil {
+					return err
+				}
+				for _, event := range chunk {
+					if event.ID == "" {
+						continue
+					}
+					if !event.Instance() && event.Cancelled() {
+						continue
+					}
+					seenGoogleIDs[event.ID] = struct{}{}
+					if event.ICalUID == "" {
+						event.ICalUID = event.ID + "@google.com"
+					}
+					if err := upsertGoogleItemTx(ctx, q, collection.ID, event); err != nil {
+						return err
+					}
+					if event.Instance() {
+						instancesByMaster[event.RecurringEventID] = append(instancesByMaster[event.RecurringEventID], event.ID)
+						continue
+					}
+					if len(event.Recurrence) > 0 || len(instancesByMaster[event.ID]) > 0 {
+						deferredUIDs[event.ICalUID] = struct{}{}
+						continue
+					}
+					if _, dup := seenStandaloneUIDs[event.ICalUID]; dup {
+						deferredUIDs[event.ICalUID] = struct{}{}
+						continue
+					}
+					if _, deferred := deferredUIDs[event.ICalUID]; deferred {
+						continue
+					}
+					seenStandaloneUIDs[event.ICalUID] = struct{}{}
+					for _, obj := range providersync.GoogleObjects([]providersync.GoogleEvent{event}, remote.DefaultReminders, account) {
+						seenHrefs[obj.Href] = struct{}{}
+						applied, ok, err := s.applyGoogleObjectTx(ctx, q, fresh, account, pending, hasConflicts, obj, attached, attachedTrash)
+						if err != nil {
+							return err
+						}
+						if applied {
+							appliedItems++
+							mirroredObjects++
+							if !ok {
+								skipped++
+							}
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return item, err
+	}
+
+	// Phase 2a: Link cross-page recurring instances to their master's iCalUID
+	// (or drop cancelled orphan instances whose master was not seen) in
+	// bounded write batches.
+	type instanceRef struct {
+		masterID   string
+		instanceID string
+	}
+	var instanceRefs []instanceRef
+	for _, masterID := range slices.Sorted(maps.Keys(instancesByMaster)) {
+		ids := instancesByMaster[masterID]
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		for _, instID := range ids {
+			instanceRefs = append(instanceRefs, instanceRef{masterID: masterID, instanceID: instID})
+		}
+	}
+	for start := 0; start < len(instanceRefs); start += googleSyncWriteBatch {
+		chunk := instanceRefs[start:min(start+googleSyncWriteBatch, len(instanceRefs))]
+		if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, _ sqlcgen.DavCollection) error {
+			masterUIDCache := make(map[string]string)
+			for _, ref := range chunk {
+				if _, masterSeen := seenGoogleIDs[ref.masterID]; masterSeen {
+					masterUID, cached := masterUIDCache[ref.masterID]
+					if !cached {
+						masterRow, err := q.GetGoogleItem(ctx, sqlcgen.GetGoogleItemParams{
+							CollectionID: collection.ID,
+							GoogleID:     ref.masterID,
+						})
+						if err != nil {
+							return err
+						}
+						masterUID = masterRow.IcalUid
+						masterUIDCache[ref.masterID] = masterUID
+					}
+					deferredUIDs[masterUID] = struct{}{}
+					instRow, err := q.GetGoogleItem(ctx, sqlcgen.GetGoogleItemParams{
+						CollectionID: collection.ID,
+						GoogleID:     ref.instanceID,
+					})
+					if err != nil {
+						return err
+					}
+					if instRow.IcalUid != masterUID {
+						if inst, ok := decodeGoogleItemRow(instRow); ok {
+							inst.ICalUID = masterUID
+							if err := upsertGoogleItemTx(ctx, q, collection.ID, inst); err != nil {
+								return err
+							}
+						}
+					}
+					continue
+				}
+				instRow, err := q.GetGoogleItem(ctx, sqlcgen.GetGoogleItemParams{
+					CollectionID: collection.ID,
+					GoogleID:     ref.instanceID,
+				})
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				inst, ok := decodeGoogleItemRow(instRow)
+				if !ok || inst.Cancelled() {
+					delete(seenGoogleIDs, ref.instanceID)
+					if err := q.DeleteGoogleItem(ctx, sqlcgen.DeleteGoogleItemParams{
+						CollectionID: collection.ID,
+						GoogleID:     ref.instanceID,
+					}); err != nil {
+						return err
+					}
+					continue
+				}
+				deferredUIDs[instRow.IcalUid] = struct{}{}
+			}
+			return nil
+		}); err != nil {
+			return item, err
+		}
+	}
+
+	// Phase 2b: Rebuild every deferred recurring series / multi-piece UID from
+	// ListGoogleItemsForUID (filtered to pieces seen in this pass) in bounded
+	// write batches.
+	sortedUIDs := slices.Sorted(maps.Keys(deferredUIDs))
+	for start := 0; start < len(sortedUIDs); start += googleSyncWriteBatch {
+		chunk := sortedUIDs[start:min(start+googleSyncWriteBatch, len(sortedUIDs))]
+		if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+			pending, err := pendingPushes(ctx, q, collection.ID)
+			if err != nil {
+				return err
+			}
+			hasConflicts, err := q.HasCollectionSyncConflicts(ctx, collection.ID)
+			if err != nil {
+				return err
+			}
+			for _, uid := range chunk {
+				rows, err := q.ListGoogleItemsForUID(ctx, sqlcgen.ListGoogleItemsForUIDParams{
+					CollectionID: collection.ID,
+					IcalUid:      uid,
+				})
+				if err != nil {
+					return err
+				}
+				pieces := make([]providersync.GoogleEvent, 0, len(rows))
+				for _, row := range rows {
+					if _, seen := seenGoogleIDs[row.GoogleID]; !seen {
+						continue
+					}
+					if ev, ok := decodeGoogleItemRow(row); ok {
+						pieces = append(pieces, ev)
+					}
+				}
+				for _, obj := range providersync.GoogleObjects(pieces, remote.DefaultReminders, account) {
+					seenHrefs[obj.Href] = struct{}{}
+					applied, ok, err := s.applyGoogleObjectTx(ctx, q, fresh, account, pending, hasConflicts, obj, attached, attachedTrash)
+					if err != nil {
+						return err
+					}
+					if applied {
+						appliedItems++
+						mirroredObjects++
+						if !ok {
+							skipped++
+						}
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return item, err
+		}
+	}
+
+	// Phase 3: Scan for absent dav_objects, enforce empty-collection safety
+	// guard, prune absent dav_objects and google_calendar_items in bounded
+	// batches, and save the new sync_token + ctag.
+	var removedHrefs []string
+	var removedLiveEvents int64
+	afterHref := ""
+	for {
+		page, err := s.store.Queries().ListGoogleDAVObjectsPage(ctx, sqlcgen.ListGoogleDAVObjectsPageParams{
+			CollectionID: collection.ID,
+			AfterHref:    afterHref,
+			PageLimit:    googleSyncWriteBatch,
+		})
+		if err != nil {
+			return item, err
+		}
+		for _, obj := range page {
+			if _, present := seenHrefs[obj.Href]; !present {
+				removedHrefs = append(removedHrefs, obj.Href)
+				if obj.Kind == "event" && obj.EventID.Valid {
+					removedLiveEvents++
+				}
+			}
+			afterHref = obj.Href
+		}
+		if len(page) < googleSyncWriteBatch {
+			break
+		}
+	}
+
+	if len(removedHrefs) > 0 {
+		var emptyGuarded bool
+		if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+			liveEvents, err := q.CountLiveDAVEventObjects(ctx, collection.ID)
+			if err != nil {
+				return err
+			}
+			if liveEvents > 0 && removedLiveEvents == liveEvents && mirroredObjects == 0 && !fresh.AllowEmpty {
+				emptyGuarded = true
+				return q.SetDAVCollectionState(ctx, sqlcgen.SetDAVCollectionStateParams{
+					WorkspaceID: fresh.WorkspaceID,
+					ID:          fresh.ID,
+					State:       StateEmptyGuard,
+					Detail:      "The provider unexpectedly reported this Calendar as empty. Local events were kept.",
+				})
+			}
+			return nil
+		}); err != nil {
+			return item, err
+		}
+		if emptyGuarded {
+			item.AppliedState = StateEmptyGuard
+			return item, nil
+		}
+		for start := 0; start < len(removedHrefs); start += googleSyncWriteBatch {
+			chunk := removedHrefs[start:min(start+googleSyncWriteBatch, len(removedHrefs))]
+			if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+				pending, err := pendingPushes(ctx, q, collection.ID)
+				if err != nil {
+					return err
+				}
+				for _, href := range chunk {
+					removed, err := s.removeGoogleHrefTx(ctx, q, fresh, pending, href, attached, attachedTrash)
+					if err != nil {
+						return err
+					}
+					if removed {
+						appliedItems++
+					}
+				}
+				return nil
+			}); err != nil {
+				return item, err
+			}
+		}
+	}
+
+	var staleGoogleIDs []string
+	afterID := ""
+	for {
+		page, err := s.store.Queries().ListGoogleItemIDsPage(ctx, sqlcgen.ListGoogleItemIDsPageParams{
+			CollectionID: collection.ID,
+			AfterID:      afterID,
+			PageLimit:    1000,
+		})
+		if err != nil {
+			return item, err
+		}
+		for _, googleID := range page {
+			if _, seen := seenGoogleIDs[googleID]; !seen {
+				staleGoogleIDs = append(staleGoogleIDs, googleID)
+			}
+			afterID = googleID
+		}
+		if len(page) < 1000 {
+			break
+		}
+	}
+	for start := 0; start < len(staleGoogleIDs); start += googleSyncWriteBatch {
+		chunk := staleGoogleIDs[start:min(start+googleSyncWriteBatch, len(staleGoogleIDs))]
+		if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, _ sqlcgen.DavCollection) error {
+			for _, googleID := range chunk {
+				if err := q.DeleteGoogleItem(ctx, sqlcgen.DeleteGoogleItemParams{
+					CollectionID: collection.ID,
+					GoogleID:     googleID,
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return item, err
+		}
+	}
+
+	state, detail := googleSkippedDetail(skipped)
+	if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+		return q.SaveDAVCollectionCursor(ctx, sqlcgen.SaveDAVCollectionCursorParams{
+			WorkspaceID: fresh.WorkspaceID,
+			ID:          fresh.ID,
+			SyncToken:   nextSyncToken,
+			Ctag:        ctag,
+			State:       state,
+			Detail:      detail,
+		})
+	}); err != nil {
+		return item, err
+	}
+	item.Token = nextSyncToken
+	item.AppliedState = state
+	item.AppliedItems = appliedItems
+	return item, nil
+}
+
+// syncGoogleCalendarIncremental applies an incremental syncToken delta by
+// loading only the stored google_calendar_items for affected iCalUIDs via
+// GetGoogleItem / ListGoogleItemsForUID, never scanning the entire calendar.
+// Removals are deferred until the final page returns nextSyncToken so the
+// empty-collection guard stays atomic across multi-page deltas.
+func (s *Service) syncGoogleCalendarIncremental(
+	ctx context.Context,
+	fence googleSyncFence,
+	client *providersync.GoogleClient,
+	collection sqlcgen.DavCollection,
+	remote providersync.GoogleCalendar,
+	account, ctag string,
+) (FetchedCollection, error) {
+	item := FetchedCollection{
+		Collection:     collection,
+		CTag:           ctag,
+		AlreadyApplied: true,
+	}
+	pendingDeletes := make(map[string]struct{})
+	pendingRemovals := make(map[string]struct{})
+	deferredInstances := make(map[string][]providersync.GoogleEvent)
+	attached := make(map[string]bool)
+	attachedTrash := make(map[string]bool)
+	var skipped int
+	var appliedItems int64
+	var upsertedObjects int
+
+	applyUIDDeltaTx := func(
+		ctx context.Context,
+		q *sqlcgen.Queries,
+		fresh sqlcgen.DavCollection,
+		pending map[string]sqlcgen.DavPush,
+		hasConflicts bool,
+		uid string,
+		delta []providersync.GoogleEvent,
+	) error {
+		rows, err := q.ListGoogleItemsForUID(ctx, sqlcgen.ListGoogleItemsForUIDParams{
+			CollectionID: collection.ID,
+			IcalUid:      uid,
+		})
+		if err != nil {
+			return err
+		}
+		items := make(map[string]providersync.GoogleEvent, len(rows))
+		beforePieces := make([]providersync.GoogleEvent, 0, len(rows))
 		for _, row := range rows {
-			var event providersync.GoogleEvent
-			if json.Unmarshal([]byte(row.Data), &event) != nil {
+			if _, queuedDel := pendingDeletes[row.GoogleID]; queuedDel {
 				continue
 			}
-			event.ID, event.ICalUID = row.GoogleID, row.IcalUid
-			items[event.ID] = event
+			if ev, ok := decodeGoogleItemRow(row); ok {
+				items[ev.ID] = ev
+				beforePieces = append(beforePieces, ev)
+			}
 		}
-	}
-	changed, deleted := mergeGoogleChanges(items, changes.Events)
-	if len(items) > providersync.MaxCollectionMembers {
-		item.Err = errors.New("This Google Calendar has more events than Outpost follows (" + strconv.Itoa(providersync.MaxCollectionMembers) + ").")
-		return item
-	}
-	if full {
-		changed = make(map[string]bool, len(items))
-		for googleID := range items {
-			changed[googleID] = true
+		beforeHrefs := googleObjectHrefs(beforePieces)
+		changed, deleted := mergeGoogleChanges(items, delta)
+		afterPieces := make([]providersync.GoogleEvent, 0, len(items))
+		for _, ev := range items {
+			afterPieces = append(afterPieces, ev)
 		}
-	}
-	for googleID := range changed {
-		update.upserts = append(update.upserts, items[googleID])
-	}
-	for googleID := range deleted {
-		update.deletes = append(update.deletes, googleID)
-	}
-	slices.SortFunc(update.upserts, func(a, b providersync.GoogleEvent) int { return strings.Compare(a.ID, b.ID) })
-	slices.Sort(update.deletes)
-	item.AfterApplyTx = func(ctx context.Context, q *sqlcgen.Queries) error {
-		return applyGoogleItems(ctx, q, collection.ID, update)
+		afterObjects := providersync.GoogleObjects(afterPieces, remote.DefaultReminders, account)
+		afterHrefs := make(map[string]bool, len(afterObjects))
+		for _, obj := range afterObjects {
+			afterHrefs[obj.Href] = true
+		}
+
+		changedIDs := slices.Sorted(maps.Keys(changed))
+		for _, googleID := range changedIDs {
+			delete(pendingDeletes, googleID)
+			if err := upsertGoogleItemTx(ctx, q, collection.ID, items[googleID]); err != nil {
+				return err
+			}
+		}
+		deletedIDs := slices.Sorted(maps.Keys(deleted))
+		for _, googleID := range deletedIDs {
+			if len(afterObjects) > 0 {
+				delete(pendingDeletes, googleID)
+				if err := q.DeleteGoogleItem(ctx, sqlcgen.DeleteGoogleItemParams{
+					CollectionID: collection.ID,
+					GoogleID:     googleID,
+				}); err != nil {
+					return err
+				}
+			} else {
+				pendingDeletes[googleID] = struct{}{}
+			}
+		}
+		for _, obj := range afterObjects {
+			delete(pendingRemovals, obj.Href)
+			applied, ok, err := s.applyGoogleObjectTx(ctx, q, fresh, account, pending, hasConflicts, obj, attached, attachedTrash)
+			if err != nil {
+				return err
+			}
+			if applied {
+				appliedItems++
+				upsertedObjects++
+				if !ok {
+					skipped++
+				}
+			}
+		}
+		for _, href := range beforeHrefs {
+			if !afterHrefs[href] {
+				pendingRemovals[href] = struct{}{}
+			}
+		}
+		return nil
 	}
 
-	groups := make(map[string][]providersync.GoogleEvent)
-	for _, event := range items {
-		groups[event.ICalUID] = append(groups[event.ICalUID], event)
+	nextSyncToken, err := client.StreamEvents(ctx, collection.Href, collection.SyncToken, func(page []providersync.GoogleEvent) error {
+		for start := 0; start < len(page); start += googleSyncWriteBatch {
+			chunk := page[start:min(start+googleSyncWriteBatch, len(page))]
+			if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+				pending, err := pendingPushes(ctx, q, collection.ID)
+				if err != nil {
+					return err
+				}
+				hasConflicts, err := q.HasCollectionSyncConflicts(ctx, collection.ID)
+				if err != nil {
+					return err
+				}
+				// Index masters arriving in this chunk so instances arriving
+				// alongside them resolve the master's iCalUID immediately.
+				batchMasterUID := make(map[string]string)
+				for _, ev := range chunk {
+					if ev.ID == "" || ev.Instance() || ev.Cancelled() {
+						continue
+					}
+					uid := ev.ICalUID
+					if uid == "" {
+						if prevRow, err := q.GetGoogleItem(ctx, sqlcgen.GetGoogleItemParams{
+							CollectionID: collection.ID,
+							GoogleID:     ev.ID,
+						}); err == nil {
+							uid = prevRow.IcalUid
+						} else if !errors.Is(err, sql.ErrNoRows) {
+							return err
+						}
+					}
+					if uid == "" {
+						uid = ev.ID + "@google.com"
+					}
+					batchMasterUID[ev.ID] = uid
+				}
+
+				deltaByUID := make(map[string][]providersync.GoogleEvent)
+				movedOut := make(map[string]map[string]bool) // oldUID -> set of googleIDs moving out
+				for _, ev := range chunk {
+					if ev.ID == "" {
+						continue
+					}
+					var prevEv providersync.GoogleEvent
+					hasPrev := false
+					prevRow, err := q.GetGoogleItem(ctx, sqlcgen.GetGoogleItemParams{
+						CollectionID: collection.ID,
+						GoogleID:     ev.ID,
+					})
+					switch {
+					case err == nil:
+						if _, queuedDel := pendingDeletes[ev.ID]; !queuedDel {
+							if decoded, ok := decodeGoogleItemRow(prevRow); ok {
+								prevEv, hasPrev = decoded, true
+							}
+						}
+					case !errors.Is(err, sql.ErrNoRows):
+						return err
+					}
+
+					if ev.Cancelled() {
+						if hasPrev && prevEv.Instance() {
+							if ev.RecurringEventID == "" {
+								ev.RecurringEventID = prevEv.RecurringEventID
+							}
+							if ev.OriginalStartTime == nil {
+								ev.OriginalStartTime = prevEv.OriginalStartTime
+							}
+						}
+						if !ev.Instance() {
+							delete(deferredInstances, ev.ID)
+							if !hasPrev {
+								continue
+							}
+							deltaByUID[prevEv.ICalUID] = append(deltaByUID[prevEv.ICalUID], ev)
+							continue
+						}
+						uid := ""
+						switch {
+						case hasPrev:
+							uid = prevEv.ICalUID
+						case batchMasterUID[ev.RecurringEventID] != "":
+							uid = batchMasterUID[ev.RecurringEventID]
+						default:
+							masterRow, err := q.GetGoogleItem(ctx, sqlcgen.GetGoogleItemParams{
+								CollectionID: collection.ID,
+								GoogleID:     ev.RecurringEventID,
+							})
+							switch {
+							case err == nil:
+								if _, queuedDel := pendingDeletes[masterRow.GoogleID]; !queuedDel {
+									uid = masterRow.IcalUid
+								}
+							case !errors.Is(err, sql.ErrNoRows):
+								return err
+							}
+						}
+						if uid == "" {
+							deferredInstances[ev.RecurringEventID] = append(deferredInstances[ev.RecurringEventID], ev)
+							continue
+						}
+						deltaByUID[uid] = append(deltaByUID[uid], ev)
+						continue
+					}
+
+					if ev.Instance() {
+						uid := batchMasterUID[ev.RecurringEventID]
+						if uid == "" {
+							masterRow, err := q.GetGoogleItem(ctx, sqlcgen.GetGoogleItemParams{
+								CollectionID: collection.ID,
+								GoogleID:     ev.RecurringEventID,
+							})
+							switch {
+							case err == nil:
+								if _, queuedDel := pendingDeletes[masterRow.GoogleID]; !queuedDel {
+									uid = masterRow.IcalUid
+								}
+							case !errors.Is(err, sql.ErrNoRows):
+								return err
+							}
+						}
+						if uid == "" {
+							deferredInstances[ev.RecurringEventID] = append(deferredInstances[ev.RecurringEventID], ev)
+							continue
+						}
+						ev.ICalUID = uid
+						if hasPrev && prevEv.ICalUID != uid {
+							if movedOut[prevEv.ICalUID] == nil {
+								movedOut[prevEv.ICalUID] = make(map[string]bool)
+							}
+							movedOut[prevEv.ICalUID][ev.ID] = true
+						}
+						deltaByUID[uid] = append(deltaByUID[uid], ev)
+						continue
+					}
+
+					uid := batchMasterUID[ev.ID]
+					ev.ICalUID = uid
+					if hasPrev && prevEv.ICalUID != uid {
+						if movedOut[prevEv.ICalUID] == nil {
+							movedOut[prevEv.ICalUID] = make(map[string]bool)
+						}
+						movedOut[prevEv.ICalUID][ev.ID] = true
+					}
+					deltaByUID[uid] = append(deltaByUID[uid], ev)
+					if waiting := deferredInstances[ev.ID]; len(waiting) > 0 {
+						delete(deferredInstances, ev.ID)
+						deltaByUID[uid] = append(deltaByUID[uid], waiting...)
+					}
+				}
+
+				// Capture beforeHrefs for any UID losing a moved piece before
+				// UpsertGoogleItem rewrites its ical_uid.
+				movedBeforeHrefs := make(map[string][]string, len(movedOut))
+				for oldUID := range movedOut {
+					rows, err := q.ListGoogleItemsForUID(ctx, sqlcgen.ListGoogleItemsForUIDParams{
+						CollectionID: collection.ID,
+						IcalUid:      oldUID,
+					})
+					if err != nil {
+						return err
+					}
+					pieces := make([]providersync.GoogleEvent, 0, len(rows))
+					for _, row := range rows {
+						if _, queuedDel := pendingDeletes[row.GoogleID]; queuedDel {
+							continue
+						}
+						if ev, ok := decodeGoogleItemRow(row); ok {
+							pieces = append(pieces, ev)
+						}
+					}
+					movedBeforeHrefs[oldUID] = googleObjectHrefs(pieces)
+				}
+
+				for _, uid := range slices.Sorted(maps.Keys(deltaByUID)) {
+					if err := applyUIDDeltaTx(ctx, q, fresh, pending, hasConflicts, uid, deltaByUID[uid]); err != nil {
+						return err
+					}
+				}
+
+				// Reconcile any oldUID from which a piece moved to a new UID.
+				for _, oldUID := range slices.Sorted(maps.Keys(movedBeforeHrefs)) {
+					if _, already := deltaByUID[oldUID]; !already {
+						if err := applyUIDDeltaTx(ctx, q, fresh, pending, hasConflicts, oldUID, nil); err != nil {
+							return err
+						}
+					}
+					rows, err := q.ListGoogleItemsForUID(ctx, sqlcgen.ListGoogleItemsForUIDParams{
+						CollectionID: collection.ID,
+						IcalUid:      oldUID,
+					})
+					if err != nil {
+						return err
+					}
+					pieces := make([]providersync.GoogleEvent, 0, len(rows))
+					for _, row := range rows {
+						if _, queuedDel := pendingDeletes[row.GoogleID]; queuedDel {
+							continue
+						}
+						if ev, ok := decodeGoogleItemRow(row); ok {
+							pieces = append(pieces, ev)
+						}
+					}
+					after := make(map[string]bool)
+					for _, href := range googleObjectHrefs(pieces) {
+						after[href] = true
+					}
+					for _, href := range movedBeforeHrefs[oldUID] {
+						if !after[href] {
+							pendingRemovals[href] = struct{}{}
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return item, err
 	}
-	uids := make([]string, 0, len(groups))
-	for uid := range groups {
-		uids = append(uids, uid)
+
+	// Phase 2: Reconcile any incremental instances whose master was never seen
+	// (lone invitations or cancelled orphan instances) in bounded batches.
+	var remainingInstances []providersync.GoogleEvent
+	for _, masterID := range slices.Sorted(maps.Keys(deferredInstances)) {
+		remainingInstances = append(remainingInstances, deferredInstances[masterID]...)
 	}
-	slices.Sort(uids)
-	item.Members = []providersync.Member{}
-	for _, uid := range uids {
-		for _, object := range providersync.GoogleObjects(groups[uid], remote.DefaultReminders, account) {
-			item.Members = append(item.Members, providersync.Member{Href: object.Href, ETag: object.ETag})
-			if etag, ok := known[object.Href]; !ok || etag != object.ETag {
-				item.Objects = append(item.Objects, object)
+	for start := 0; start < len(remainingInstances); start += googleSyncWriteBatch {
+		chunk := remainingInstances[start:min(start+googleSyncWriteBatch, len(remainingInstances))]
+		if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+			pending, err := pendingPushes(ctx, q, collection.ID)
+			if err != nil {
+				return err
+			}
+			hasConflicts, err := q.HasCollectionSyncConflicts(ctx, collection.ID)
+			if err != nil {
+				return err
+			}
+			deltaByUID := make(map[string][]providersync.GoogleEvent)
+			for _, inst := range chunk {
+				prevRow, err := q.GetGoogleItem(ctx, sqlcgen.GetGoogleItemParams{
+					CollectionID: collection.ID,
+					GoogleID:     inst.ID,
+				})
+				hasPrev := err == nil
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if inst.Cancelled() {
+					if !hasPrev {
+						continue
+					}
+					deltaByUID[prevRow.IcalUid] = append(deltaByUID[prevRow.IcalUid], inst)
+					continue
+				}
+				uid := inst.ICalUID
+				if uid == "" && hasPrev {
+					uid = prevRow.IcalUid
+				}
+				if uid == "" {
+					uid = inst.ID + "@google.com"
+				}
+				inst.ICalUID = uid
+				deltaByUID[uid] = append(deltaByUID[uid], inst)
+			}
+			for _, uid := range slices.Sorted(maps.Keys(deltaByUID)) {
+				if err := applyUIDDeltaTx(ctx, q, fresh, pending, hasConflicts, uid, deltaByUID[uid]); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return item, err
+		}
+	}
+
+	// Phase 3: If the calendar's default reminders (CTag) changed, rebuild
+	// stored UIDs in bounded SQLite batches so events inheriting defaults pick
+	// up the new reminder triggers. Normal incremental syncs skip this step.
+	if collection.Ctag != "" && ctag != collection.Ctag {
+		afterUID := ""
+		for {
+			uids, err := s.store.Queries().ListGoogleItemUIDsPage(ctx, sqlcgen.ListGoogleItemUIDsPageParams{
+				CollectionID: collection.ID,
+				AfterUid:     afterUID,
+				PageLimit:    googleSyncWriteBatch,
+			})
+			if err != nil {
+				return item, err
+			}
+			if len(uids) == 0 {
+				break
+			}
+			afterUID = uids[len(uids)-1]
+			if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+				pending, err := pendingPushes(ctx, q, collection.ID)
+				if err != nil {
+					return err
+				}
+				hasConflicts, err := q.HasCollectionSyncConflicts(ctx, collection.ID)
+				if err != nil {
+					return err
+				}
+				for _, uid := range uids {
+					rows, err := q.ListGoogleItemsForUID(ctx, sqlcgen.ListGoogleItemsForUIDParams{
+						CollectionID: collection.ID,
+						IcalUid:      uid,
+					})
+					if err != nil {
+						return err
+					}
+					pieces := make([]providersync.GoogleEvent, 0, len(rows))
+					for _, row := range rows {
+						if _, queuedDel := pendingDeletes[row.GoogleID]; queuedDel {
+							continue
+						}
+						if ev, ok := decodeGoogleItemRow(row); ok {
+							pieces = append(pieces, ev)
+						}
+					}
+					for _, obj := range providersync.GoogleObjects(pieces, remote.DefaultReminders, account) {
+						applied, ok, err := s.applyGoogleObjectTx(ctx, q, fresh, account, pending, hasConflicts, obj, attached, attachedTrash)
+						if err != nil {
+							return err
+						}
+						if applied {
+							appliedItems++
+							upsertedObjects++
+							if !ok {
+								skipped++
+							}
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				return item, err
+			}
+			if len(uids) < googleSyncWriteBatch {
+				break
 			}
 		}
 	}
-	return item
+
+	// Phase 4: Enforce empty-collection safety guard across all deferred
+	// removals, then apply deletions and save the updated cursor in bounded
+	// write batches.
+	if len(pendingRemovals) > 0 {
+		removedHrefs := slices.Sorted(maps.Keys(pendingRemovals))
+		var emptyGuarded bool
+		if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+			if upsertedObjects > 0 || fresh.AllowEmpty {
+				return nil
+			}
+			liveEvents, err := q.CountLiveDAVEventObjects(ctx, collection.ID)
+			if err != nil {
+				return err
+			}
+			if liveEvents == 0 || liveEvents > int64(len(removedHrefs)) {
+				return nil
+			}
+			var removedLiveEvents int64
+			for _, href := range removedHrefs {
+				obj, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{
+					CollectionID: collection.ID,
+					Href:         href,
+				})
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if obj.Kind == "event" && obj.EventID.Valid {
+					removedLiveEvents++
+				}
+			}
+			if removedLiveEvents == liveEvents {
+				emptyGuarded = true
+				return q.SetDAVCollectionState(ctx, sqlcgen.SetDAVCollectionStateParams{
+					WorkspaceID: fresh.WorkspaceID,
+					ID:          fresh.ID,
+					State:       StateEmptyGuard,
+					Detail:      "The provider unexpectedly reported this Calendar as empty. Local events were kept.",
+				})
+			}
+			return nil
+		}); err != nil {
+			return item, err
+		}
+		if emptyGuarded {
+			item.AppliedState = StateEmptyGuard
+			return item, nil
+		}
+		for start := 0; start < len(removedHrefs); start += googleSyncWriteBatch {
+			chunk := removedHrefs[start:min(start+googleSyncWriteBatch, len(removedHrefs))]
+			if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+				pending, err := pendingPushes(ctx, q, collection.ID)
+				if err != nil {
+					return err
+				}
+				for _, href := range chunk {
+					removed, err := s.removeGoogleHrefTx(ctx, q, fresh, pending, href, attached, attachedTrash)
+					if err != nil {
+						return err
+					}
+					if removed {
+						appliedItems++
+					}
+				}
+				return nil
+			}); err != nil {
+				return item, err
+			}
+		}
+	}
+
+	if len(pendingDeletes) > 0 {
+		deleteIDs := slices.Sorted(maps.Keys(pendingDeletes))
+		for start := 0; start < len(deleteIDs); start += googleSyncWriteBatch {
+			chunk := deleteIDs[start:min(start+googleSyncWriteBatch, len(deleteIDs))]
+			if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, _ sqlcgen.DavCollection) error {
+				for _, googleID := range chunk {
+					if err := q.DeleteGoogleItem(ctx, sqlcgen.DeleteGoogleItemParams{
+						CollectionID: collection.ID,
+						GoogleID:     googleID,
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return item, err
+			}
+		}
+	}
+
+	state, detail := googleSkippedDetail(skipped)
+	if err := s.googleCollectionWriteTx(ctx, fence, collection, func(ctx context.Context, q *sqlcgen.Queries, fresh sqlcgen.DavCollection) error {
+		return q.SaveDAVCollectionCursor(ctx, sqlcgen.SaveDAVCollectionCursorParams{
+			WorkspaceID: fresh.WorkspaceID,
+			ID:          fresh.ID,
+			SyncToken:   nextSyncToken,
+			Ctag:        ctag,
+			State:       state,
+			Detail:      detail,
+		})
+	}); err != nil {
+		return item, err
+	}
+	item.Token = nextSyncToken
+	item.AppliedState = state
+	item.AppliedItems = appliedItems
+	return item, nil
 }
 
 // mergeGoogleChanges applies one events.list result to the stored pieces in

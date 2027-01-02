@@ -26,6 +26,20 @@ func (q *Queries) BumpGoogleWebhook(ctx context.Context, arg BumpGoogleWebhookPa
 	return err
 }
 
+const countLiveDAVEventObjects = `-- name: CountLiveDAVEventObjects :one
+SELECT count(*) FROM dav_objects
+WHERE collection_id = ? AND kind = 'event' AND event_id IS NOT NULL
+`
+
+// Live mirrored event count for empty-collection safety checks without
+// scanning every dav_objects row into memory.
+func (q *Queries) CountLiveDAVEventObjects(ctx context.Context, collectionID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLiveDAVEventObjects, collectionID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteGoogleChannel = `-- name: DeleteGoogleChannel :exec
 DELETE FROM google_calendar_channels WHERE connection_id = ? AND id = ?
 `
@@ -155,6 +169,19 @@ func (q *Queries) GetGoogleWebhookSeq(ctx context.Context, connectionID string) 
 	var webhook_seq int64
 	err := row.Scan(&webhook_seq)
 	return webhook_seq, err
+}
+
+const hasCollectionSyncConflicts = `-- name: HasCollectionSyncConflicts :one
+SELECT EXISTS(SELECT 1 FROM sync_conflicts WHERE collection_id = ?)
+`
+
+// Fast check so bounded Google sync batches skip per-event conflict refresh
+// queries when a collection has no open Sync Conflicts.
+func (q *Queries) HasCollectionSyncConflicts(ctx context.Context, collectionID string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasCollectionSyncConflicts, collectionID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const insertGoogleChannel = `-- name: InsertGoogleChannel :exec
@@ -321,28 +348,117 @@ func (q *Queries) ListGoogleContacts(ctx context.Context, collectionID string) (
 	return items, nil
 }
 
-const listGoogleItems = `-- name: ListGoogleItems :many
-SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? ORDER BY google_id
+const listGoogleDAVObjectsPage = `-- name: ListGoogleDAVObjectsPage :many
+SELECT collection_id, href, etag, kind, event_id, trash_event_id FROM dav_objects
+WHERE collection_id = ?1 AND href > ?2
+ORDER BY href
+LIMIT ?3
 `
 
-func (q *Queries) ListGoogleItems(ctx context.Context, collectionID string) ([]GoogleCalendarItem, error) {
-	rows, err := q.db.QueryContext(ctx, listGoogleItems, collectionID)
+type ListGoogleDAVObjectsPageParams struct {
+	CollectionID string `json:"collection_id"`
+	AfterHref    string `json:"after_href"`
+	PageLimit    int64  `json:"page_limit"`
+}
+
+// Keyset-paginated dav_objects scan for bounded-batch pruning after a
+// streaming full sync.
+func (q *Queries) ListGoogleDAVObjectsPage(ctx context.Context, arg ListGoogleDAVObjectsPageParams) ([]DavObject, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleDAVObjectsPage, arg.CollectionID, arg.AfterHref, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []GoogleCalendarItem{}
+	items := []DavObject{}
 	for rows.Next() {
-		var i GoogleCalendarItem
+		var i DavObject
 		if err := rows.Scan(
 			&i.CollectionID,
-			&i.GoogleID,
-			&i.IcalUid,
-			&i.Data,
+			&i.Href,
+			&i.Etag,
+			&i.Kind,
+			&i.EventID,
+			&i.TrashEventID,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGoogleItemIDsPage = `-- name: ListGoogleItemIDsPage :many
+SELECT google_id FROM google_calendar_items
+WHERE collection_id = ?1 AND google_id > ?2
+ORDER BY google_id
+LIMIT ?3
+`
+
+type ListGoogleItemIDsPageParams struct {
+	CollectionID string `json:"collection_id"`
+	AfterID      string `json:"after_id"`
+	PageLimit    int64  `json:"page_limit"`
+}
+
+// Keyset-paginated google_id scan for pruning absent items after a streaming
+// full sync without loading event payloads into memory.
+func (q *Queries) ListGoogleItemIDsPage(ctx context.Context, arg ListGoogleItemIDsPageParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleItemIDsPage, arg.CollectionID, arg.AfterID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var google_id string
+		if err := rows.Scan(&google_id); err != nil {
+			return nil, err
+		}
+		items = append(items, google_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGoogleItemUIDsPage = `-- name: ListGoogleItemUIDsPage :many
+SELECT DISTINCT ical_uid FROM google_calendar_items
+WHERE collection_id = ?1 AND ical_uid > ?2
+ORDER BY ical_uid
+LIMIT ?3
+`
+
+type ListGoogleItemUIDsPageParams struct {
+	CollectionID string `json:"collection_id"`
+	AfterUid     string `json:"after_uid"`
+	PageLimit    int64  `json:"page_limit"`
+}
+
+// Keyset-paginated distinct iCalUID scan for bounded-batch rebuilds when a
+// calendar's default reminders change.
+func (q *Queries) ListGoogleItemUIDsPage(ctx context.Context, arg ListGoogleItemUIDsPageParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleItemUIDsPage, arg.CollectionID, arg.AfterUid, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var ical_uid string
+		if err := rows.Scan(&ical_uid); err != nil {
+			return nil, err
+		}
+		items = append(items, ical_uid)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

@@ -137,20 +137,124 @@ func TestGoogleClientErrors(t *testing.T) {
 	}
 }
 
-func TestGoogleClientTooManyChanges(t *testing.T) {
-	client, _ := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
-		page, _ := strconv.Atoi(req.URL.Query().Get("pageToken"))
-		items := make([]map[string]any, 2500)
-		for i := range items {
-			items[i] = map[string]any{"id": "e" + strconv.Itoa(page*2500+i)}
+func TestGoogleClientStreamEventsOverFiveThousand(t *testing.T) {
+	t.Parallel()
+	const (
+		totalPages = 3
+		perPage    = 2500
+	)
+	client, seen := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Query().Get("maxResults") != googlePageSize || req.URL.Query().Get("singleEvents") != "false" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
-		writeJSON(w, map[string]any{"items": items, "nextPageToken": strconv.Itoa(page + 1)})
+		page, _ := strconv.Atoi(req.URL.Query().Get("pageToken"))
+		items := make([]map[string]any, perPage)
+		for i := range items {
+			items[i] = map[string]any{"id": "e" + strconv.Itoa(page*perPage+i)}
+		}
+		resp := map[string]any{"items": items}
+		if page+1 < totalPages {
+			resp["nextPageToken"] = strconv.Itoa(page + 1)
+		} else {
+			resp["nextSyncToken"] = "sync-7500"
+		}
+		writeJSON(w, resp)
 	})
 	href := client.CalendarHref("primary")
-	if _, err := client.Events(context.Background(), href, "s1"); !errors.Is(err, ErrTooManyChanges) {
-		t.Fatalf("incremental overflow = %v", err)
+	var pageCounts []int
+	total := 0
+	token, err := client.StreamEvents(context.Background(), href, "", func(events []GoogleEvent) error {
+		pageCounts = append(pageCounts, len(events))
+		total += len(events)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamEvents(>5000) failed: %v", err)
 	}
-	if _, err := client.Events(context.Background(), href, ""); err == nil || errors.Is(err, ErrTooManyChanges) {
-		t.Fatalf("full overflow = %v", err)
+	if token != "sync-7500" {
+		t.Fatalf("token = %q, want %q", token, "sync-7500")
 	}
+	if total != totalPages*perPage || len(pageCounts) != totalPages {
+		t.Fatalf("streamed %d events across %v, want %d across %d pages", total, pageCounts, totalPages*perPage, totalPages)
+	}
+	if len(*seen) != totalPages {
+		t.Fatalf("requests = %d, want %d", len(*seen), totalPages)
+	}
+}
+
+func TestGoogleClientStreamEventsRunawayPaginationGuards(t *testing.T) {
+	t.Parallel()
+	t.Run("repeating page token", func(t *testing.T) {
+		t.Parallel()
+		client, seen := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+			writeJSON(w, map[string]any{
+				"items":         []map[string]any{{"id": "e1"}},
+				"nextPageToken": "loop",
+			})
+		})
+		href := client.CalendarHref("primary")
+		if _, err := client.StreamEvents(context.Background(), href, "", nil); err == nil {
+			t.Fatal("expected error on repeating nextPageToken")
+		}
+		if len(*seen) != 2 {
+			t.Fatalf("expected runaway repeating token to stop on page 2, got %d requests", len(*seen))
+		}
+	})
+
+	t.Run("exceeds max pages", func(t *testing.T) {
+		t.Parallel()
+		client, seen := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+			page, _ := strconv.Atoi(req.URL.Query().Get("pageToken"))
+			writeJSON(w, map[string]any{
+				"items":         []map[string]any{{"id": "e" + strconv.Itoa(page)}},
+				"nextPageToken": strconv.Itoa(page + 1),
+			})
+		})
+		href := client.CalendarHref("primary")
+		if _, err := client.StreamEvents(context.Background(), href, "", nil); err == nil {
+			t.Fatal("expected error when exceeding runaway page limit")
+		}
+		if len(*seen) != maxGoogleEventPages {
+			t.Fatalf("requests = %d, want %d", len(*seen), maxGoogleEventPages)
+		}
+	})
+
+	t.Run("callback error aborts remaining pages", func(t *testing.T) {
+		t.Parallel()
+		client, seen := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+			writeJSON(w, map[string]any{
+				"items":         []map[string]any{{"id": "e1"}},
+				"nextPageToken": "p2",
+			})
+		})
+		href := client.CalendarHref("primary")
+		sentinel := errors.New("stop streaming")
+		if _, err := client.StreamEvents(context.Background(), href, "", func([]GoogleEvent) error {
+			return sentinel
+		}); !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want %v", err, sentinel)
+		}
+		if len(*seen) != 1 {
+			t.Fatalf("requests = %d, want 1", len(*seen))
+		}
+	})
+
+	t.Run("mid-pagination 410 returns ErrInvalidSyncToken", func(t *testing.T) {
+		t.Parallel()
+		client, _ := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Query().Get("pageToken") == "" {
+				writeJSON(w, map[string]any{
+					"items":         []map[string]any{{"id": "e1"}},
+					"nextPageToken": "p2",
+				})
+				return
+			}
+			w.WriteHeader(http.StatusGone)
+		})
+		href := client.CalendarHref("primary")
+		if _, err := client.StreamEvents(context.Background(), href, "s1", nil); !errors.Is(err, ErrInvalidSyncToken) {
+			t.Fatalf("err = %v, want ErrInvalidSyncToken", err)
+		}
+	})
 }
