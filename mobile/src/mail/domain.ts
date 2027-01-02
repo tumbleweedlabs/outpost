@@ -2,8 +2,7 @@
  * Dedicated pure, framework-free Mail domain barrel.
  *
  * Intentionally excludes React Native UI modules (`MailHtmlReader`,
- * `composer-engine`) and `html-pipeline` (which temporarily keeps
- * `createMailHtmlOfflineCache` until Ticket #1798 removes it) so `stores.mail`,
+ * `composer-engine`) and network/sanitization `html-pipeline` so `stores.mail`,
  * background prefetch bridges, notification routing, and Email screens share
  * one canonical pure import target.
  */

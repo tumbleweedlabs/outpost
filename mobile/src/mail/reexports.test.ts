@@ -1,7 +1,5 @@
 /** @jest-environment node */
-import {
-  BUILT_IN_MAIL_VIEWS as SETTINGS_BUILT_IN_MAIL_VIEWS,
-} from '../screens/settings/mail-settings-service';
+import { BUILT_IN_MAIL_VIEWS as SETTINGS_BUILT_IN_MAIL_VIEWS } from '../screens/settings/mail-settings-service';
 import {
   CACHE_MAIL_CURSOR_PREFIX as SCREEN_CACHE_MAIL_CURSOR_PREFIX,
   EMPTY_SENDER_PHOTOS as SCREEN_EMPTY_SENDER_PHOTOS,
@@ -39,14 +37,6 @@ import {
   shouldGroupByDate as screenShouldGroupByDate,
 } from '../screens/email/mail-queries';
 import {
-  REMOTE_IMAGE_PROXY_URL_RE as STORAGE_REMOTE_IMAGE_PROXY_URL_RE,
-  containsRemoteImageProxyUrl as storageContainsRemoteImageProxyUrl,
-  isSafeBlockedMailHtmlDocument as storageIsSafeBlockedMailHtmlDocument,
-} from '../storage/bulk-cache';
-import {
-  DEFAULT_MAIL_SEARCH_RETENTION_CAP as STORAGE_DEFAULT_MAIL_SEARCH_RETENTION_CAP,
-} from '../storage/search-index';
-import {
   DEFAULT_MOBILE_MAIL_LOCAL_COPY_WINDOW_DAYS as PREFETCH_DEFAULT_LOCAL_COPY_DAYS,
   MAIL_PREFETCH_PAGE_SIZE as PREFETCH_PAGE_SIZE,
   MOBILE_MAIL_PREFETCH_MAX_DAYS as PREFETCH_MAX_DAYS,
@@ -58,7 +48,6 @@ import {
 import {
   BUILT_IN_MAIL_VIEWS,
   CACHE_MAIL_CURSOR_PREFIX,
-  DEFAULT_MAIL_SEARCH_RETENTION_CAP,
   DEFAULT_MOBILE_MAIL_LOCAL_COPY_WINDOW_DAYS,
   EMPTY_SENDER_PHOTOS,
   MAIL_CACHED_ACCOUNTS_KEY,
@@ -112,7 +101,7 @@ import {
 } from './html-pipeline';
 
 describe('Mail pure module re-exports preserve zero-churn caller compatibility (#1779)', () => {
-  it('re-exports identical symbol references across screens, settings, html-pipeline, storage, and prefetch', () => {
+  it('re-exports identical symbol references across screens, settings, html-pipeline, and prefetch', () => {
     expect(SETTINGS_BUILT_IN_MAIL_VIEWS).toBe(BUILT_IN_MAIL_VIEWS);
 
     expect(SCREEN_MAIL_QUERY_KEYS).toBe(MAIL_QUERY_KEYS);
@@ -156,11 +145,6 @@ describe('Mail pure module re-exports preserve zero-churn caller compatibility (
     expect(pipelineContainsRemoteImageProxyUrl).toBe(containsRemoteImageProxyUrl);
     expect(pipelineIsSafeBlockedMailHtmlDocument).toBe(isSafeBlockedMailHtmlDocument);
     expect(pipelineMailHtmlCacheKey).toBe(mailHtmlCacheKey);
-
-    expect(STORAGE_REMOTE_IMAGE_PROXY_URL_RE).toBe(REMOTE_IMAGE_PROXY_URL_RE);
-    expect(storageContainsRemoteImageProxyUrl).toBe(containsRemoteImageProxyUrl);
-    expect(storageIsSafeBlockedMailHtmlDocument).toBe(isSafeBlockedMailHtmlDocument);
-    expect(STORAGE_DEFAULT_MAIL_SEARCH_RETENTION_CAP).toBe(DEFAULT_MAIL_SEARCH_RETENTION_CAP);
 
     expect(PREFETCH_DEFAULT_LOCAL_COPY_DAYS).toBe(DEFAULT_MOBILE_MAIL_LOCAL_COPY_WINDOW_DAYS);
     expect(PREFETCH_MAX_DAYS).toBe(MOBILE_MAIL_PREFETCH_MAX_DAYS);
