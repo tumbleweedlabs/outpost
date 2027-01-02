@@ -103,6 +103,12 @@ export interface StoreSyncReconcileDelegateResult {
   readonly recentItemsRemoved?: number;
   /** Multi-message Mail threads that still have remaining messages and should be refetched. */
   readonly mailAffectedThreadIds?: readonly string[];
+  /**
+   * Mail threads completely evicted during this change (e.g. final message delete,
+   * folder delete, or account delete), subtracted from the batch's final
+   * `mailAffectedThreadIds` across chunks.
+   */
+  readonly mailEvictedThreadIds?: readonly string[];
 }
 
 /**
@@ -287,6 +293,7 @@ interface ChunkTotals {
   driveEvicted: number;
   recentItemsRemoved: number;
   readonly mailAffectedThreadIds: string[];
+  readonly mailEvictedThreadIds: string[];
 }
 
 function createEmptyChunkTotals(): ChunkTotals {
@@ -299,6 +306,7 @@ function createEmptyChunkTotals(): ChunkTotals {
     driveEvicted: 0,
     recentItemsRemoved: 0,
     mailAffectedThreadIds: [],
+    mailEvictedThreadIds: [],
   };
 }
 
@@ -1358,7 +1366,21 @@ function buildReconcileResult(params: {
   readonly processedCount: number;
   readonly chunksCommitted: number;
   readonly totals: ChunkTotals;
+  readonly deletedMailThreadIds?: ReadonlySet<string>;
 }): ReconcileSyncChangesResult {
+  const dedupedAffected = dedupeNonEmptyStrings(params.totals.mailAffectedThreadIds);
+  let mailAffectedThreadIds = dedupedAffected;
+  if (
+    dedupedAffected.length > 0 &&
+    ((params.deletedMailThreadIds && params.deletedMailThreadIds.size > 0) ||
+      params.totals.mailEvictedThreadIds.length > 0)
+  ) {
+    const excluded = new Set<string>(params.deletedMailThreadIds ?? []);
+    for (const threadId of dedupeNonEmptyStrings(params.totals.mailEvictedThreadIds)) {
+      excluded.add(threadId);
+    }
+    mailAffectedThreadIds = dedupedAffected.filter((threadId) => !excluded.has(threadId));
+  }
   return {
     ok: params.ok,
     skipped: params.skipped,
@@ -1373,8 +1395,39 @@ function buildReconcileResult(params: {
     notesEvicted: params.totals.notesEvicted,
     driveEvicted: params.totals.driveEvicted,
     recentItemsRemoved: params.totals.recentItemsRemoved,
-    mailAffectedThreadIds: dedupeNonEmptyStrings(params.totals.mailAffectedThreadIds),
+    mailAffectedThreadIds,
   };
+}
+
+function collectDeletedMailThreadIds(
+  coalesced: readonly StoreSyncChange[],
+  lastLiveUpsertIndex: ReadonlyMap<string, number>,
+): ReadonlySet<string> {
+  const deleted = new Set<string>();
+  for (let i = 0; i < coalesced.length; i += 1) {
+    const change = coalesced[i]!;
+    if (parseStoreAppPillar(change.pillar) !== 'mail') {
+      continue;
+    }
+    const op = change.op.trim().toLowerCase();
+    if (op !== 'delete') {
+      continue;
+    }
+    const id = change.resource_id.trim();
+    if (!id) {
+      continue;
+    }
+    const resourceType = change.resource_type.trim().toLowerCase();
+    if (!isMailConversationResourceType(resourceType, id)) {
+      continue;
+    }
+    const lastLiveIdx = lastLiveUpsertIndex.get(`mail:${id}`);
+    if (lastLiveIdx !== undefined && lastLiveIdx > i) {
+      continue;
+    }
+    deleted.add(id);
+  }
+  return deleted;
 }
 
 function makeEmptyResult(
@@ -1400,6 +1453,7 @@ function addDelegateResultToChunkTotals(
   pillar: StoreAppId,
   totals: ChunkTotals,
   res: StoreSyncReconcileDelegateResult | void,
+  hasLaterLiveUpsert?: (app: StoreAppId, entityId: string) => boolean,
 ): void {
   if (!res) {
     return;
@@ -1425,6 +1479,14 @@ function addDelegateResultToChunkTotals(
   if (res.mailAffectedThreadIds && res.mailAffectedThreadIds.length > 0) {
     for (const threadId of res.mailAffectedThreadIds) {
       totals.mailAffectedThreadIds.push(threadId);
+    }
+  }
+  if (res.mailEvictedThreadIds && res.mailEvictedThreadIds.length > 0) {
+    for (const rawThreadId of res.mailEvictedThreadIds) {
+      const threadId = rawThreadId.trim();
+      if (threadId && !hasLaterLiveUpsert?.('mail', threadId)) {
+        totals.mailEvictedThreadIds.push(threadId);
+      }
     }
   }
 }
@@ -2057,6 +2119,7 @@ export function createSyncReconcileCoordinator(
     };
 
     const lastLiveUpsertIndex = indexLastLiveUpserts(coalesced);
+    const deletedMailThreadIds = collectDeletedMailThreadIds(coalesced, lastLiveUpsertIndex);
 
     const enqueueOutcome = await queue.enqueue(
       SYNC_RECONCILE_LANE_KEY,
@@ -2148,7 +2211,12 @@ export function createSyncReconcileCoordinator(
                     onChunkCommitted: registerChunkCommitted,
                   };
                   const delegateRes = await storeDelegate(change, delegateContext);
-                  addDelegateResultToChunkTotals(pillar, chunkTotals, delegateRes);
+                  addDelegateResultToChunkTotals(
+                    pillar,
+                    chunkTotals,
+                    delegateRes,
+                    hasLaterLiveUpsert,
+                  );
                 } else {
                   await applyBuiltInChangeInTx(
                     tx,
@@ -2232,6 +2300,9 @@ export function createSyncReconcileCoordinator(
           for (const threadId of delta.mailAffectedThreadIds) {
             totals.mailAffectedThreadIds.push(threadId);
           }
+          for (const threadId of delta.mailEvictedThreadIds) {
+            totals.mailEvictedThreadIds.push(threadId);
+          }
         }
 
         if (!chunkedResult.ok) {
@@ -2243,6 +2314,7 @@ export function createSyncReconcileCoordinator(
             processedCount: chunkedResult.processedCount,
             chunksCommitted: chunkedResult.chunksCommitted,
             totals,
+            deletedMailThreadIds,
           });
         }
 
@@ -2321,6 +2393,7 @@ export function createSyncReconcileCoordinator(
                     processedCount: chunkedResult.processedCount,
                     chunksCommitted: chunkedResult.chunksCommitted,
                     totals,
+                    deletedMailThreadIds,
                   });
                 }
 
@@ -2339,6 +2412,7 @@ export function createSyncReconcileCoordinator(
                       processedCount: chunkedResult.processedCount,
                       chunksCommitted: chunkedResult.chunksCommitted,
                       totals,
+                      deletedMailThreadIds,
                     });
                   }
                   const affected = step.value?.affectedThreadIds;
@@ -2363,6 +2437,7 @@ export function createSyncReconcileCoordinator(
                         processedCount: chunkedResult.processedCount,
                         chunksCommitted: chunkedResult.chunksCommitted,
                         totals,
+                        deletedMailThreadIds,
                       });
                     }
                   }
@@ -2382,6 +2457,7 @@ export function createSyncReconcileCoordinator(
                     processedCount: chunkedResult.processedCount,
                     chunksCommitted: chunkedResult.chunksCommitted,
                     totals,
+                    deletedMailThreadIds,
                   });
                 }
               }
@@ -2398,6 +2474,7 @@ export function createSyncReconcileCoordinator(
           processedCount: chunkedResult.processedCount,
           chunksCommitted: chunkedResult.chunksCommitted,
           totals,
+          deletedMailThreadIds,
         });
       },
       {
