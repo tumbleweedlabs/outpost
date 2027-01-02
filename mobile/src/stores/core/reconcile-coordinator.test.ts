@@ -4323,4 +4323,197 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
       }
     });
   });
+
+  describe('Slice 8: cross-chunk mailAffectedThreadIds subtraction (#1781)', () => {
+    it('subtracts mail_conversation thread IDs deleted in chunk 2 (across the default 25-change chunk boundary) from mailAffectedThreadIds returned in chunk 1', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDiskFull: h.core.onDiskFull,
+          storeDelegates: {
+            mail: async (change) => {
+              if (change.op === 'delete' && change.resource_id === 'msg_in_doomed') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_doomed'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_in_surviving') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_surviving'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_in_aliases') {
+                return {
+                  evicted: 1,
+                  mailAffectedThreadIds: ['thr_alias_thread', 'thr_alias_empty'],
+                };
+              }
+              if (change.op === 'delete') {
+                return { evicted: 1 };
+              }
+              return { evicted: 0 };
+            },
+          },
+        });
+
+        const fillerChanges: StoreSyncChange[] = Array.from({ length: 22 }, (_, i) => ({
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: `msg_filler_${i}`,
+          op: 'upsert',
+        }));
+
+        // 25 changes in chunk 1 (indices 0..24) + 3 conversation deletes in chunk 2 (indices 25..27).
+        const batch: readonly StoreSyncChange[] = [
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_in_doomed',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_in_surviving',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_in_aliases',
+            op: 'delete',
+          },
+          ...fillerChanges,
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_doomed',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'thread',
+            resource_id: 'thr_alias_thread',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: '',
+            resource_id: 'thr_alias_empty',
+            op: 'delete',
+          },
+        ];
+
+        const res = await coordinator.reconcileSyncChanges(batch);
+        expect(res.ok).toBe(true);
+        expect(res.skipped).toBe(false);
+        expect(res.chunksCommitted).toBe(2);
+        expect(res.processedCount).toBe(28);
+        expect(res.mailAffectedThreadIds).toEqual(['thr_surviving']);
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('handles reverse chunk order, preserves restored threads (delete followed by live upsert), and still subtracts deleted threads when chunk 2 stops on disk_full', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDiskFull: h.core.onDiskFull,
+          defaultChunkSize: 2,
+          storeDelegates: {
+            mail: async (change) => {
+              if (change.op === 'delete' && change.resource_id === 'msg_rev') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_rev_deleted', 'thr_rev_keep'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_restored') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_restored'] };
+              }
+              if (change.op === 'delete' && change.resource_id === 'msg_df') {
+                return { evicted: 1, mailAffectedThreadIds: ['thr_df_deleted', 'thr_df_keep'] };
+              }
+              return { evicted: 0 };
+            },
+          },
+        });
+
+        // 1. Reverse order (conversation delete in chunk 1, message delete in chunk 2) +
+        //    restored thread (delete in chunk 1 followed by live upsert in chunk 2).
+        const reverseAndRestore = await coordinator.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_rev_deleted',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_restored',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_rev',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_restored',
+            op: 'upsert',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_restored',
+            op: 'delete',
+          },
+        ]);
+        expect(reverseAndRestore.ok).toBe(true);
+        expect(reverseAndRestore.chunksCommitted).toBe(3);
+        expect(reverseAndRestore.mailAffectedThreadIds).toEqual(['thr_rev_keep', 'thr_restored']);
+
+        // 2. Partial batch disk_full on chunk 2: chunk 1 commits `thr_df_deleted` + `thr_df_keep`,
+        //    chunk 2 contains `mail_conversation` delete for `thr_df_deleted` and fails with SQLITE_FULL.
+        const diskFullErr = Object.assign(new Error('SQLITE_FULL: disk full on chunk 2'), {
+          code: 'SQLITE_FULL',
+          errcode: 13,
+        });
+        h.sqlite.resetCounts();
+        h.sqlite.failOnTransactionNumber(2, diskFullErr);
+
+        const dfRes = await coordinator.reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_df',
+            op: 'delete',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_df_filler',
+            op: 'upsert',
+          },
+          {
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_df_deleted',
+            op: 'delete',
+          },
+        ]);
+        expect(dfRes.ok).toBe(false);
+        expect(dfRes.skipped).toBe(true);
+        expect(dfRes.stoppedReason).toBe('disk_full');
+        expect(dfRes.chunksCommitted).toBe(1);
+        expect(dfRes.mailAffectedThreadIds).toEqual(['thr_df_keep']);
+      } finally {
+        await h.cleanup();
+      }
+    });
+  });
 });

@@ -1358,7 +1358,13 @@ function buildReconcileResult(params: {
   readonly processedCount: number;
   readonly chunksCommitted: number;
   readonly totals: ChunkTotals;
+  readonly deletedMailThreadIds?: ReadonlySet<string>;
 }): ReconcileSyncChangesResult {
+  const dedupedAffected = dedupeNonEmptyStrings(params.totals.mailAffectedThreadIds);
+  const mailAffectedThreadIds =
+    params.deletedMailThreadIds && params.deletedMailThreadIds.size > 0
+      ? dedupedAffected.filter((threadId) => !params.deletedMailThreadIds!.has(threadId))
+      : dedupedAffected;
   return {
     ok: params.ok,
     skipped: params.skipped,
@@ -1373,8 +1379,39 @@ function buildReconcileResult(params: {
     notesEvicted: params.totals.notesEvicted,
     driveEvicted: params.totals.driveEvicted,
     recentItemsRemoved: params.totals.recentItemsRemoved,
-    mailAffectedThreadIds: dedupeNonEmptyStrings(params.totals.mailAffectedThreadIds),
+    mailAffectedThreadIds,
   };
+}
+
+function collectDeletedMailThreadIds(
+  coalesced: readonly StoreSyncChange[],
+  lastLiveUpsertIndex: ReadonlyMap<string, number>,
+): ReadonlySet<string> {
+  const deleted = new Set<string>();
+  for (let i = 0; i < coalesced.length; i += 1) {
+    const change = coalesced[i]!;
+    if (parseStoreAppPillar(change.pillar) !== 'mail') {
+      continue;
+    }
+    const op = change.op.trim().toLowerCase();
+    if (op !== 'delete') {
+      continue;
+    }
+    const id = change.resource_id.trim();
+    if (!id) {
+      continue;
+    }
+    const resourceType = change.resource_type.trim().toLowerCase();
+    if (!isMailConversationResourceType(resourceType, id)) {
+      continue;
+    }
+    const lastLiveIdx = lastLiveUpsertIndex.get(`mail:${id}`);
+    if (lastLiveIdx !== undefined && lastLiveIdx > i) {
+      continue;
+    }
+    deleted.add(id);
+  }
+  return deleted;
 }
 
 function makeEmptyResult(
@@ -2057,6 +2094,7 @@ export function createSyncReconcileCoordinator(
     };
 
     const lastLiveUpsertIndex = indexLastLiveUpserts(coalesced);
+    const deletedMailThreadIds = collectDeletedMailThreadIds(coalesced, lastLiveUpsertIndex);
 
     const enqueueOutcome = await queue.enqueue(
       SYNC_RECONCILE_LANE_KEY,
@@ -2243,6 +2281,7 @@ export function createSyncReconcileCoordinator(
             processedCount: chunkedResult.processedCount,
             chunksCommitted: chunkedResult.chunksCommitted,
             totals,
+            deletedMailThreadIds,
           });
         }
 
@@ -2321,6 +2360,7 @@ export function createSyncReconcileCoordinator(
                     processedCount: chunkedResult.processedCount,
                     chunksCommitted: chunkedResult.chunksCommitted,
                     totals,
+                    deletedMailThreadIds,
                   });
                 }
 
@@ -2339,6 +2379,7 @@ export function createSyncReconcileCoordinator(
                       processedCount: chunkedResult.processedCount,
                       chunksCommitted: chunkedResult.chunksCommitted,
                       totals,
+                      deletedMailThreadIds,
                     });
                   }
                   const affected = step.value?.affectedThreadIds;
@@ -2363,6 +2404,7 @@ export function createSyncReconcileCoordinator(
                         processedCount: chunkedResult.processedCount,
                         chunksCommitted: chunkedResult.chunksCommitted,
                         totals,
+                        deletedMailThreadIds,
                       });
                     }
                   }
@@ -2382,6 +2424,7 @@ export function createSyncReconcileCoordinator(
                     processedCount: chunkedResult.processedCount,
                     chunksCommitted: chunkedResult.chunksCommitted,
                     totals,
+                    deletedMailThreadIds,
                   });
                 }
               }
@@ -2398,6 +2441,7 @@ export function createSyncReconcileCoordinator(
           processedCount: chunkedResult.processedCount,
           chunksCommitted: chunkedResult.chunksCommitted,
           totals,
+          deletedMailThreadIds,
         });
       },
       {
