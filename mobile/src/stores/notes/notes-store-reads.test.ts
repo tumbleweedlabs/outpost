@@ -203,7 +203,7 @@ describe('Notes SQLite inline primitives & ADR-0036 LRU eviction', () => {
     const order: string[] = [];
 
     // Hold the shared FTS lane externally to prove `runNotesFtsTransaction` waits on it
-    // without deadlocking or calling flat `search-index` helpers inside the lane.
+    // without deadlocking or re-entering `serializeCacheFtsWrite` inside the lane.
     const legacyWriter = serializeCacheFtsWrite(env.cache, async () => {
       order.push('legacy:start');
       await ftsBlocker.promise;

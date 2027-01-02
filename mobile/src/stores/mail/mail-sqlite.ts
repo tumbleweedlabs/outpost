@@ -442,7 +442,10 @@ export function buildLegacyMailHtmlKeys(userId: string, messageId: string): read
   if (cleanUserId === 'default') {
     return [mailHtmlCacheKey('default', cleanMessageId)];
   }
-  return [mailHtmlCacheKey(cleanUserId, cleanMessageId), mailHtmlCacheKey('default', cleanMessageId)];
+  return [
+    mailHtmlCacheKey(cleanUserId, cleanMessageId),
+    mailHtmlCacheKey('default', cleanMessageId),
+  ];
 }
 
 /**
@@ -500,9 +503,7 @@ export function extractMessageIdsFromConversationDetailJson(
       ? folderFilter.trim() || null
       : folderFilter?.onlyFolderId?.trim() || null;
   const allowFolderOrEmpty =
-    typeof folderFilter === 'string'
-      ? null
-      : folderFilter?.allowFolderIdOrEmpty?.trim() || null;
+    typeof folderFilter === 'string' ? null : folderFilter?.allowFolderIdOrEmpty?.trim() || null;
   const ids: string[] = [];
   for (const entry of parsed.messages) {
     if (typeof entry === 'string') {
@@ -1050,13 +1051,7 @@ export async function upsertMailMessagesTx(
       continue;
     }
 
-    if (
-      isMailMessageFenced(
-        fences,
-        { messageId, threadId, accountId, folderId },
-        writeToken,
-      )
-    ) {
+    if (isMailMessageFenced(fences, { messageId, threadId, accountId, folderId }, writeToken)) {
       skippedFencedCount += 1;
       continue;
     }
@@ -1325,8 +1320,8 @@ export async function saveMailSafeHtmlTx(
     options.accountId?.trim() || existingMsg?.account_id || searchRow?.account_id || null;
   const resolvedFolderId =
     options.folderId?.trim() || existingMsg?.folder_id || searchRow?.folder_id || null;
-  const extraFolderIds = [existingMsg?.folder_id, searchRow?.folder_id].filter(
-    (f): f is string => Boolean(f && f !== resolvedFolderId),
+  const extraFolderIds = [existingMsg?.folder_id, searchRow?.folder_id].filter((f): f is string =>
+    Boolean(f && f !== resolvedFolderId),
   );
 
   if (
@@ -1427,19 +1422,21 @@ export async function reconcileMailFolderLinksTx(
           [trimmed],
         );
 
-  const staleThreadIds = existingRows.map((row) => row.thread_id).filter((id) => {
-    if (keepSet.has(id)) {
-      return false;
-    }
-    if (
-      options?.writeEpoch &&
-      options.writeToken !== undefined &&
-      options.writeEpoch.isThreadStale(id, options.writeToken)
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const staleThreadIds = existingRows
+    .map((row) => row.thread_id)
+    .filter((id) => {
+      if (keepSet.has(id)) {
+        return false;
+      }
+      if (
+        options?.writeEpoch &&
+        options.writeToken !== undefined &&
+        options.writeEpoch.isThreadStale(id, options.writeToken)
+      ) {
+        return false;
+      }
+      return true;
+    });
   if (staleThreadIds.length === 0) {
     return 0;
   }
@@ -1515,28 +1512,30 @@ export async function reconcileMailConversationViewLinksTx(
           [trimmed],
         );
 
-  const staleThreadIds = existingRows.map((row) => row.thread_id).filter((id) => {
-    if (keepSet.has(id)) {
-      return false;
-    }
-    if (
-      options?.writeEpoch &&
-      options.writeToken !== undefined &&
-      options.writeEpoch.isThreadStale(id, options.writeToken)
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const staleThreadIds = existingRows
+    .map((row) => row.thread_id)
+    .filter((id) => {
+      if (keepSet.has(id)) {
+        return false;
+      }
+      if (
+        options?.writeEpoch &&
+        options.writeToken !== undefined &&
+        options.writeEpoch.isThreadStale(id, options.writeToken)
+      ) {
+        return false;
+      }
+      return true;
+    });
   if (staleThreadIds.length === 0) {
     return 0;
   }
 
   for (const threadId of staleThreadIds) {
-    await tx.run(
-      'DELETE FROM mail_cached_conversation_views WHERE view_id = ? AND thread_id = ?',
-      [trimmed, threadId],
-    );
+    await tx.run('DELETE FROM mail_cached_conversation_views WHERE view_id = ? AND thread_id = ?', [
+      trimmed,
+      threadId,
+    ]);
   }
   return staleThreadIds.length;
 }
@@ -1580,19 +1579,21 @@ export async function reconcileMailMessageViewLinksTx(
           [trimmed],
         );
 
-  const staleMessageIds = existingRows.map((row) => row.message_id).filter((id) => {
-    if (keepSet.has(id)) {
-      return false;
-    }
-    if (
-      options?.writeEpoch &&
-      options.writeToken !== undefined &&
-      options.writeEpoch.isMessageStale(id, options.writeToken)
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const staleMessageIds = existingRows
+    .map((row) => row.message_id)
+    .filter((id) => {
+      if (keepSet.has(id)) {
+        return false;
+      }
+      if (
+        options?.writeEpoch &&
+        options.writeToken !== undefined &&
+        options.writeEpoch.isMessageStale(id, options.writeToken)
+      ) {
+        return false;
+      }
+      return true;
+    });
   if (staleMessageIds.length === 0) {
     return 0;
   }
@@ -2719,16 +2720,11 @@ export async function reconcileMailMessageViewLinks(
       if (ctx.writeEpoch.isMetadataStale(epochKey, writeToken)) {
         return { removedLinks: 0, skippedFenced: false, skippedStale: true };
       }
-      const removedLinks = await reconcileMailMessageViewLinksTx(
-        tx,
-        trimmed,
-        observedMessageIds,
-        {
-          minDateMs: options?.minDateMs,
-          writeEpoch: ctx.writeEpoch,
-          writeToken,
-        },
-      );
+      const removedLinks = await reconcileMailMessageViewLinksTx(tx, trimmed, observedMessageIds, {
+        minDateMs: options?.minDateMs,
+        writeEpoch: ctx.writeEpoch,
+        writeToken,
+      });
       return { removedLinks, skippedFenced: false, skippedStale: false };
     },
     {

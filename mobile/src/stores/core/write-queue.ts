@@ -54,7 +54,7 @@ export interface StoreWriteBaseOptions {
   readonly diskFullGuard?: DiskFullGuard;
   /**
    * When `true`, executes inside the shared `serializeCacheFtsWrite(cache, ...)`
-   * lane so FTS5 writes interoperate safely with legacy `search-index.ts` writers.
+   * lane so all FTS5 writers serialize strictly one transaction at a time.
    */
   readonly useFtsLane?: boolean;
 }

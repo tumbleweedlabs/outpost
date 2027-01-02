@@ -184,9 +184,7 @@ export interface MailPushWarmDeps {
 
 export interface MailPushWarmOperations {
   readonly warmNewMailPush: (options: WarmNewMailPushOptions) => Promise<WarmNewMailPushResult>;
-  readonly warmFollowUpPush: (
-    options: WarmFollowUpPushOptions,
-  ) => Promise<WarmFollowUpPushResult>;
+  readonly warmFollowUpPush: (options: WarmFollowUpPushOptions) => Promise<WarmFollowUpPushResult>;
 }
 
 type FatalPushErrorOutcome =
@@ -309,7 +307,9 @@ async function resolveGroupingPreference(
     : null;
   try {
     const prefsPromise = deps.getPreferences().catch(() => null);
-    const prefs = abortPromise ? await Promise.race([prefsPromise, abortPromise]) : await prefsPromise;
+    const prefs = abortPromise
+      ? await Promise.race([prefsPromise, abortPromise])
+      : await prefsPromise;
     if (typeof prefs?.mail_conversation_grouping === 'boolean') {
       return prefs.mail_conversation_grouping;
     }

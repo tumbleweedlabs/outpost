@@ -24,8 +24,8 @@ export const STORE_APP_IDS = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 
 export type StoreAppId = (typeof STORE_APP_IDS)[number];
 
 /**
- * Structural sync change shape matching `SyncChangeItem` and `SearchIndexSyncChange`
- * without importing `mobile/src/sync/`.
+ * Structural sync change shape matching `SyncChangeItem` without importing
+ * `mobile/src/sync/`.
  */
 export interface StoreSyncChange {
   readonly seq?: number;

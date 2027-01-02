@@ -76,10 +76,7 @@ export interface MailReadThroughStoreDeps {
  *   (`warmNewMailPush`, `warmFollowUpPush`)
  */
 export interface MailReadThroughStore
-  extends MailReader,
-    MailFetchOperations,
-    MailSqliteWriter,
-    MailSearchIndexer {
+  extends MailReader, MailFetchOperations, MailSqliteWriter, MailSearchIndexer {
   // Token & rebuild-generation capture (strictly before dispatch)
   readonly captureFenceToken: () => FenceToken;
   readonly captureGeneration: () => number;
@@ -92,9 +89,7 @@ export interface MailReadThroughStore
     options?: MailBackgroundPrefetchOptions,
   ) => Promise<MailBackgroundPrefetchResult>;
   readonly warmNewMailPush: (options: WarmNewMailPushOptions) => Promise<WarmNewMailPushResult>;
-  readonly warmFollowUpPush: (
-    options: WarmFollowUpPushOptions,
-  ) => Promise<WarmFollowUpPushResult>;
+  readonly warmFollowUpPush: (options: WarmFollowUpPushOptions) => Promise<WarmFollowUpPushResult>;
 }
 
 /**

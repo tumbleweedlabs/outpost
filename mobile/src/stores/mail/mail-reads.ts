@@ -569,8 +569,7 @@ export function writeCachedMailOutbox(
 // SQLite query builders (shared by production readers & EXPLAIN QUERY PLAN tests)
 // -----------------------------------------------------------------------------
 
-export interface BuildListCachedMailConversationsQueryOptions
-  extends ListCachedMailConversationsOptions {
+export interface BuildListCachedMailConversationsQueryOptions extends ListCachedMailConversationsOptions {
   /**
    * When `true` (used by frame-1 `readMailListPage`), only loads `detail_json`
    * when `summary_json IS NULL` so large thread details are not fetched/parsed
@@ -804,9 +803,7 @@ export function buildListCachedMailMessagesQuery(
   const viewDetailCol = options?.listProjectionOnly
     ? 'CASE WHEN m.summary_json IS NULL THEN m.detail_json ELSE NULL END AS detail_json'
     : 'm.detail_json';
-  const viewHtmlCol = options?.listProjectionOnly
-    ? 'NULL AS safe_html_json'
-    : 'm.safe_html_json';
+  const viewHtmlCol = options?.listProjectionOnly ? 'NULL AS safe_html_json' : 'm.safe_html_json';
   const stdDetailCol = options?.listProjectionOnly
     ? 'CASE WHEN summary_json IS NULL THEN detail_json ELSE NULL END AS detail_json'
     : 'detail_json';

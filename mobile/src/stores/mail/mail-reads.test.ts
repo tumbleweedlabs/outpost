@@ -396,7 +396,10 @@ describe('stores.mail frame-1 local readers & 10 mail:cached:* metadata helpers 
   it('asserts EXPLAIN QUERY PLAN uses idx_mail_cached_conv_views_lookup and idx_mail_cached_msg_views_lookup for Mail View queries', async () => {
     const { harness } = await setup();
 
-    const explainPlan = async (sql: string, params: readonly SqliteBindValue[]): Promise<string> => {
+    const explainPlan = async (
+      sql: string,
+      params: readonly SqliteBindValue[],
+    ): Promise<string> => {
       const rows = await harness.cache.withDatabase((db) =>
         db.getAll<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, [...params]),
       );
@@ -696,6 +699,52 @@ describe('stores.mail frame-1 local readers & 10 mail:cached:* metadata helpers 
       folders,
     });
     expect(flatInboxNewest.items.map((i) => i.id)).toEqual(['msg_a', 'msg_b_pinned']);
+
+    // 3F. Flat mode Unified Flagged: `isFlagged: true` excludes unflagged Inbox messages
+    // and `excludeFolderIds` excludes flagged Trash/Spam messages.
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_c_flagged',
+        threadId: 'thr_1',
+        accountId: 'acc_1',
+        folderId: 'fld_archive_1',
+        dateIso: '2026-12-20T12:00:00.000Z',
+        isFlagged: true,
+        summary: makeMessageSummary(
+          'msg_c_flagged',
+          'thr_1',
+          'acc_1',
+          'fld_archive_1',
+          '2026-12-20T12:00:00.000Z',
+          { is_flagged: true },
+        ),
+      },
+      {
+        messageId: 'msg_d_trashed_flagged',
+        threadId: 'thr_trash_only',
+        accountId: 'acc_1',
+        folderId: 'fld_trash_1',
+        dateIso: '2026-12-20T13:00:00.000Z',
+        isFlagged: true,
+        summary: makeMessageSummary(
+          'msg_d_trashed_flagged',
+          'thr_trash_only',
+          'acc_1',
+          'fld_trash_1',
+          '2026-12-20T13:00:00.000Z',
+          { is_flagged: true },
+        ),
+      },
+    ]);
+
+    const flatFlagged = await reader.readListPage({
+      selection: { kind: 'unified', id: 'flagged' },
+      grouping: false,
+      accounts,
+      folders,
+    });
+    expect(flatFlagged.items.map((i) => i.id)).toEqual(['msg_c_flagged']);
+    expect(flatFlagged.items[0]?.mode).toBe('flat');
   });
 
   it('reads grouped & flat Mail View pages, preserves folderless view rows under excludeFolderIds, and works before folders load', async () => {
@@ -1161,10 +1210,19 @@ describe('stores.mail frame-1 local readers & 10 mail:cached:* metadata helpers 
           message_id, thread_id, account_id, folder_id, date_iso, date_ms,
           is_read, is_flagged, safe_html_json, cached_at
         ) VALUES ('msg_corrupt_indexed', 'thr_1', 'acc_1', 'fld_inbox', '', 0, 0, 0, ?, '2026-12-20T00:00:00.000Z')`,
-        [JSON.stringify({ messageId: 'msg_corrupt_indexed', html: '<p>bad</p>', remoteImagesLoaded: true })],
+        [
+          JSON.stringify({
+            messageId: 'msg_corrupt_indexed',
+            html: '<p>bad</p>',
+            remoteImagesLoaded: true,
+          }),
+        ],
       );
     });
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_corrupt_indexed'), validFallback);
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_corrupt_indexed'),
+      validFallback,
+    );
     expect(await reader.readSafeHtml('msg_corrupt_indexed')).toEqual(validFallback);
 
     expect(await reader.readSafeHtml('')).toBeNull();
@@ -1180,7 +1238,9 @@ describe('stores.mail frame-1 local readers & 10 mail:cached:* metadata helpers 
       listProjectionOnly: true,
     });
     expect(convQuery.sql).not.toContain('SELECT DISTINCT');
-    expect(convQuery.sql).toContain('CASE WHEN c.summary_json IS NULL THEN c.detail_json ELSE NULL END');
+    expect(convQuery.sql).toContain(
+      'CASE WHEN c.summary_json IS NULL THEN c.detail_json ELSE NULL END',
+    );
 
     const msgQuery = buildListCachedMailMessagesQuery({
       folderId: 'fld_inbox',
