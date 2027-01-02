@@ -85,7 +85,7 @@ export interface ExpandedOccurrenceMatch {
   readonly recurrenceId: string;
 }
 
-function parseJsonStringArray(raw: string): string[] {
+export function parseJsonStringArray(raw: string): string[] {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) {

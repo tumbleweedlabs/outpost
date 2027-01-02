@@ -9,6 +9,7 @@ import type { CacheStore } from '../../storage/cache-db';
 import type { SqliteBindValue } from '../../storage/types';
 import {
   buildCalendarDateWindow,
+  parseJsonStringArray,
   rowMatchesCalendarWindow,
   type RawCalendarSearchRow,
 } from './calendar-recurrence-window';
@@ -137,18 +138,6 @@ function clampSearchLimit(limit: number | undefined): number {
     return DEFAULT_OFFLINE_SEARCH_LIMIT;
   }
   return Math.max(1, Math.min(MAX_OFFLINE_SEARCH_LIMIT, Math.floor(limit)));
-}
-
-function parseJsonStringArray(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter((entry): entry is string => typeof entry === 'string');
-  } catch {
-    return [];
-  }
 }
 
 function normalizeTaskTag(raw: string | null | undefined): string {
