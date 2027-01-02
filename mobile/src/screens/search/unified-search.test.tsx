@@ -33,8 +33,6 @@ import {
   openCacheDatabase,
   recordRecentOpenedItem,
   recordRecentSearch,
-  upsertMailSearchItems,
-  upsertTaskSearchItems,
   type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
@@ -1372,7 +1370,7 @@ describe('Wave 2 Unified Search (#1127)', () => {
 
     const stores = createTrackedStores(client);
 
-    await upsertMailSearchItems(cacheStore, [
+    await stores.mail.upsertSearchItems([
       {
         messageId: 'msg_off_1',
         threadId: 'thr_off_1',
@@ -1458,34 +1456,47 @@ describe('Wave 2 Unified Search (#1127)', () => {
         ]),
       },
     );
-    await upsertTaskSearchItems(cacheStore, [
-      {
-        taskId: 'tsk_off_1',
-        taskNumber: 21,
-        ref: 'T-21',
-        columnId: 'col_inbox',
-        columnName: 'Inbox',
-        title: 'Finalize Budget Deck',
-        priority: 'high',
-        dueDate: '2026-12-17',
-        isBlocked: true,
-        hasRecurrence: false,
-        tags: ['finance'],
-      },
-      {
-        taskId: 'tsk_off_2',
-        taskNumber: 22,
-        ref: 'T-22',
-        columnId: 'col_inbox',
-        columnName: 'Inbox',
-        title: 'Archived Old Budget',
-        priority: 'low',
-        archivedAt: '2026-11-15T10:00:00Z',
-        hasRecurrence: false,
-        isBlocked: false,
-        tags: ['finance'],
-      },
-    ]);
+    await stores.tasks.upsertCachedTasks(
+      [
+        {
+          id: 'tsk_off_1',
+          task_number: 21,
+          ref: 'T-21',
+          column_id: 'col_inbox',
+          title: 'Finalize Budget Deck',
+          description: '',
+          priority: 'high',
+          position: '10',
+          due_date: '2026-12-17',
+          is_blocked: true,
+          has_recurrence: false,
+          tags: ['finance'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-17T00:00:00Z',
+          version: 1,
+          etag: '"tsk_off_1-1"',
+        },
+        {
+          id: 'tsk_off_2',
+          task_number: 22,
+          ref: 'T-22',
+          column_id: 'col_inbox',
+          title: 'Archived Old Budget',
+          description: '',
+          priority: 'low',
+          position: '20',
+          archived_at: '2026-11-15T10:00:00Z',
+          has_recurrence: false,
+          is_blocked: false,
+          tags: ['finance'],
+          created_at: '2026-11-01T00:00:00Z',
+          updated_at: '2026-11-15T10:00:00Z',
+          version: 1,
+          etag: '"tsk_off_2-1"',
+        },
+      ],
+      { stageMetaById: { col_inbox: { name: 'Inbox', role: 'inbox' } } },
+    );
 
     const runtime = createStaticWorkspaceRuntime({
       activeWorkspace: {
@@ -2015,44 +2026,6 @@ describe('Wave 2 Unified Search (#1127)', () => {
     const initialMetrics = setViewport(390, 844);
     const qc = createTestQueryClient();
 
-    // Seed one rich existing Task (must NOT be clobbered by INSERT OR IGNORE) and
-    // two Tasks that will be evicted mid-flight (one during initial search, one during Load more).
-    await upsertTaskSearchItems(cacheStore, [
-      {
-        taskId: 'tsk_rich',
-        taskNumber: 10,
-        ref: 'T-10',
-        columnId: 'col_inbox',
-        columnName: 'Inbox',
-        title: 'Rich Cached Task',
-        description: 'Detailed markdown notes that must survive search hydration',
-        priority: 'high',
-        isBlocked: true,
-        waitingOn: ['Design'],
-        tags: ['release'],
-      },
-      {
-        taskId: 'tsk_midflight_initial',
-        taskNumber: 11,
-        ref: 'T-11',
-        columnId: 'col_inbox',
-        columnName: 'Inbox',
-        title: 'Midflight Deleted Initial Task',
-        priority: 'medium',
-        tags: ['release'],
-      },
-      {
-        taskId: 'tsk_midflight_page2',
-        taskNumber: 12,
-        ref: 'T-12',
-        columnId: 'col_inbox',
-        columnName: 'Inbox',
-        title: 'Midflight Deleted Page2 Task',
-        priority: 'medium',
-        tags: ['release'],
-      },
-    ]);
-
     const initialTasksDeferred = createDeferred<{
       readonly data: {
         readonly items: readonly Record<string, unknown>[];
@@ -2125,6 +2098,65 @@ describe('Wave 2 Unified Search (#1127)', () => {
     } as unknown as OutpostApiClient;
 
     const baseStores = createTrackedStores(apiClient);
+    // Seed one rich existing Task (must NOT be clobbered by INSERT OR IGNORE) and
+    // two Tasks that will be evicted mid-flight (one during initial search, one during Load more).
+    await baseStores.tasks.upsertCachedTasks(
+      [
+        {
+          id: 'tsk_rich',
+          task_number: 10,
+          ref: 'T-10',
+          column_id: 'col_inbox',
+          title: 'Rich Cached Task',
+          description: 'Detailed markdown notes that must survive search hydration',
+          priority: 'high',
+          position: '10',
+          is_blocked: true,
+          waiting_on: [
+            { kind: 'contact', target_id: 'cnt_design', label: 'Design', status: 'live' },
+          ],
+          has_recurrence: false,
+          tags: ['release'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-17T00:00:00Z',
+          version: 1,
+          etag: '"tsk_rich-1"',
+        },
+        {
+          id: 'tsk_midflight_initial',
+          task_number: 11,
+          ref: 'T-11',
+          column_id: 'col_inbox',
+          title: 'Midflight Deleted Initial Task',
+          description: '',
+          priority: 'medium',
+          position: '20',
+          has_recurrence: false,
+          tags: ['release'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-17T00:00:00Z',
+          version: 1,
+          etag: '"tsk_midflight_initial-1"',
+        },
+        {
+          id: 'tsk_midflight_page2',
+          task_number: 12,
+          ref: 'T-12',
+          column_id: 'col_inbox',
+          title: 'Midflight Deleted Page2 Task',
+          description: '',
+          priority: 'medium',
+          position: '30',
+          has_recurrence: false,
+          tags: ['release'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-17T00:00:00Z',
+          version: 1,
+          etag: '"tsk_midflight_page2-1"',
+        },
+      ],
+      { stageMetaById: { col_inbox: { name: 'Inbox', role: 'inbox' } } },
+    );
     const captureGenerationSpy = jest.fn(() => baseStores.tasks.captureGeneration());
     const ingestSearchHitsSpy = jest.fn(baseStores.tasks.ingestSearchHits);
     const stores = {

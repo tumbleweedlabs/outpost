@@ -9,9 +9,6 @@ import {
   createDiskFullGuard,
   openCacheDatabase,
   serializeCacheFtsWrite,
-  upsertCalendarSearchItems,
-  upsertDriveSearchItems,
-  upsertTaskSearchItems,
   type CacheStore,
   type DurableNotesStagingStore,
 } from '../storage';
@@ -22,6 +19,7 @@ import {
   createNotesReadThroughStore,
   createStoreCoreBundle,
   createTasksReadThroughStore,
+  upsertDriveSearchItemsTx,
   type CalendarReadThroughStore,
   type DriveReadThroughStore,
   type NotesReadThroughStore,
@@ -947,25 +945,30 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
     const offlineApi = createFakeApiClient({});
     const { calendarStore, drain } = createTestCalendarStore(opened.store, offlineApi);
     try {
-      await upsertCalendarSearchItems(opened.store, [
-        {
-          eventId: 'evt_fts',
-          calendarId: 'cal_work',
-          calendarName: 'Work',
-          summary: 'Offline Indexed Sync',
-          location: 'Room 4B',
-          description: 'Cached notes',
-          attendees: ['maya@example.test'],
-          start: '2026-12-23T15:00:00Z',
-          end: '2026-12-23T16:00:00Z',
-          wallStart: '2026-12-23T15:00:00',
-          wallEnd: '2026-12-23T16:00:00',
-          timezone: 'UTC',
-          allDay: false,
-          recurring: false,
-          etag: '"fts1"',
-        },
-      ]);
+      await calendarStore.upsertCachedEventDocuments(
+        [
+          makeEventDoc({
+            id: 'evt_fts',
+            calendar_id: 'cal_work',
+            summary: 'Offline Indexed Sync',
+            location: 'Room 4B',
+            description: 'Cached notes',
+            attendees: ['maya@example.test'],
+            start: '2026-12-23T15:00:00Z',
+            end: '2026-12-23T16:00:00Z',
+            wall_start: '2026-12-23T15:00:00',
+            wall_end: '2026-12-23T16:00:00',
+            timezone: 'UTC',
+            recurring: false,
+            etag: '"fts1"',
+          }),
+        ],
+        { calendarNameById: { cal_work: 'Work' } },
+      );
+      // Remove the full cached-event row so this assertion explicitly exercises search-index fallback.
+      await opened.store.withDatabase(async (db) => {
+        await db.run('DELETE FROM calendar_cached_events WHERE event_id = ?', ['evt_fts']);
+      });
 
       const fromFts = await resolveCalendarEventOverlayTarget({
         target: {
@@ -2087,56 +2090,53 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
       });
 
       // FTS-only fallback rows (active, archived, trashed) via stores.tasks.readTask
-      await upsertTaskSearchItems(opened.store, [
-        {
-          taskId: 'tsk_fts_77',
-          taskNumber: 77,
-          ref: 'T-77',
-          columnId: 'col_inbox',
-          columnName: 'Inbox',
-          title: 'Offline FTS Task',
-          description: 'Cached markdown body',
-          priority: 'medium',
-          dueDate: '2026-12-25',
-          tags: ['release'],
-          hasRecurrence: false,
-          isBlocked: false,
-          etag: '"fts77"',
-          updatedAt: '2026-12-19T08:00:00Z',
-        },
-        {
-          taskId: 'tsk_fts_78',
-          taskNumber: 78,
-          ref: 'T-78',
-          columnId: 'col_inbox',
-          columnName: 'Inbox',
-          title: 'Offline FTS Archived Task',
-          description: '',
-          priority: 'low',
-          archivedAt: '2026-12-19T09:00:00Z',
-          tags: [],
-          hasRecurrence: false,
-          isBlocked: false,
-          etag: '"fts78"',
-          updatedAt: '2026-12-19T09:00:00Z',
-        },
-        {
-          taskId: 'tsk_fts_79',
-          taskNumber: 79,
-          ref: 'T-79',
-          columnId: 'col_inbox',
-          columnName: 'Inbox',
-          title: 'Offline FTS Trashed Task',
-          description: '',
-          priority: 'none',
-          deletedAt: '2026-12-19T10:00:00Z',
-          tags: [],
-          hasRecurrence: false,
-          isBlocked: false,
-          etag: '"fts79"',
-          updatedAt: '2026-12-19T10:00:00Z',
-        },
-      ]);
+      await tasksStore.ingestSearchHits(
+        [
+          {
+            taskId: 'tsk_fts_77',
+            taskNumber: 77,
+            ref: 'T-77',
+            columnId: 'col_inbox',
+            columnName: 'Inbox',
+            title: 'Offline FTS Task',
+            description: 'Cached markdown body',
+            priority: 'medium',
+            dueDate: '2026-12-25',
+            tags: ['release'],
+            hasRecurrence: false,
+            isBlocked: false,
+          },
+          {
+            taskId: 'tsk_fts_78',
+            taskNumber: 78,
+            ref: 'T-78',
+            columnId: 'col_inbox',
+            columnName: 'Inbox',
+            title: 'Offline FTS Archived Task',
+            description: '',
+            priority: 'low',
+            archivedAt: '2026-12-19T09:00:00Z',
+            tags: [],
+            hasRecurrence: false,
+            isBlocked: false,
+          },
+          {
+            taskId: 'tsk_fts_79',
+            taskNumber: 79,
+            ref: 'T-79',
+            columnId: 'col_inbox',
+            columnName: 'Inbox',
+            title: 'Offline FTS Trashed Task',
+            description: '',
+            priority: 'none',
+            deletedAt: '2026-12-19T10:00:00Z',
+            tags: [],
+            hasRecurrence: false,
+            isBlocked: false,
+          },
+        ],
+        { fenceToken: tasksStore.captureFenceToken() },
+      );
 
       const fromFts = await resolveTaskOverlayTarget({
         target: { kind: 'task', appId: 'tasks', id: 't-77', canonicalPath: '/tasks/t-77' },
@@ -2283,24 +2283,14 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           updated_at: '2026-12-19T08:00:00Z',
         }),
       ]);
-      await upsertTaskSearchItems(opened.store, [
-        {
-          taskId: 'tsk_mismatch_trash',
-          taskNumber: 201,
-          ref: 'T-201',
-          columnId: 'col_inbox',
-          columnName: 'Inbox',
-          title: 'Active Bulk Older Row',
-          description: '',
-          priority: 'high',
-          deletedAt: '2026-12-19T14:00:00Z',
-          tags: [],
-          hasRecurrence: false,
-          isBlocked: false,
-          etag: '"t201-trash"',
-          updatedAt: '2026-12-19T14:00:00Z',
-        },
-      ]);
+      await opened.store.withDatabase(async (db) => {
+        await db.run(
+          `UPDATE tasks_search_items
+           SET deleted_at = ?, etag = ?, updated_at = ?
+           WHERE task_id = ?`,
+          ['2026-12-19T14:00:00Z', '"t201-trash"', '2026-12-19T14:00:00Z', 'tsk_mismatch_trash'],
+        );
+      });
       const mismatchedOfflineTrashed = await resolveTaskOverlayTarget({
         target: { kind: 'task', appId: 'tasks', id: 't-201', canonicalPath: '/tasks/t-201' },
         tasksStore,
@@ -3154,36 +3144,38 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           modified_at: '2026-12-20T09:00:00Z',
         },
       ]);
-      await upsertDriveSearchItems(opened.store, [
-        {
-          itemId: 'drv_bulk_rich',
-          parentId: 'fld_stale',
-          kind: 'file',
-          name: 'StaleSearchRow.pdf',
-          path: '/Stale/StaleSearchRow.pdf',
-          mediaType: 'application/pdf',
-          sizeBytes: 1,
-          starred: false,
-          hidden: false,
-          tags: [],
-          modifiedAt: '2026-12-19T00:00:00Z',
-          etag: '"e-stale"',
-        },
-        {
-          itemId: 'drv_offline_file',
-          parentId: 'fld_docs',
-          kind: 'file',
-          name: 'Offline.txt',
-          path: '/Docs/Offline.txt',
-          mediaType: 'text/plain',
-          sizeBytes: 64,
-          starred: false,
-          hidden: false,
-          tags: [],
-          modifiedAt: '2026-12-20T09:00:00Z',
-          etag: '"e-off"',
-        },
-      ]);
+      await opened.store.withTransaction(async (tx) => {
+        await upsertDriveSearchItemsTx(tx, [
+          {
+            id: 'drv_bulk_rich',
+            parent_id: 'fld_stale',
+            kind: 'file',
+            name: 'StaleSearchRow.pdf',
+            path: '/Stale/StaleSearchRow.pdf',
+            mime_type: 'application/pdf',
+            size_bytes: 1,
+            starred: false,
+            hidden: false,
+            tags: [],
+            modified_at: '2026-12-19T00:00:00Z',
+            write_etag: '"e-stale"',
+          },
+          {
+            id: 'drv_offline_file',
+            parent_id: 'fld_docs',
+            kind: 'file',
+            name: 'Offline.txt',
+            path: '/Docs/Offline.txt',
+            mime_type: 'text/plain',
+            size_bytes: 64,
+            starred: false,
+            hidden: false,
+            tags: [],
+            modified_at: '2026-12-20T09:00:00Z',
+            write_etag: '"e-off"',
+          },
+        ]);
+      });
 
       // 1) Online hydration via stores.drive.fetchItem caches rich metadata into SQLite asynchronously.
       const liveFile = await resolveDriveOverlayTarget({

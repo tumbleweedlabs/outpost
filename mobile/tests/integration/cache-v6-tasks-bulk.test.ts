@@ -12,7 +12,6 @@ import { findTaskInQueryClient } from '../../src/screens/tasks/task-query-lookup
 import {
   attachQueryCachePersistence,
   createDiskFullGuard,
-  getCachedTaskItem,
   isCompactLaunchSnapshotQueryKey,
   openMobileStorage,
   persistQueryToCache,
@@ -289,11 +288,11 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
       }
     }
 
-    // Fresh detail was persisted directly into tasks_cached_items.
-    assert.equal(
-      (await getCachedTaskItem<TaskResource>(storage.cache, todayTask.id))?.payload.title,
-      'Integration Today Task Updated',
-    );
+    // Fresh detail was persisted directly into tasks_cached_items via stores.tasks.
+    assert.equal(liveDetailResult.cacheCommitted, true);
+    const persistedDetail = await stores.tasks.readTask(todayTask.id);
+    assert.equal(persistedDetail?.title, 'Integration Today Task Updated');
+    assert.equal(persistedDetail?.description, 'Updated description from live server');
 
     // 5. Delete nested subtask & upcoming task on live server, then reconcile via stores.reconcileSyncChanges.
     await session.apiClient.DELETE('/api/v1/tasks/{id}', {
