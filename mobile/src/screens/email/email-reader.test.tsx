@@ -14,6 +14,13 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
 import type { CalendarResource } from '@/calendar-primitives';
 import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type ActiveWorkspace,
+  type AuthSessionState,
+} from '@/core';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
+import {
   AppShell,
   computePhoneBottomBarPaddingBottom,
   openInAppLink,
@@ -32,16 +39,15 @@ import {
   registerMailReplayRules,
 } from '@/queue';
 import { prepareMailHtmlDocument } from '@/mail';
+import type { CachedSafeMailHtmlDocument } from '@/mail/domain';
 import {
   createDurableMailStagingStore,
-  getCachedMailSafeHtml,
   openCacheDatabase,
   openDurableDatabase,
-  upsertCachedMailConversations,
-  upsertCachedMailMessages,
   type CacheStore,
 } from '@/storage';
 import { createNodeBinaryFileStore, createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createDiskFullGuard, createMobileAppStores } from '@/stores';
 import { createInstanceReachabilityTracker } from '@/sync';
 import { ThemeProvider, type SurfaceStyle } from '@/theme';
 import { createOutpostClient, type components, type OutpostApiClient } from '@outpost/api-client';
@@ -617,6 +623,53 @@ const SAFE_AREA_METRICS = {
   insets: { top: 44, right: 0, bottom: 24, left: 0 },
 };
 
+function createRealMailStores(
+  cacheStore: CacheStore,
+  apiClient: OutpostApiClient = {
+    GET: async () => {
+      throw new Error('Unexpected network GET in offline mail store test');
+    },
+  } as unknown as OutpostApiClient,
+  options?: {
+    readonly userId?: string;
+    readonly instanceUrl?: string;
+  },
+) {
+  const instanceUrl = options?.instanceUrl ?? 'https://mail.outpost.test';
+  const userId = options?.userId ?? 'usr_mail';
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
+    scope: { instanceUrl, familyId: 'fam_mail', userId },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+    httpTransport: {
+      instanceUrl,
+      getAccessToken: () => null,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+  });
+  return {
+    stores,
+    teardown: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      teardowns.clear();
+    },
+  };
+}
+
 function makeCalendar(overrides: Partial<CalendarResource> = {}): CalendarResource {
   return {
     id: 'cal_personal',
@@ -1153,36 +1206,30 @@ describe('MessageReaderCard (HTML, remote images, offline notice, details, Unsub
 
   it('reads the on-device HTML copy while TanStack Query is offline', async () => {
     const queryClient = createTestQueryClient();
+    const { store: cacheStore } = await openCacheDatabase({
+      driver: createNodeSqliteDriver(),
+      dbPath: ':memory:',
+    });
+    const { stores, teardown } = createRealMailStores(cacheStore);
     const cachedHtml = '<!DOCTYPE html><html><body><p>Saved for offline</p></body></html>';
-    const stored = new Map<string, unknown>([
-      [
-        'mail:html:default:msg_read_1',
-        {
-          messageId: 'msg_read_1',
-          html: cachedHtml,
-          contentSecurityPolicy: "default-src 'none'",
-          securityPolicy: { mode: 'blocked' },
-          remoteContentBlocked: true,
-          blockedRemoteCount: 0,
-          remoteImagesLoaded: false,
-          remoteImageCount: 0,
-          senderAddress: 'digest@news.example',
-          senderAlwaysLoads: false,
-          inlineImagesEmbedded: 0,
-          inlineImageBytesUsed: 0,
-        },
-      ],
-    ]);
-    const getValue = jest.fn(async (key: string) => stored.get(key) ?? null);
-    const cacheStore = {
-      getValue,
-      setValue: jest.fn(async () => undefined),
-      deleteValue: jest.fn(async () => undefined),
-    } as unknown as CacheStore;
+    await cacheStore.setValue('mail:html:default:msg_read_1', {
+      messageId: 'msg_read_1',
+      html: cachedHtml,
+      contentSecurityPolicy: "default-src 'none'",
+      securityPolicy: { mode: 'blocked' },
+      remoteContentBlocked: true,
+      blockedRemoteCount: 0,
+      remoteImagesLoaded: false,
+      remoteImageCount: 0,
+      senderAddress: 'digest@news.example',
+      senderAlwaysLoads: false,
+      inlineImagesEmbedded: 0,
+      inlineImageBytesUsed: 0,
+    });
     const onPreparedHtmlChange = jest.fn();
 
     // The app marks TanStack Query offline whenever the Instance is unreachable; the
-    // on-device copy must still load.
+    // on-device copy (including legacy `mail:html:*` cache_values rows) must still load.
     await act(async () => {
       onlineManager.setOnline(false);
     });
@@ -1196,6 +1243,7 @@ describe('MessageReaderCard (HTML, remote images, offline notice, details, Unsub
                 expanded
                 initialDetail={makeMessageDetail({ has_html: true })}
                 cacheStore={cacheStore}
+                mailStore={stores.mail}
                 isOffline
                 onPreparedHtmlChange={onPreparedHtmlChange}
               />
@@ -1212,7 +1260,9 @@ describe('MessageReaderCard (HTML, remote images, offline notice, details, Unsub
       await act(async () => {
         onlineManager.setOnline(true);
       });
+      await teardown();
       queryClient.clear();
+      await cacheStore.close();
     }
   });
 
@@ -2611,6 +2661,11 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
       driver,
     });
     const qc = createTestQueryClient();
+    const networkSpy = jest.fn(async () => {
+      throw new Error('Must not hit network offline');
+    });
+    const offlineApi = { GET: networkSpy } as unknown as OutpostApiClient;
+    const { stores, teardown } = createRealMailStores(cacheStore, offlineApi);
 
     try {
       const cachedHtml = prepareMailHtmlDocument(
@@ -2629,7 +2684,7 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
         { instanceUrl: 'https://mail.outpost.test' },
       );
 
-      await upsertCachedMailConversations(cacheStore, [
+      await stores.mail.upsertConversations([
         {
           threadId: 'thr_offline_1',
           accountId: 'mac_1',
@@ -2672,7 +2727,7 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
         },
       ]);
 
-      await upsertCachedMailMessages(cacheStore, [
+      await stores.mail.upsertMessages([
         {
           messageId: 'msg_offline_1',
           threadId: 'thr_offline_1',
@@ -2685,16 +2740,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
             subject: 'Offline Thread Subject',
             has_html: true,
           }),
-          safeHtml: cachedHtml as unknown as Parameters<
-            typeof upsertCachedMailMessages
-          >[1][number]['safeHtml'],
+          safeHtml: cachedHtml as unknown as CachedSafeMailHtmlDocument,
         },
       ]);
-
-      const networkSpy = jest.fn(async () => {
-        throw new Error('Must not hit network offline');
-      });
-      const offlineApi = { GET: networkSpy } as unknown as OutpostApiClient;
 
       await act(async () => {
         onlineManager.setOnline(false);
@@ -2709,6 +2757,7 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
                 threadId="thr_offline_1"
                 apiClient={offlineApi}
                 cacheStore={cacheStore}
+                mailStore={stores.mail}
                 isOffline
                 markReadDelay="manual"
                 instanceUrl="https://mail.outpost.test"
@@ -2731,6 +2780,7 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
         });
       }
     } finally {
+      await teardown();
       qc.clear();
       await cacheStore.close();
       await rm(tempDir, { recursive: true, force: true });
@@ -2928,7 +2978,7 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('paints grouped threads, flat messages, and message details immediately from cache.db while online and reconciles quietly once HTTP resolves', async () => {
+  it('paints grouped threads, flat messages, VIPs, and message details immediately from stores.mail while online and reconciles quietly once HTTP resolves', async () => {
     const { store } = await openCacheDatabase({
       dbPath: path.join(tempDir, 'reader-online-first.db'),
       driver: createNodeSqliteDriver(),
@@ -2940,6 +2990,7 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
       account_id: 'mac_1',
       folder_id: 'mfl_inbox_1',
       subject: 'Cached Thread Subject',
+      from: { name: 'Maya Lin', address: 'maya@example.com' },
       text_body: 'Cached message body from SQLite',
       has_html: false,
     });
@@ -2949,11 +3000,48 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
       account_id: 'mac_1',
       folder_id: 'mfl_inbox_1',
       subject: 'Live Reconciled Subject',
+      from: { name: 'Maya Lin', address: 'maya@example.com' },
       text_body: 'Live updated body from server',
       has_html: false,
     });
 
-    await upsertCachedMailConversations(store, [
+    type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
+    const makeDeferred = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const convDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    const msgDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    const vipsDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    let flatMsgDeferred = makeDeferred<{ response: Response; data: unknown }>();
+    let messageCalls = 0;
+
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/mail/conversations/{id}') {
+          return convDeferred.promise;
+        }
+        if (route === '/api/v1/mail/messages/{id}') {
+          messageCalls += 1;
+          return messageCalls === 1 ? msgDeferred.promise : flatMsgDeferred.promise;
+        }
+        if (route === '/api/v1/mail/vips') {
+          return vipsDeferred.promise;
+        }
+        if (route === '/api/v1/mail/messages/{id}/invitation') {
+          return { response: new Response(null, { status: 200 }), data: {} };
+        }
+        return { response: new Response(null, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const { stores, teardown } = createRealMailStores(store, apiClient);
+
+    await stores.mail.upsertConversations([
       {
         threadId: 'thr_online_1',
         accountId: 'mac_1',
@@ -2993,7 +3081,7 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
         },
       },
     ]);
-    await upsertCachedMailMessages(store, [
+    await stores.mail.upsertMessages([
       {
         messageId: 'msg_online_1',
         threadId: 'thr_online_1',
@@ -3003,42 +3091,19 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
         detail: cachedDetail,
       },
     ]);
-
-    type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
-    const makeDeferred = <T,>(): Deferred<T> => {
-      let resolve!: (value: T) => void;
-      const promise = new Promise<T>((r) => {
-        resolve = r;
-      });
-      return { promise, resolve };
-    };
-
-    const convDeferred = makeDeferred<{ response: Response; data: unknown }>();
-    const msgDeferred = makeDeferred<{ response: Response; data: unknown }>();
-    let flatMsgDeferred = makeDeferred<{ response: Response; data: unknown }>();
-    let messageCalls = 0;
-
-    const apiClient = {
-      GET: jest.fn(async (route: string) => {
-        if (route === '/api/v1/mail/conversations/{id}') {
-          return convDeferred.promise;
-        }
-        if (route === '/api/v1/mail/messages/{id}') {
-          messageCalls += 1;
-          return messageCalls === 1 ? msgDeferred.promise : flatMsgDeferred.promise;
-        }
-        if (route === '/api/v1/mail/vips') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: { items: [], resolved_emails: [] },
-          };
-        }
-        if (route === '/api/v1/mail/messages/{id}/invitation') {
-          return { response: new Response(null, { status: 200 }), data: {} };
-        }
-        return { response: new Response(null, { status: 404 }) };
-      }),
-    } as unknown as OutpostApiClient;
+    await stores.mail.writeVips({
+      items: [
+        {
+          id: 'vip_maya',
+          kind: 'email',
+          display_name: 'Maya Lin',
+          email_address: 'maya@example.com',
+          emails: ['maya@example.com'],
+          created_at: '2026-12-20T10:00:00Z',
+        },
+      ],
+      resolved_emails: ['maya@example.com'],
+    });
 
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -3053,6 +3118,7 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
               threadId="thr_online_1"
               apiClient={apiClient}
               cacheStore={store}
+              mailStore={stores.mail}
               isOffline={false}
               markReadDelay="manual"
               instanceUrl="https://mail.outpost.test"
@@ -3063,9 +3129,12 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
     );
 
     try {
-      // 1. Grouped EmailThreadView AND expanded MessageReaderCard paint from cache.db while HTTP is pending!
+      // 1. Grouped EmailThreadView, VIP badge, AND expanded MessageReaderCard paint from stores.mail while HTTP is pending!
       expect(await screen.findByText('Cached Thread Subject')).toBeTruthy();
       expect(await screen.findByText('Cached message body from SQLite')).toBeTruthy();
+      expect(
+        await screen.findByLabelText('Mail VIP', { includeHiddenElements: true }),
+      ).toBeTruthy();
 
       // Reconciles quietly once live HTTP resolves.
       await act(async () => {
@@ -3090,13 +3159,20 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
           response: new Response(null, { status: 200 }),
           data: liveDetail,
         });
+        vipsDeferred.resolve({
+          response: new Response(null, { status: 200 }),
+          data: { items: [], resolved_emails: [] },
+        });
       });
       expect(await screen.findByText('Live Reconciled Subject')).toBeTruthy();
       expect(await screen.findByText('Live updated body from server')).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.queryByLabelText('Mail VIP', { includeHiddenElements: true })).toBeNull();
+      });
 
-      // 2. Fresh QueryClient + flat mode paints immediately from cache.db while online HTTP is pending!
+      // 2. Fresh QueryClient + flat mode paints immediately from stores.mail while online HTTP is pending!
       qc.clear();
-      await upsertCachedMailMessages(store, [
+      await stores.mail.upsertMessages([
         {
           messageId: 'msg_online_1',
           threadId: 'thr_online_1',
@@ -3117,6 +3193,7 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
                 messageId="msg_online_1"
                 apiClient={apiClient}
                 cacheStore={store}
+                mailStore={stores.mail}
                 isOffline={false}
                 markReadDelay="manual"
                 instanceUrl="https://mail.outpost.test"
@@ -3135,8 +3212,97 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
       });
       expect(await screen.findByText('Live updated body from server')).toBeTruthy();
     } finally {
+      vipsDeferred.resolve({
+        response: new Response(null, { status: 200 }),
+        data: { items: [], resolved_emails: [] },
+      });
       qc.clear();
       await view.unmount();
+      await teardown();
+      await store.close();
+    }
+  });
+
+  it('defaults mailStore to activeWorkspace.stores.mail when mailStore prop is omitted', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'reader-workspace-default.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const offlineApi = {
+      GET: jest.fn(async () => {
+        throw new Error('Must not hit network offline');
+      }),
+    } as unknown as OutpostApiClient;
+    const { stores, teardown } = createRealMailStores(store, offlineApi);
+
+    await stores.mail.upsertMessages([
+      {
+        messageId: 'msg_ws_1',
+        threadId: 'thr_ws_1',
+        accountId: 'mac_1',
+        folderId: 'mfl_inbox_1',
+        dateIso: '2026-12-20T10:00:00Z',
+        detail: makeMessageDetail({
+          id: 'msg_ws_1',
+          thread_id: 'thr_ws_1',
+          subject: 'Workspace Default Subject',
+          text_body: 'Loaded from activeWorkspace.stores.mail',
+          has_html: false,
+        }),
+      },
+    ]);
+
+    const authState: AuthSessionState = {
+      status: 'signed_in',
+      instanceUrl: 'https://mail.outpost.test',
+      familyId: 'fam_mail',
+      userId: 'usr_mail',
+      protocolStatus: 'compatible',
+      capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+    };
+    const runtime = createStaticWorkspaceRuntime({
+      authState,
+      activeWorkspace: {
+        stores,
+        storage: { cache: store },
+      } as unknown as ActiveWorkspace,
+      reachability: { status: 'offline', lastReachableAt: null, reason: null },
+    });
+    const qc = createTestQueryClient();
+
+    await act(async () => {
+      onlineManager.setOnline(false);
+    });
+
+    const view = await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+            <ThemeProvider initialMode="light">
+              <EmailThreadView
+                mode="flat"
+                messageId="msg_ws_1"
+                apiClient={offlineApi}
+                isOffline
+                markReadDelay="manual"
+                instanceUrl="https://mail.outpost.test"
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    try {
+      expect(await screen.findByText('Workspace Default Subject')).toBeTruthy();
+      expect(await screen.findByText('Loaded from activeWorkspace.stores.mail')).toBeTruthy();
+    } finally {
+      await view.unmount();
+      await act(async () => {
+        onlineManager.setOnline(true);
+      });
+      qc.clear();
+      await teardown();
       await store.close();
     }
   });
@@ -3185,20 +3351,6 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
       has_html: true,
     });
 
-    await upsertCachedMailMessages(store, [
-      {
-        messageId: 'msg_f1_1',
-        threadId: 'thr_f1_1',
-        accountId: 'mac_1',
-        folderId: 'mfl_inbox_1',
-        dateIso: '2026-12-20T10:00:00Z',
-        detail,
-        safeHtml: cachedSafeHtml as unknown as Parameters<
-          typeof upsertCachedMailMessages
-        >[1][number]['safeHtml'],
-      },
-    ]);
-
     type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
     const makeDeferred = <T,>(): Deferred<T> => {
       let resolve!: (value: T) => void;
@@ -3235,6 +3387,20 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
       ),
     } as unknown as OutpostApiClient;
 
+    const { stores, teardown } = createRealMailStores(store, apiClient);
+
+    await stores.mail.upsertMessages([
+      {
+        messageId: 'msg_f1_1',
+        threadId: 'thr_f1_1',
+        accountId: 'mac_1',
+        folderId: 'mfl_inbox_1',
+        dateIso: '2026-12-20T10:00:00Z',
+        detail,
+        safeHtml: cachedSafeHtml as unknown as CachedSafeMailHtmlDocument,
+      },
+    ]);
+
     const qc = createTestQueryClient();
     const view = await render(
       <QueryClientProvider client={qc}>
@@ -3245,6 +3411,7 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
               expanded
               apiClient={apiClient}
               cacheStore={store}
+              mailStore={stores.mail}
               instanceUrl="https://mail.outpost.test"
               isOffline={false}
             />
@@ -3254,7 +3421,7 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
     );
 
     try {
-      // 1. Online with pending HTTP: cached load_remote=false safe HTML paints immediately from cache.db,
+      // 1. Online with pending HTTP: cached load_remote=false safe HTML paints immediately from stores.mail,
       //    and the "Remote images blocked" bar waits until live reconciliation settles (preventing a
       //    banner-flash layout jump for always-allowed senders).
       const blockedWebView = await screen.findByTestId('mail-html-webview');
@@ -3355,7 +3522,7 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
       );
 
       // ADR-0034 invariant: cache.db MUST still hold ONLY the strictly-blocked load_remote=false safe HTML.
-      const cachedInDb = (await getCachedMailSafeHtml(store, 'msg_f1_1')) as {
+      const cachedInDb = (await stores.mail.readSafeHtml('msg_f1_1')) as {
         remoteImagesLoaded?: boolean;
         securityPolicy?: { mode?: string };
         html?: string;
@@ -3380,6 +3547,7 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
                 expanded
                 apiClient={apiClient}
                 cacheStore={store}
+                mailStore={stores.mail}
                 instanceUrl="https://mail.outpost.test"
                 isOffline={false}
               />
@@ -3439,7 +3607,7 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
         expect(screen.queryByTestId('remote-images-bar')).toBeNull();
 
         // Still strictly blocked in cache.db even after an always-allowed sender response (ADR-0034).
-        const afterAllowedInDb = (await getCachedMailSafeHtml(store, 'msg_f1_1')) as {
+        const afterAllowedInDb = (await stores.mail.readSafeHtml('msg_f1_1')) as {
           remoteImagesLoaded?: boolean;
           securityPolicy?: { mode?: string };
         } | null;
@@ -3451,7 +3619,9 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
     } finally {
       detailDeferred.resolve({ response: new Response(null, { status: 200 }), data: detail });
       blockedHtmlDeferred.resolve({ response: new Response(null, { status: 404 }), data: null });
+      remoteHtmlDeferred.resolve({ response: new Response(null, { status: 404 }), data: null });
       qc.clear();
+      await teardown();
       await store.close();
     }
   });

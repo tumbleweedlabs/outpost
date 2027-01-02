@@ -387,6 +387,7 @@ function EmailScreenInner({
       apiClient,
       queueEngine,
       cacheStore,
+      mailStore,
       instanceUrl,
       capabilities,
       isOffline,
@@ -394,7 +395,7 @@ function EmailScreenInner({
     return () => {
       unregisterOverlay();
     };
-  }, [apiClient, cacheStore, capabilities, instanceUrl, isOffline, queueEngine]);
+  }, [apiClient, cacheStore, capabilities, instanceUrl, isOffline, mailStore, queueEngine]);
 
   // Consume both live and buffered "Open in Email" target promotions
   useOpenInAppTarget('email', (target) => {
@@ -2104,6 +2105,7 @@ function EmailScreenInner({
         apiClient={apiClient}
         queueEngine={queueEngine}
         cacheStore={cacheStore}
+        mailStore={mailStore}
         instanceUrl={instanceUrl}
         capabilities={capabilities}
         isOffline={isOffline}
@@ -2141,6 +2143,7 @@ function EmailScreenInner({
       apiClient={apiClient}
       queueEngine={queueEngine}
       cacheStore={cacheStore}
+      mailStore={mailStore}
       instanceUrl={instanceUrl}
       capabilities={capabilities}
       isOffline={isOffline}
