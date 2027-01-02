@@ -12,6 +12,7 @@ import {
   evictMailByFolderTx,
   evictMailByThreadTx,
   evictMailMessagesTx,
+  parseJsonStringArray,
   safeJsonParse,
 } from './mail-sqlite';
 import type { MailWriteEpochTracker } from './mail-write-epoch';
@@ -133,10 +134,67 @@ async function deleteEmptyParentConversationTx(
   };
 }
 
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function patchStaleThreadDetailAfterMessageDeleteTx(
+  tx: SqliteTransaction,
+  threadId: string,
+  deletedMessageId: string,
+  nowIso: string,
+): Promise<boolean> {
+  const row = await tx.getFirst<{ readonly detail_json: string | null }>(
+    'SELECT detail_json FROM mail_cached_conversations WHERE thread_id = ?',
+    [threadId],
+  );
+  if (!row?.detail_json) {
+    return false;
+  }
+  const parsedDetail = safeJsonParse<unknown>(row.detail_json);
+  if (!isPlainRecord(parsedDetail) || !Array.isArray(parsedDetail.messages)) {
+    return false;
+  }
+  const filteredMessages = parsedDetail.messages.filter(
+    (entry) => extractMessageIdFromDetailEntry(entry) !== deletedMessageId,
+  );
+  if (filteredMessages.length === parsedDetail.messages.length) {
+    return false;
+  }
+
+  const { views: _staleViews, ...detailWithoutStaleViews } = parsedDetail;
+  const nextDetail: Record<string, unknown> = {
+    ...detailWithoutStaleViews,
+    messages: filteredMessages,
+  };
+  const existingDetailCount = extractFiniteNumber(parsedDetail, 'message_count');
+  if (existingDetailCount !== null) {
+    nextDetail.message_count = Math.max(filteredMessages.length, Math.floor(existingDetailCount) - 1);
+  }
+
+  await tx.run(
+    `UPDATE mail_cached_conversations
+     SET detail_json = ?,
+         cached_at = ?
+     WHERE thread_id = ?`,
+    [JSON.stringify(nextDetail), nowIso, threadId],
+  );
+  return true;
+}
+
 async function patchOrDeleteParentConversationAfterMessageDeleteTx(
   tx: SqliteTransaction,
   convRow: CachedConversationPatchRow,
   deletedMessageId: string,
+  deletedMessageFolderIds: readonly string[],
   remainingCachedMessagesCount: number,
   nowIso: string,
 ): Promise<ParentConversationAfterMessageDeleteOutcome> {
@@ -148,9 +206,18 @@ async function patchOrDeleteParentConversationAfterMessageDeleteTx(
     detailRecord && Array.isArray(detailRecord.messages) ? detailRecord.messages : null;
 
   if (detailMessages !== null && detailRecord !== null) {
-    const filteredMessages = detailMessages.filter(
-      (entry) => extractMessageIdFromDetailEntry(entry) !== deletedMessageId,
-    );
+    const removedDetailFolderIds: string[] = [];
+    const filteredMessages: unknown[] = [];
+    for (const entry of detailMessages) {
+      if (extractMessageIdFromDetailEntry(entry) === deletedMessageId) {
+        const fid = extractFolderIdFromDetailEntry(entry);
+        if (fid) {
+          removedDetailFolderIds.push(fid);
+        }
+      } else {
+        filteredMessages.push(entry);
+      }
+    }
 
     if (remainingCachedMessagesCount === 0 && filteredMessages.length === 0) {
       const deleted = await deleteEmptyParentConversationTx(tx, convRow.thread_id);
@@ -165,27 +232,26 @@ async function patchOrDeleteParentConversationAfterMessageDeleteTx(
       return { action: 'survived', patched: false };
     }
 
-    const nextCount = Math.max(filteredMessages.length, remainingCachedMessagesCount);
+    const minRemainingCount = Math.max(filteredMessages.length, remainingCachedMessagesCount);
     const { views: _staleViews, ...detailWithoutStaleViews } = detailRecord;
     const nextDetail: Record<string, unknown> = {
       ...detailWithoutStaleViews,
       messages: filteredMessages,
     };
-    if (extractFiniteNumber(detailRecord, 'message_count') !== null) {
-      nextDetail.message_count = nextCount;
+    const existingDetailCount = extractFiniteNumber(detailRecord, 'message_count');
+    if (existingDetailCount !== null) {
+      nextDetail.message_count = Math.max(minRemainingCount, Math.floor(existingDetailCount) - 1);
     }
 
     let nextSummaryJson = convRow.summary_json;
-    if (summaryRecord && extractFiniteNumber(summaryRecord, 'message_count') !== null) {
+    const existingSummaryCount = extractFiniteNumber(summaryRecord, 'message_count');
+    if (summaryRecord && existingSummaryCount !== null) {
       nextSummaryJson = JSON.stringify({
         ...summaryRecord,
-        message_count: nextCount,
+        message_count: Math.max(minRemainingCount, Math.floor(existingSummaryCount) - 1),
       });
     }
 
-    const originalHadFolderIds = detailMessages.some(
-      (entry) => extractFolderIdFromDetailEntry(entry) !== null,
-    );
     const filteredDetailFolderIds = filteredMessages
       .map((entry) => extractFolderIdFromDetailEntry(entry))
       .filter((fid): fid is string => fid !== null);
@@ -202,19 +268,38 @@ async function patchOrDeleteParentConversationAfterMessageDeleteTx(
       remainingCachedFolderIds = folderRows.map((row) => row.folder_id);
     }
 
-    const shouldUpdateFolders = originalHadFolderIds || remainingCachedFolderIds.length > 0;
-    if (shouldUpdateFolders) {
-      const nextFolderIds = dedupeMailIds([
-        ...filteredDetailFolderIds,
-        ...remainingCachedFolderIds,
-      ]);
+    // Start from the conversation's current folder links so a newer list-level move
+    // (e.g., Inbox -> Archive with stale detail_json) never reverts back to the old folder.
+    // Remove ONLY the deleted message's folder(s), and ONLY when no remaining message uses them.
+    const existingFolderIds = dedupeMailIds([
+      ...parseJsonStringArray(convRow.folder_ids_json),
+      convRow.primary_folder_id,
+    ]);
+    const deletedFolders = dedupeMailIds([...deletedMessageFolderIds, ...removedDetailFolderIds]);
+    const remainingFolderSet = new Set<string>([
+      ...filteredDetailFolderIds,
+      ...remainingCachedFolderIds,
+    ]);
+    const foldersToRemove = new Set<string>(
+      deletedFolders.filter((fid) => !remainingFolderSet.has(fid)),
+    );
 
-      const existingPrimary = convRow.primary_folder_id.trim();
-      const nextPrimaryFolderId =
-        existingPrimary.length > 0 && nextFolderIds.includes(existingPrimary)
-          ? existingPrimary
-          : (nextFolderIds[0] ?? '');
+    let nextFolderIds = existingFolderIds.filter((fid) => !foldersToRemove.has(fid));
+    if (nextFolderIds.length === 0 && remainingCachedFolderIds.length > 0) {
+      nextFolderIds = dedupeMailIds(remainingCachedFolderIds);
+    }
 
+    const existingPrimary = convRow.primary_folder_id.trim();
+    const nextPrimaryFolderId =
+      existingPrimary.length > 0 && nextFolderIds.includes(existingPrimary)
+        ? existingPrimary
+        : (nextFolderIds[0] ?? '');
+
+    const foldersChanged =
+      !areStringArraysEqual(existingFolderIds, nextFolderIds) ||
+      nextPrimaryFolderId !== existingPrimary;
+
+    if (foldersChanged) {
       await tx.run(
         `UPDATE mail_cached_conversations
          SET primary_folder_id = ?,
@@ -485,19 +570,25 @@ export async function reconcileMailSyncChangeInTx(
         return { evicted: 0, recentItemsRemoved: 0 };
       }
 
-      // Snapshot parent `thread_id` BEFORE deleting message or search rows.
-      const bulkMsgRow = await tx.getFirst<{ readonly thread_id: string }>(
-        'SELECT thread_id FROM mail_cached_messages WHERE message_id = ?',
-        [resourceId],
-      );
+      // Snapshot parent `thread_id` (and folder_id) BEFORE deleting message or search rows.
+      const bulkMsgRow = await tx.getFirst<{
+        readonly thread_id: string;
+        readonly folder_id: string;
+      }>('SELECT thread_id, folder_id FROM mail_cached_messages WHERE message_id = ?', [
+        resourceId,
+      ]);
       let parentThreadId = (bulkMsgRow?.thread_id ?? '').trim();
+      const searchMsgRow = await tx.getFirst<{
+        readonly thread_id: string;
+        readonly folder_id: string;
+      }>('SELECT thread_id, folder_id FROM mail_search_items WHERE message_id = ?', [resourceId]);
       if (!parentThreadId) {
-        const searchMsgRow = await tx.getFirst<{ readonly thread_id: string }>(
-          'SELECT thread_id FROM mail_search_items WHERE message_id = ?',
-          [resourceId],
-        );
         parentThreadId = (searchMsgRow?.thread_id ?? '').trim();
       }
+      const deletedMessageFolderIds = dedupeMailIds([
+        bulkMsgRow?.folder_id,
+        searchMsgRow?.folder_id,
+      ]);
 
       // Delete `recent_opened_items` before `mail_search_items`, `mail_cached_message_views`,
       // `mail_cached_messages`, and exact legacy `mail:html:*` keys.
@@ -516,53 +607,73 @@ export async function reconcileMailSyncChangeInTx(
       let evictedThreadId: string | null = null;
       let recordThreadEpoch = false;
 
-      if (parentThreadId && !deps.writeEpoch.isThreadStale(parentThreadId, markEpoch)) {
-        const remainingRow = await tx.getFirst<{ readonly count: number }>(
-          'SELECT COUNT(*) AS count FROM mail_cached_messages WHERE thread_id = ?',
-          [parentThreadId],
-        );
-        const remainingCachedMessagesCount = Number(remainingRow?.count ?? 0);
-
-        const convRow = await tx.getFirst<CachedConversationPatchRow>(
-          `SELECT thread_id, account_id, primary_folder_id, folder_ids_json,
-                  latest_at_ms, summary_json, detail_json
-           FROM mail_cached_conversations
-           WHERE thread_id = ?`,
-          [parentThreadId],
-        );
-
-        if (convRow) {
-          const outcome = await patchOrDeleteParentConversationAfterMessageDeleteTx(
+      if (parentThreadId) {
+        if (deps.writeEpoch.isThreadStale(parentThreadId, markEpoch)) {
+          // A newer list-only upsert keeps the old `detail_json` while advancing the thread epoch.
+          // Never delete the row or decrement its fresh summary count, but still strip the deleted
+          // message ID from stale `detail.messages` and mark the thread affected for detail refetch.
+          const patchedStaleDetail = await patchStaleThreadDetailAfterMessageDeleteTx(
             tx,
-            convRow,
+            parentThreadId,
             resourceId,
-            remainingCachedMessagesCount,
             nowIso,
           );
-          recordThreadEpoch = true;
-          if (outcome.action === 'deleted') {
-            totalEvicted += outcome.deletedConversations;
-            totalRecents += outcome.recentItemsRemoved;
-            evictedThreadId = parentThreadId;
-          } else {
+          if (patchedStaleDetail) {
             affectedThreadId = parentThreadId;
           }
-        } else if (remainingCachedMessagesCount > 0) {
-          affectedThreadId = parentThreadId;
         } else {
-          const remainingSearchRow = await tx.getFirst<{ readonly count: number }>(
-            'SELECT COUNT(*) AS count FROM mail_search_items WHERE thread_id = ?',
+          // Record the thread epoch whenever `parentThreadId` resolves and isn't stale — even if
+          // no `mail_cached_conversations` row exists yet — so an older in-flight conversation
+          // fetch cannot later write back the deleted message into `detail_json`.
+          recordThreadEpoch = true;
+
+          const remainingRow = await tx.getFirst<{ readonly count: number }>(
+            'SELECT COUNT(*) AS count FROM mail_cached_messages WHERE thread_id = ?',
             [parentThreadId],
           );
-          if (Number(remainingSearchRow?.count ?? 0) > 0) {
+          const remainingCachedMessagesCount = Number(remainingRow?.count ?? 0);
+
+          const convRow = await tx.getFirst<CachedConversationPatchRow>(
+            `SELECT thread_id, account_id, primary_folder_id, folder_ids_json,
+                    latest_at_ms, summary_json, detail_json
+             FROM mail_cached_conversations
+             WHERE thread_id = ?`,
+            [parentThreadId],
+          );
+
+          if (convRow) {
+            const outcome = await patchOrDeleteParentConversationAfterMessageDeleteTx(
+              tx,
+              convRow,
+              resourceId,
+              deletedMessageFolderIds,
+              remainingCachedMessagesCount,
+              nowIso,
+            );
+            if (outcome.action === 'deleted') {
+              totalEvicted += outcome.deletedConversations;
+              totalRecents += outcome.recentItemsRemoved;
+              evictedThreadId = parentThreadId;
+            } else {
+              affectedThreadId = parentThreadId;
+            }
+          } else if (remainingCachedMessagesCount > 0) {
             affectedThreadId = parentThreadId;
           } else {
-            const recRes = await tx.run(
-              `DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?`,
+            const remainingSearchRow = await tx.getFirst<{ readonly count: number }>(
+              'SELECT COUNT(*) AS count FROM mail_search_items WHERE thread_id = ?',
               [parentThreadId],
             );
-            totalRecents += recRes.changes;
-            evictedThreadId = parentThreadId;
+            if (Number(remainingSearchRow?.count ?? 0) > 0) {
+              affectedThreadId = parentThreadId;
+            } else {
+              const recRes = await tx.run(
+                `DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?`,
+                [parentThreadId],
+              );
+              totalRecents += recRes.changes;
+              evictedThreadId = parentThreadId;
+            }
           }
         }
       }
@@ -664,21 +775,33 @@ export async function reconcileMailSyncChangeInTx(
       );
     }
 
-    const knownHandledThreads = new Set<string>([
-      ...evicted.deletedThreadIds,
-      ...evicted.survivingThreadIds,
-    ]);
+    const survivingSet = new Set<string>(evicted.survivingThreadIds);
+    const deletedConvSet = new Set<string>(evicted.deletedThreadIds);
     const extraCandidateThreads = folderMsgThreadRows
       .map((row) => row.thread_id.trim())
-      .filter((id) => id.length > 0 && !knownHandledThreads.has(id));
-    const newlyEmptiedThreads = await findEmptiedThreadIdsTx(tx, extraCandidateThreads);
+      .filter((id) => id.length > 0 && !deletedConvSet.has(id) && !survivingSet.has(id));
+
+    // Verify ALL non-surviving candidate threads (including `evicted.deletedThreadIds`,
+    // which may still have cached messages or search rows in another folder) before
+    // marking them completely evicted.
+    const allEvictionCandidates = dedupeMailIds([
+      ...evicted.deletedThreadIds,
+      ...extraCandidateThreads,
+    ]);
+    const trulyEmptiedThreads = await findEmptiedThreadIdsTx(tx, allEvictionCandidates);
+    const trulyEmptiedSet = new Set<string>(trulyEmptiedThreads);
+
+    // Threads whose single-folder conversation row was deleted by `evictMailByFolderTx`
+    // yet still have surviving message/search rows in another folder stay alive as affected.
+    const survivingDeletedConvThreads = evicted.deletedThreadIds.filter(
+      (id) => !trulyEmptiedSet.has(id),
+    );
+    const newlyEmptiedExtraThreads = extraCandidateThreads.filter((id) => trulyEmptiedSet.has(id));
 
     let totalRecents = evicted.recentItemsRemoved;
-    if (newlyEmptiedThreads.length > 0) {
-      totalRecents += await deleteRecentMailItemsByIdsTx(tx, newlyEmptiedThreads);
+    if (newlyEmptiedExtraThreads.length > 0) {
+      totalRecents += await deleteRecentMailItemsByIdsTx(tx, newlyEmptiedExtraThreads);
     }
-
-    const evictedThreadIds = dedupeMailIds([...evicted.deletedThreadIds, ...newlyEmptiedThreads]);
 
     // Fence ONLY the deleted folder ID (never expanding into per-message fences).
     if (!hasLaterLiveUpsert('mail', resourceId)) {
@@ -694,7 +817,10 @@ export async function reconcileMailSyncChangeInTx(
     return {
       evicted: evicted.deletedConversations + evicted.deletedMessages + evicted.searchDeleted,
       recentItemsRemoved: totalRecents,
-      ...(evictedThreadIds.length > 0 ? { mailEvictedThreadIds: evictedThreadIds } : {}),
+      ...(survivingDeletedConvThreads.length > 0
+        ? { mailAffectedThreadIds: survivingDeletedConvThreads }
+        : {}),
+      ...(trulyEmptiedThreads.length > 0 ? { mailEvictedThreadIds: trulyEmptiedThreads } : {}),
     };
   }
 

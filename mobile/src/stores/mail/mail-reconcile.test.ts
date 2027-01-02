@@ -1878,4 +1878,298 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
     expect(res.ok).toBe(true);
     expect(harness.core.fences.isIdFenced('mail', 'thr_restore', preToken)).toBe(false);
   });
+
+  // ---------------------------------------------------------------------------
+  // 6. Critic-review regressions (M1, M2, M3, M5, L2)
+  // ---------------------------------------------------------------------------
+
+  it('preserves a thread moved to Archive via list upsert instead of reverting folder links from stale detail.messages (critic M1) and decrements summary.message_count accurately (critic L2)', async () => {
+    const { harness, writer, coordinator } = await setup();
+
+    // Initial detail had messages in `fld_inbox` with summary `message_count: 5` (3 messages in detail).
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_moved_archive',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_inbox',
+        folderIds: ['fld_inbox'],
+        summary: { id: 'thr_moved_archive', message_count: 5 },
+        detail: {
+          id: 'thr_moved_archive',
+          message_count: 5,
+          messages: [
+            { id: 'msg_arch_1', folder_id: 'fld_inbox' },
+            { id: 'msg_arch_2', folder_id: 'fld_inbox' },
+            { id: 'msg_arch_3', folder_id: 'fld_inbox' },
+          ],
+        },
+      },
+    ]);
+    // Newer list write moved the conversation to `fld_archive` with `mergeFolderIds: false`,
+    // preserving the older `detail_json` that still says `fld_inbox`.
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_moved_archive',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_archive',
+        folderIds: ['fld_archive'],
+        mergeFolderIds: false,
+      },
+    ]);
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_arch_1',
+        threadId: 'thr_moved_archive',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: '2026-12-20T10:00:00.000Z',
+      },
+    ]);
+
+    const res = await coordinator.reconcileSyncChanges([
+      {
+        seq: 1,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_arch_1',
+        op: 'delete',
+      },
+    ]);
+    expect(res).toMatchObject({ ok: true, mailAffectedThreadIds: ['thr_moved_archive'] });
+
+    const conv = await harness.cache.withDatabase((db) =>
+      db.getFirst<{
+        readonly primary_folder_id: string;
+        readonly folder_ids_json: string;
+        readonly summary_json: string | null;
+        readonly detail_json: string | null;
+      }>(
+        `SELECT primary_folder_id, folder_ids_json, summary_json, detail_json
+         FROM mail_cached_conversations
+         WHERE thread_id = ?`,
+        ['thr_moved_archive'],
+      ),
+    );
+    expect(conv?.primary_folder_id).toBe('fld_archive');
+    expect(JSON.parse(conv?.folder_ids_json ?? '[]')).toEqual(['fld_archive']);
+    // Summary count dropped from 5 to 4 (NOT down to 2)!
+    expect(JSON.parse(conv?.summary_json ?? '{}')).toMatchObject({ message_count: 4 });
+    const detail = JSON.parse(conv?.detail_json ?? '{}') as {
+      readonly message_count?: number;
+      readonly messages?: readonly { readonly id: string }[];
+    };
+    expect(detail.message_count).toBe(4);
+    expect(detail.messages?.map((m) => m.id)).toEqual(['msg_arch_2', 'msg_arch_3']);
+
+    const folderLinks = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly folder_id: string }>(
+        'SELECT folder_id FROM mail_cached_conversation_folders WHERE thread_id = ?',
+        ['thr_moved_archive'],
+      ),
+    );
+    expect(folderLinks).toEqual([{ folder_id: 'fld_archive' }]);
+  });
+
+  it('strips deleted message from stale detail_json and emits mailAffectedThreadIds even after a newer summary-only list upsert advanced the thread epoch (critic M2)', async () => {
+    const { harness, writer, coordinator } = await setup();
+
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_list_race',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_inbox',
+        folderIds: ['fld_inbox'],
+        summary: { id: 'thr_list_race', message_count: 2 },
+        detail: {
+          id: 'thr_list_race',
+          views: ['vip'],
+          messages: [
+            { id: 'msg_lr_del', folder_id: 'fld_inbox' },
+            { id: 'msg_lr_keep', folder_id: 'fld_inbox' },
+          ],
+        },
+      },
+    ]);
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_lr_del',
+        threadId: 'thr_list_race',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: '2026-12-20T10:00:00.000Z',
+      },
+    ]);
+
+    const changes: readonly StoreSyncChange[] = [
+      {
+        seq: 1,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_lr_del',
+        op: 'delete',
+      },
+    ];
+    const tombstoneMark = coordinator.markSyncTombstones(changes);
+
+    // Newer summary-only list upsert commits after `markSyncTombstones`, updating summary_json
+    // to `message_count: 1` and advancing thread epoch while retaining the old `detail_json`.
+    const postMarkToken = harness.core.fences.captureFetchToken();
+    await writer.upsertConversations(
+      [
+        {
+          threadId: 'thr_list_race',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          summary: { id: 'thr_list_race', message_count: 1, latest_message_id: 'msg_lr_keep' },
+        },
+      ],
+      { writeToken: postMarkToken },
+    );
+
+    const res = await coordinator.reconcileSyncChanges(changes, { tombstoneMark });
+    expect(res).toMatchObject({
+      ok: true,
+      mailAffectedThreadIds: ['thr_list_race'],
+    });
+
+    const conv = await harness.cache.withDatabase((db) =>
+      db.getFirst<{ readonly summary_json: string | null; readonly detail_json: string | null }>(
+        'SELECT summary_json, detail_json FROM mail_cached_conversations WHERE thread_id = ?',
+        ['thr_list_race'],
+      ),
+    );
+    expect(conv).not.toBeNull();
+    // Fresh summary_json from the newer list write stays intact (NOT decremented to 0!).
+    expect(JSON.parse(conv?.summary_json ?? '{}')).toEqual({
+      id: 'thr_list_race',
+      message_count: 1,
+      latest_message_id: 'msg_lr_keep',
+    });
+    // Stale detail_json had `msg_lr_del` stripped and stale `views` removed!
+    const detail = JSON.parse(conv?.detail_json ?? '{}') as Record<string, unknown>;
+    expect(detail.views).toBeUndefined();
+    expect(detail.messages).toEqual([{ id: 'msg_lr_keep', folder_id: 'fld_inbox' }]);
+  });
+
+  it('records thread write epoch on mail_message delete even when no mail_cached_conversations row exists yet so older in-flight conversation fetches cannot resurrect the deleted message (critic M3)', async () => {
+    const { harness, writer, coordinator } = await setup();
+
+    // Seed message rows ONLY (no `mail_cached_conversations` row).
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_no_conv_1',
+        threadId: 'thr_no_conv',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: '2026-12-20T10:00:00.000Z',
+      },
+      {
+        messageId: 'msg_no_conv_2',
+        threadId: 'thr_no_conv',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: '2026-12-20T10:01:00.000Z',
+      },
+    ]);
+
+    const preDeleteToken = harness.core.fences.captureFetchToken();
+
+    const res = await coordinator.reconcileSyncChanges([
+      {
+        seq: 1,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_no_conv_1',
+        op: 'delete',
+      },
+    ]);
+    expect(res).toMatchObject({ ok: true, mailAffectedThreadIds: ['thr_no_conv'] });
+
+    // An older in-flight conversation fetch (`preDeleteToken`) MUST be rejected by thread write epoch!
+    const staleConvWrite = await writer.upsertConversations(
+      [
+        {
+          threadId: 'thr_no_conv',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          detail: {
+            id: 'thr_no_conv',
+            messages: [
+              { id: 'msg_no_conv_1', folder_id: 'fld_inbox' },
+              { id: 'msg_no_conv_2', folder_id: 'fld_inbox' },
+            ],
+          },
+        },
+      ],
+      { writeToken: preDeleteToken },
+    );
+    expect(staleConvWrite).toMatchObject({ ok: true, writtenCount: 0, skippedStaleCount: 1 });
+  });
+
+  it('keeps a thread with surviving cached messages in another folder out of mailEvictedThreadIds and returns it in mailAffectedThreadIds when its only linked folder is deleted (critic M5)', async () => {
+    const { harness, writer, coordinator } = await setup({ defaultChunkSize: 1 });
+
+    // Conversation is linked ONLY to `fld_f`, yet has cached messages in both `fld_f` and `fld_g`.
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_cross_fg',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_f',
+        folderIds: ['fld_f'],
+        detail: {
+          id: 'thr_cross_fg',
+          messages: [
+            { id: 'msg_f1', folder_id: 'fld_f' },
+            { id: 'msg_f2', folder_id: 'fld_f' },
+            { id: 'msg_g1', folder_id: 'fld_g' },
+          ],
+        },
+      },
+    ]);
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_f1',
+        threadId: 'thr_cross_fg',
+        accountId: 'acc_1',
+        folderId: 'fld_f',
+        dateIso: '2026-12-20T10:00:00.000Z',
+      },
+      {
+        messageId: 'msg_f2',
+        threadId: 'thr_cross_fg',
+        accountId: 'acc_1',
+        folderId: 'fld_f',
+        dateIso: '2026-12-20T10:01:00.000Z',
+      },
+      {
+        messageId: 'msg_g1',
+        threadId: 'thr_cross_fg',
+        accountId: 'acc_1',
+        folderId: 'fld_g',
+        dateIso: '2026-12-20T10:02:00.000Z',
+      },
+    ]);
+
+    const res = await coordinator.reconcileSyncChanges([
+      { seq: 1, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_f1', op: 'delete' },
+      { seq: 2, pillar: 'mail', resource_type: 'mail_folder', resource_id: 'fld_f', op: 'delete' },
+    ]);
+
+    expect(res).toMatchObject({
+      ok: true,
+      chunksCommitted: 2,
+      // `msg_g1` survived in `fld_g`, so `thr_cross_fg` MUST NOT be subtracted from `mailAffectedThreadIds`!
+      mailAffectedThreadIds: ['thr_cross_fg'],
+    });
+
+    const survivingMsg = await harness.cache.withDatabase((db) =>
+      db.getFirst<{ readonly message_id: string }>(
+        'SELECT message_id FROM mail_cached_messages WHERE message_id = ?',
+        ['msg_g1'],
+      ),
+    );
+    expect(survivingMsg?.message_id).toBe('msg_g1');
+  });
 });
