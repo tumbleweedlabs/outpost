@@ -2,15 +2,21 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { getQuerySeq, recordQuerySeqValue } from '@outpost/api-client';
+import { createOutpostClient, getQuerySeq, recordQuerySeqValue } from '@outpost/api-client';
 import { QueryClient, hashKey } from '@tanstack/react-query';
 
+import { createStoreCoreBundle, createSyncReconcileCoordinator } from '../stores/core';
+import { createDriveReadThroughStore } from '../stores/drive';
+import { createMailReadThroughStore } from '../stores/mail';
+import { createNotesReadThroughStore } from '../stores/notes';
 import {
   CACHE_SCHEMA_VERSION,
   DEFAULT_FTS_WRITE_CHUNK_SIZE,
   openCacheDatabase,
   serializeCacheFtsWrite,
+  type CacheStore,
 } from './cache-db';
+import { createDiskFullGuard } from './disk-full';
 import { createNodeSqliteDriver, createNodeStorageFilesystem } from './node-sqlite-adapter';
 import type { StorageRootPaths } from './paths';
 import {
@@ -18,17 +24,68 @@ import {
   hydrateQueryClientFromCache,
   persistQueryToCache,
 } from './query-persistence';
-import {
-  evictOfflineNotes,
-  getOfflineNoteText,
-  reconcileSearchIndexForSyncChanges,
-  touchOfflineNoteOpened,
-  upsertDriveSearchItems,
-  upsertMailSearchItems,
-  upsertNotesOfflineText,
-} from './search-index';
 import { openMobileStorage } from './storage';
 import type { SqliteDatabase, SqliteDatabaseDriver } from './types';
+
+function createCacheDbTestStores(cache: CacheStore) {
+  const apiClient = createOutpostClient({
+    baseUrl: 'https://outpost.example.test',
+    auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+  });
+  const teardowns: (() => void | Promise<void>)[] = [];
+  const core = createStoreCoreBundle({
+    storage: { cache, durable: null },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    registerSessionTeardown: (fn) => {
+      teardowns.push(fn);
+      return () => {
+        const idx = teardowns.indexOf(fn);
+        if (idx >= 0) {
+          teardowns.splice(idx, 1);
+        }
+      };
+    },
+  });
+  const notesStore = createNotesReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  const mailStore = createMailReadThroughStore({
+    core,
+    userId: 'usr_cache_db_test',
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  const driveStore = createDriveReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  const coordinator = createSyncReconcileCoordinator({
+    cache: core.cache,
+    queue: core.queue,
+    fences: core.fences,
+    storeDelegates: {
+      mail: mailStore.reconcileSyncChanges,
+      drive: driveStore.reconcileSyncChanges,
+      notes: notesStore.reconcileSyncChanges,
+    },
+  });
+  return {
+    core,
+    notesStore,
+    mailStore,
+    driveStore,
+    coordinator,
+    dispose: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn()).catch(() => undefined);
+      }
+      await core.queue.drain();
+    },
+  };
+}
 
 describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () => {
   let tempDir: string;
@@ -618,6 +675,8 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
     };
 
     const { store } = await openCacheDatabase({ dbPath: cachePath, driver: instrumentedDriver });
+    const { notesStore, mailStore, driveStore, coordinator, dispose } =
+      createCacheDbTestStores(store);
     try {
       await store.setValue('ui.selected', { noteId: 'note_0' });
       const initialTxCount = txCount;
@@ -645,55 +704,67 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       pauseFirstTx = true;
 
       // Fire a burst of concurrent FTS5 writes across Notes, Mail, Drive, and sync reconciliation.
-      const notesWrite = upsertNotesOfflineText(store, bulkNotes).then(() => {
-        order.push('notes-write-done');
-      });
-      const mailWrite = upsertMailSearchItems(store, [
-        {
-          messageId: 'msg_1',
-          threadId: 'thr_1',
-          accountId: 'acc_1',
-          folderId: 'INBOX',
-          subject: 'Catch-up burst',
-          senderName: 'Maya',
-          senderAddress: 'maya@example.test',
-          snippet: 'Hello world',
-          date: '2026-12-20T01:00:00.000Z',
-          isRead: false,
-          isStarred: false,
-          hasAttachments: false,
-        },
-      ]).then(() => {
-        order.push('mail-write-done');
-      });
-      const driveWrite = upsertDriveSearchItems(store, [
-        {
-          itemId: 'drv_1',
-          parentId: null,
-          kind: 'file',
-          name: 'report.pdf',
-          path: 'report.pdf',
-          extension: 'pdf',
-          mediaType: 'application/pdf',
-          sizeBytes: 100,
-          starred: false,
-          hidden: false,
-          tags: [],
-          modifiedAt: '2026-12-20T01:00:00.000Z',
-        },
-      ]).then(() => {
-        order.push('drive-write-done');
-      });
-      const reconcileWrite = reconcileSearchIndexForSyncChanges(store, [
-        {
-          pillar: 'mail',
-          resource_type: 'mail_message',
-          resource_id: 'msg_missing',
-          op: 'delete',
-        },
-      ]).then(() => {
-        order.push('reconcile-done');
-      });
+      const notesWrite = notesStore
+        .upsertOfflineNotes(bulkNotes, { priority: 'background' })
+        .then(() => {
+          order.push('notes-write-done');
+        });
+      const mailWrite = mailStore
+        .upsertSearchItems(
+          [
+            {
+              messageId: 'msg_1',
+              threadId: 'thr_1',
+              accountId: 'acc_1',
+              folderId: 'INBOX',
+              subject: 'Catch-up burst',
+              senderName: 'Maya',
+              senderAddress: 'maya@example.test',
+              snippet: 'Hello world',
+              date: '2026-12-20T01:00:00.000Z',
+              isRead: false,
+              isStarred: false,
+              hasAttachments: false,
+            },
+          ],
+          { priority: 'background' },
+        )
+        .then(() => {
+          order.push('mail-write-done');
+        });
+      const driveWrite = driveStore
+        .upsertCachedItems(
+          [
+            {
+              id: 'drv_1',
+              kind: 'file',
+              name: 'report.pdf',
+              path: 'report.pdf',
+              mime_type: 'application/pdf',
+              size_bytes: 100,
+              starred: false,
+              hidden: false,
+              tags: [],
+              modified_at: '2026-12-20T01:00:00.000Z',
+            },
+          ],
+          { priority: 'background' },
+        )
+        .then(() => {
+          order.push('drive-write-done');
+        });
+      const reconcileWrite = coordinator
+        .reconcileSyncChanges([
+          {
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_missing',
+            op: 'delete',
+          },
+        ])
+        .then(() => {
+          order.push('reconcile-done');
+        });
 
       // Wait until chunk 1 of the Notes FTS5 write holds the transaction.
       await firstTxStarted;
@@ -721,7 +792,7 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       expect(order.indexOf('fg-read-done')).toBeLessThan(order.indexOf('drive-write-done'));
 
       // Verify all 60 notes were committed cleanly.
-      const lastNote = await getOfflineNoteText(store, 'note_59');
+      const lastNote = await notesStore.readNote('note_59');
       expect(lastNote?.title).toBe('Note 59');
 
       // Direct serializeCacheFtsWrite helper also enforces strict FIFO serialization.
@@ -745,6 +816,7 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       await Promise.all([a, b]);
       expect(seq).toEqual(['a:start', 'a:end', 'b:start', 'b:end']);
     } finally {
+      await dispose();
       await store.close();
     }
   });
@@ -851,7 +923,7 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
     }
   });
 
-  it('serializes evictOfflineNotes with chunked upsertNotesOfflineText so a trashed note is never resurrected by a later chunk', async () => {
+  it('serializes evictNotes with chunked upsertOfflineNotes so a trashed note is never resurrected by a later chunk', async () => {
     const baseDriver = createNodeSqliteDriver();
     const cachePath = path.join(tempDir, 'evict-order-cache.db');
 
@@ -892,6 +964,7 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
     };
 
     const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
+    const { notesStore, dispose } = createCacheDbTestStores(store);
     try {
       // 40 notes => chunk 1 writes notes 0..24, chunk 2 writes notes 25..39 (including note_35).
       const bulkNotes = Array.from({ length: 40 }, (_, idx) => ({
@@ -912,19 +985,20 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       }));
 
       pauseFirstTx = true;
-      const bulkWrite = upsertNotesOfflineText(store, bulkNotes);
+      const bulkWrite = notesStore.upsertOfflineNotes(bulkNotes, { priority: 'background' });
       await firstStarted;
 
       // User trashes note_35 (which is in chunk 2!) while chunk 1 is still in progress.
-      const evictPromise = evictOfflineNotes(store, ['note_35']);
+      const evictPromise = notesStore.evictNotes(['note_35']);
       releaseFirst();
 
       await Promise.all([bulkWrite, evictPromise]);
 
-      // note_35 MUST stay evicted — chunk 2 must NOT resurrect it after evictOfflineNotes ran!
-      expect(await getOfflineNoteText(store, 'note_35')).toBeNull();
-      expect((await getOfflineNoteText(store, 'note_34'))?.title).toBe('Note 34');
+      // note_35 MUST stay evicted — chunk 2 must NOT resurrect it after evictNotes ran!
+      expect(await notesStore.readNote('note_35')).toBeNull();
+      expect((await notesStore.readNote('note_34'))?.title).toBe('Note 34');
     } finally {
+      await dispose();
       await store.close();
     }
   });
@@ -1158,55 +1232,59 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       // Verify `last_opened_ms` column exists on `notes_offline_text`, persists across
       // re-upserts, and governs LRU eviction (never-opened oldest-modified first, then
       // least-recently-opened first).
-      await upsertNotesOfflineText(v6.cache, [
-        {
-          noteId: 'nte_old_opened',
-          title: 'Old Opened',
-          name: 'old-opened.md',
-          path: 'Notes/old-opened.md',
-          content: 'a'.repeat(100),
-          modifiedAt: '2026-01-01T00:00:00.000Z',
-        },
-        {
-          noteId: 'nte_mid_never',
-          title: 'Mid Never',
-          name: 'mid-never.md',
-          path: 'Notes/mid-never.md',
-          content: 'b'.repeat(100),
-          modifiedAt: '2026-06-01T00:00:00.000Z',
-        },
-        {
-          noteId: 'nte_new_opened_earlier',
-          title: 'New Opened Earlier',
-          name: 'new-opened-earlier.md',
-          path: 'Notes/new-opened-earlier.md',
-          content: 'c'.repeat(100),
-          modifiedAt: '2026-12-01T00:00:00.000Z',
-        },
-      ]);
+      const { notesStore, dispose } = createCacheDbTestStores(v6.cache);
+      try {
+        await notesStore.upsertOfflineNotes([
+          {
+            noteId: 'nte_old_opened',
+            title: 'Old Opened',
+            name: 'old-opened.md',
+            path: 'Notes/old-opened.md',
+            content: 'a'.repeat(100),
+            modifiedAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            noteId: 'nte_mid_never',
+            title: 'Mid Never',
+            name: 'mid-never.md',
+            path: 'Notes/mid-never.md',
+            content: 'b'.repeat(100),
+            modifiedAt: '2026-06-01T00:00:00.000Z',
+          },
+          {
+            noteId: 'nte_new_opened_earlier',
+            title: 'New Opened Earlier',
+            name: 'new-opened-earlier.md',
+            path: 'Notes/new-opened-earlier.md',
+            content: 'c'.repeat(100),
+            modifiedAt: '2026-12-01T00:00:00.000Z',
+          },
+        ]);
 
-      expect(await touchOfflineNoteOpened(v6.cache, 'nte_old_opened', 2_000)).toBe(true);
-      expect(await touchOfflineNoteOpened(v6.cache, 'nte_new_opened_earlier', 1_000)).toBe(true);
-      expect(await touchOfflineNoteOpened(v6.cache, 'nte_missing', 3_000)).toBe(false);
+        expect(await notesStore.touchNoteOpened('nte_old_opened', 2_000)).toBe(true);
+        expect(await notesStore.touchNoteOpened('nte_new_opened_earlier', 1_000)).toBe(true);
+        expect(await notesStore.touchNoteOpened('nte_missing', 3_000)).toBe(false);
 
-      // Re-upserting without lastOpenedMs preserves existing last_opened_ms.
-      await upsertNotesOfflineText(v6.cache, [
-        {
+        // Re-upserting without lastOpenedMs preserves existing last_opened_ms.
+        const updatedOldOpened = {
           noteId: 'nte_old_opened',
           title: 'Old Opened Updated',
           name: 'old-opened.md',
           path: 'Notes/old-opened.md',
           content: 'a'.repeat(100),
           modifiedAt: '2026-01-02T00:00:00.000Z',
-        },
-      ]);
-      expect((await getOfflineNoteText(v6.cache, 'nte_old_opened'))?.lastOpenedMs).toBe(2_000);
+        };
+        await notesStore.upsertOfflineNotes([updatedOldOpened]);
+        expect((await notesStore.readNote('nte_old_opened'))?.lastOpenedMs).toBe(2_000);
 
-      // Evicting to 100 bytes drops never-opened first (`nte_mid_never`), then least-recently-opened
-      // (`nte_new_opened_earlier`), protecting the most recently opened note (`nte_old_opened`).
-      const evicted = await upsertNotesOfflineText(v6.cache, [], { maxBytes: 100 });
-      expect(evicted.evictedIds).toEqual(['nte_mid_never', 'nte_new_opened_earlier']);
-      expect(await getOfflineNoteText(v6.cache, 'nte_old_opened')).not.toBeNull();
+        // Evicting to 100 bytes drops never-opened first (`nte_mid_never`), then least-recently-opened
+        // (`nte_new_opened_earlier`), protecting the most recently opened note (`nte_old_opened`).
+        const evicted = await notesStore.upsertOfflineNotes([updatedOldOpened], { maxBytes: 100 });
+        expect(evicted.evictedIds).toEqual(['nte_mid_never', 'nte_new_opened_earlier']);
+        expect(await notesStore.readNote('nte_old_opened')).not.toBeNull();
+      } finally {
+        await dispose();
+      }
     } finally {
       await v6.close();
     }

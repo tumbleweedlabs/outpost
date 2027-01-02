@@ -21,6 +21,7 @@ import { createCalendarReadThroughStore, type CalendarReadThroughStore } from '.
 import { createContactsReadThroughStore, type ContactsReadThroughStore } from '../contacts';
 import { createStoreCoreBundle } from '../core';
 import { createDriveReadThroughStore, type DriveReadThroughStore } from '../drive';
+import { createMailReadThroughStore, type MailReadThroughStore } from '../mail';
 import { createNotesReadThroughStore, type NotesReadThroughStore } from '../notes';
 import { createTasksReadThroughStore, type TasksReadThroughStore } from '../tasks';
 import { buildTaskFts5MatchQuery } from './fts-queries';
@@ -30,76 +31,6 @@ import {
   DEFAULT_OFFLINE_SEARCH_LIMIT,
   type OfflineSearchStore,
 } from './index';
-
-interface SeedMailSearchItem {
-  readonly messageId: string;
-  readonly threadId: string;
-  readonly accountId: string;
-  readonly folderId: string;
-  readonly subject: string;
-  readonly senderName?: string;
-  readonly senderAddress?: string;
-  readonly snippet?: string;
-  readonly date: string;
-  readonly isRead: boolean;
-  readonly isStarred: boolean;
-  readonly hasAttachments: boolean;
-}
-
-/**
- * Local SQLite test helper populating `mail_search_items` (and `mail_search_fts`
- * via schema triggers) without depending on legacy `storage/search-index`.
- * Replaced by `stores.mail` in #1793 once `stores.mail` lands.
- */
-async function seedMailSearchItems(
-  cache: CacheStore,
-  items: readonly SeedMailSearchItem[],
-  now = '2026-12-20T00:00:00.000Z',
-): Promise<void> {
-  await cache.withTransaction(async (tx) => {
-    for (const item of items) {
-      const parsedMs = item.date ? Date.parse(item.date) : 0;
-      const dateMs = Number.isFinite(parsedMs) ? parsedMs : 0;
-      await tx.run(
-        `INSERT INTO mail_search_items (
-          message_id, thread_id, account_id, folder_id,
-          subject, sender_name, sender_address, snippet,
-          date_iso, date_ms, is_read, is_starred, has_attachments, indexed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(message_id) DO UPDATE SET
-          thread_id = excluded.thread_id,
-          account_id = excluded.account_id,
-          folder_id = excluded.folder_id,
-          subject = excluded.subject,
-          sender_name = excluded.sender_name,
-          sender_address = excluded.sender_address,
-          snippet = excluded.snippet,
-          date_iso = excluded.date_iso,
-          date_ms = excluded.date_ms,
-          is_read = excluded.is_read,
-          is_starred = excluded.is_starred,
-          has_attachments = excluded.has_attachments,
-          indexed_at = excluded.indexed_at`,
-        [
-          item.messageId,
-          item.threadId,
-          item.accountId,
-          item.folderId,
-          item.subject,
-          item.senderName ?? '',
-          item.senderAddress ?? '',
-          item.snippet ?? '',
-          item.date,
-          dateMs,
-          item.isRead ? 1 : 0,
-          item.isStarred ? 1 : 0,
-          item.hasAttachments ? 1 : 0,
-          now,
-        ],
-      );
-    }
-  });
-}
 
 function makeCalendarDoc(
   overrides: Partial<CalendarEventDocument> & {
@@ -166,6 +97,7 @@ describe('OfflineSearchStore (stores.search)', () => {
     readonly calendarStore: CalendarReadThroughStore;
     readonly contactsStore: ContactsReadThroughStore;
     readonly driveStore: DriveReadThroughStore;
+    readonly mailStore: MailReadThroughStore;
     readonly notesStore: NotesReadThroughStore;
     readonly tasksStore: TasksReadThroughStore;
     readonly dispose: () => Promise<void>;
@@ -206,6 +138,12 @@ describe('OfflineSearchStore (stores.search)', () => {
       apiClient,
       backgroundApiClient: apiClient,
     });
+    const mailStore = createMailReadThroughStore({
+      core,
+      userId: 'usr_search_test',
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
     const notesStore = createNotesReadThroughStore({
       core,
       apiClient,
@@ -222,6 +160,7 @@ describe('OfflineSearchStore (stores.search)', () => {
       calendarStore,
       contactsStore,
       driveStore,
+      mailStore,
       notesStore,
       tasksStore,
       dispose: async () => {
@@ -273,13 +212,14 @@ describe('OfflineSearchStore (stores.search)', () => {
         calendarStore,
         contactsStore,
         driveStore,
+        mailStore,
         notesStore,
         tasksStore,
         dispose,
       } = await openTestCache();
 
       try {
-        await seedMailSearchItems(cache, [
+        await mailStore.upsertSearchItems([
           {
             messageId: 'msg_1',
             threadId: 'thr_1',
@@ -422,7 +362,7 @@ describe('OfflineSearchStore (stores.search)', () => {
       const workspaceB = await openTestCache('cache-b.db');
 
       try {
-        await seedMailSearchItems(workspaceA.cache, [
+        await workspaceA.mailStore.upsertSearchItems([
           {
             messageId: 'msg_a',
             threadId: 'thr_a',
@@ -437,7 +377,7 @@ describe('OfflineSearchStore (stores.search)', () => {
             hasAttachments: false,
           },
         ]);
-        await seedMailSearchItems(workspaceB.cache, [
+        await workspaceB.mailStore.upsertSearchItems([
           {
             messageId: 'msg_b',
             threadId: 'thr_b',
@@ -520,10 +460,10 @@ describe('OfflineSearchStore (stores.search)', () => {
 
   describe('searchMail', () => {
     it('supports diacritic-folded queries, BM25 ranking, snippet FTS5, filter-only queries, limit clamping, and operator-safe queries', async () => {
-      const { cache, searchStore, dispose } = await openTestCache();
+      const { mailStore, searchStore, dispose } = await openTestCache();
 
       try {
-        await seedMailSearchItems(cache, [
+        await mailStore.upsertSearchItems([
           {
             messageId: 'msg_cafe',
             threadId: 'thr_cafe',
@@ -674,7 +614,7 @@ describe('OfflineSearchStore (stores.search)', () => {
         expect(await searchStore.searchMail('NOT (OR) "café"* : ^')).toEqual([]);
 
         // Updating snippet & subject reindexes FTS5 tokens cleanly via triggers
-        await seedMailSearchItems(cache, [
+        await mailStore.upsertSearchItems([
           {
             messageId: 'msg_boat',
             threadId: 'thr_boat',
@@ -2007,18 +1947,18 @@ describe('OfflineSearchStore (stores.search)', () => {
   describe('searchUnified', () => {
     it('queries all six FTS5 tables in scope=all, honors every single-App scope, per-App limits, and filter-only queries', async () => {
       const {
-        cache,
         searchStore,
         calendarStore,
         contactsStore,
         driveStore,
+        mailStore,
         notesStore,
         tasksStore,
         dispose,
       } = await openTestCache();
 
       try {
-        await seedMailSearchItems(cache, [
+        await mailStore.upsertSearchItems([
           {
             messageId: 'm_1',
             threadId: 't_1',

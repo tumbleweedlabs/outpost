@@ -25,9 +25,6 @@ import {
   createDiskFullGuard,
   openCacheDatabase,
   serializeCacheFtsWrite,
-  upsertCalendarSearchItems,
-  upsertDriveSearchItems,
-  upsertTaskSearchItems,
   type CacheStore,
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
@@ -769,23 +766,24 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
 
       // 5) Offline Task cached in cache.db FTS5 -> renders cached copy + cached banner; uncached -> "Can't open this offline"
       offlineFlag = true;
-      await upsertTaskSearchItems(openedCache.store, [
-        {
-          taskId: 'tsk_cached_offline',
-          taskNumber: 90,
-          ref: 'T-90',
-          columnId: 'col_inbox',
-          columnName: 'Inbox',
-          title: 'Offline Cached Task',
-          description: 'Available offline',
-          priority: 'high',
-          tags: [],
-          hasRecurrence: false,
-          isBlocked: false,
-          etag: '"c90"',
-          updatedAt: '2026-12-19T10:00:00Z',
-        },
-      ]);
+      await tasksStore.ingestSearchHits(
+        [
+          {
+            taskId: 'tsk_cached_offline',
+            taskNumber: 90,
+            ref: 'T-90',
+            columnId: 'col_inbox',
+            columnName: 'Inbox',
+            title: 'Offline Cached Task',
+            description: 'Available offline',
+            priority: 'high',
+            tags: [],
+            hasRecurrence: false,
+            isBlocked: false,
+          },
+        ],
+        { fenceToken: tasksStore.captureFenceToken() },
+      );
 
       await act(async () => {
         openInAppLink('outpost-item://task/T-90', { label: 'Offline Cached Task' });
@@ -2761,81 +2759,6 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       dbPath: path.join(dir, 'cache.db'),
     });
 
-    // Seed all 4 items in cache.db.
-    await upsertCalendarSearchItems(opened.store, [
-      {
-        eventId: 'evt_warm_1',
-        calendarId: 'cal_work',
-        calendarName: 'Work',
-        summary: 'Cached Event Title',
-        location: '',
-        description: '',
-        attendees: [],
-        start: '2026-12-20T10:00:00Z',
-        end: '2026-12-20T11:00:00Z',
-        wallStart: '2026-12-20T10:00:00',
-        wallEnd: '2026-12-20T11:00:00',
-        timezone: 'UTC',
-        allDay: false,
-        recurring: false,
-        etag: '"e1"',
-      },
-    ]);
-    await upsertTaskSearchItems(opened.store, [
-      {
-        taskId: 'tsk_warm_1',
-        taskNumber: 77,
-        ref: 'T-77',
-        columnId: 'col_inbox',
-        columnName: 'Inbox',
-        title: 'Cached Task Title',
-        description: '',
-        priority: 'medium',
-        tags: [],
-        hasRecurrence: false,
-        isBlocked: false,
-        etag: '"t77"',
-        updatedAt: '2026-12-20T09:00:00Z',
-      },
-    ]);
-    const { notesStore: warmNotesStore, drain: drainNotesStore } = createTestNotesStore(
-      opened.store,
-      {} as OutpostApiClient,
-    );
-    await warmNotesStore.upsertOfflineNotes([
-      {
-        noteId: 'nte_warm_1',
-        title: 'Cached Note Title',
-        name: 'Cached Note.md',
-        path: '/Notes/Cached Note.md',
-        relPath: 'Notes/Cached Note.md',
-        parentId: 'fld_notes',
-        noteFolderId: 'fld_notes',
-        inNoteFolder: true,
-        pinned: false,
-        tags: [],
-        content: '# Cached Note Title',
-        etag: '"n1"',
-        modifiedAt: '2026-12-20T09:00:00Z',
-      },
-    ]);
-    await upsertDriveSearchItems(opened.store, [
-      {
-        itemId: 'drv_warm_1',
-        parentId: null,
-        kind: 'file',
-        name: 'Cached Spec.pdf',
-        path: '/Cached Spec.pdf',
-        mediaType: 'application/pdf',
-        sizeBytes: 1024,
-        starred: false,
-        hidden: false,
-        tags: [],
-        modifiedAt: '2026-12-20T09:00:00Z',
-        etag: '"d1"',
-      },
-    ]);
-
     // Hold each live server response on a deferred gate so we prove frame-1 paint happens BEFORE network resolves.
     let releaseEvent!: () => void;
     let releaseTask!: () => void;
@@ -2943,6 +2866,10 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       ),
     } as unknown as OutpostApiClient;
 
+    const { notesStore: warmNotesStore, drain: drainNotesStore } = createTestNotesStore(
+      opened.store,
+      fakeApiClient,
+    );
     const { tasksStore, drain: drainTasksStore } = createTestTasksStore(
       opened.store,
       fakeApiClient,
@@ -2955,6 +2882,88 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       opened.store,
       fakeApiClient,
     );
+
+    // Seed all 4 items in cache.db via their read-through stores.
+    await calendarStore.upsertCachedEventDocuments(
+      [
+        {
+          id: 'evt_warm_1',
+          calendar_id: 'cal_work',
+          summary: 'Cached Event Title',
+          location: '',
+          description: '',
+          attendees: null,
+          start: '2026-12-20T10:00:00Z',
+          end: '2026-12-20T11:00:00Z',
+          wall_start: '2026-12-20T10:00:00',
+          wall_end: '2026-12-20T11:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"e1"',
+          icalendar: '',
+          alarm_offsets: null,
+          other_alarms: 0,
+          can_counter: false,
+        },
+      ],
+      { calendarNameById: { cal_work: 'Work' } },
+    );
+    await tasksStore.upsertCachedTasks(
+      [
+        {
+          id: 'tsk_warm_1',
+          task_number: 77,
+          ref: 'T-77',
+          column_id: 'col_inbox',
+          title: 'Cached Task Title',
+          description: '',
+          priority: 'medium',
+          position: '1',
+          has_recurrence: false,
+          is_blocked: false,
+          tags: [],
+          created_at: '2026-12-20T00:00:00Z',
+          updated_at: '2026-12-20T09:00:00Z',
+          version: 1,
+          etag: '"t77"',
+        },
+      ],
+      { stageMetaById: { col_inbox: { name: 'Inbox' } } },
+    );
+    await warmNotesStore.upsertOfflineNotes([
+      {
+        noteId: 'nte_warm_1',
+        title: 'Cached Note Title',
+        name: 'Cached Note.md',
+        path: '/Notes/Cached Note.md',
+        relPath: 'Notes/Cached Note.md',
+        parentId: 'fld_notes',
+        noteFolderId: 'fld_notes',
+        inNoteFolder: true,
+        pinned: false,
+        tags: [],
+        content: '# Cached Note Title',
+        etag: '"n1"',
+        modifiedAt: '2026-12-20T09:00:00Z',
+      },
+    ]);
+    await driveStore.upsertCachedItems([
+      {
+        id: 'drv_warm_1',
+        kind: 'file',
+        name: 'Cached Spec.pdf',
+        path: '/Cached Spec.pdf',
+        mime_type: 'application/pdf',
+        size_bytes: 1024,
+        starred: false,
+        hidden: false,
+        tags: [],
+        modified_at: '2026-12-20T09:00:00Z',
+        write_etag: '"d1"',
+      },
+    ]);
     const unregisterWave2 = registerLazyWave2OverlayRenderers({
       loadCalendarEventDetailPane: async () => ({
         default: ({ eventDocument }) => (
