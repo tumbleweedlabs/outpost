@@ -204,15 +204,28 @@ type triageSession struct {
 	acct   sqlcgen.GetMailAccountForSyncRow
 }
 
-// openTriageSession waits for the account's command connection, then
-// connects and logs in to one Mail Account. The returned context carries the
-// job's time budget, which starts once the connection is ours, so a long
-// sync ahead in the queue never uses it up; use it for the session's work.
-// closeFn logs out and gives the connection back. It returns a nil session
-// when the account or its User is gone, so the job has nothing left to do.
+// openTriageSession waits for the account's command connection at
+// BackgroundSync priority, then connects and logs in to one Mail Account. The
+// returned context carries the job's time budget, which starts once the
+// connection is ours, so a long sync ahead in the queue never uses it up; use
+// it for the session's work. closeFn logs out and gives the connection back.
+// It returns a nil session when the account or its User is gone, so the job
+// has nothing left to do.
 func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID string) (_ *triageSession, _ context.Context, closeFn func(), err error) {
+	return s.openTriageSessionWithPriority(ctx, workspaceID, accountID, commandSlotPriorityBackgroundSync)
+}
+
+// openInteractiveTriageSession is openTriageSession at Interactive priority,
+// for synchronous user-facing folder operations (CreateFolder, RenameFolder,
+// DeleteFolder, reparent, ensureSnoozedFolder) that must preempt background
+// sync instead of waiting behind it.
+func (s *Service) openInteractiveTriageSession(ctx context.Context, workspaceID, accountID string) (_ *triageSession, _ context.Context, closeFn func(), err error) {
+	return s.openTriageSessionWithPriority(ctx, workspaceID, accountID, commandSlotPriorityInteractive)
+}
+
+func (s *Service) openTriageSessionWithPriority(ctx context.Context, workspaceID, accountID string, priority commandSlotPriority) (_ *triageSession, _ context.Context, closeFn func(), err error) {
 	opCtx, stopOp := s.trackAccountOp(ctx, workspaceID, accountID)
-	releaseSlot, err := s.acquireCommandSlot(opCtx, accountID)
+	releaseSlot, err := s.acquireCommandSlotWithPriority(opCtx, accountID, priority)
 	if err != nil {
 		stopOp()
 		return nil, ctx, nil, err

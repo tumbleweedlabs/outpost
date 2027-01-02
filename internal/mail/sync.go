@@ -254,7 +254,30 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 		s.recordSyncActivity(0, 1)
 		return syncErr
 	}
+	if syncResult.yielded && !syncResult.progressMade {
+		return s.reEnqueueYieldedSync(ctx, rc, acct)
+	}
 	return s.finishAccountSync(ctx, rc, acct, syncResult.hasMore)
+}
+
+// reEnqueueYieldedSync completes a sync job that yielded to an interactive
+// caller before doing any sync work and enqueues its replacement immediately,
+// without marking an errored account ready, clearing last_error, or advancing
+// last_synced_at.
+func (s *Service) reEnqueueYieldedSync(ctx context.Context, rc jobs.RunContext, acct sqlcgen.GetMailAccountForSyncRow) error {
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+			WorkspaceID: acct.WorkspaceID,
+			ID:          acct.ID,
+		})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (fresh.UserStatus != "active" || fresh.State == accountStatePaused)) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return s.completeAndResyncTx(ctx, q, rc, acct)
+	})
 }
 
 // resyncIfReconnected handles a failed run whose account got new credentials
@@ -295,11 +318,14 @@ func (s *Service) completeAndResyncTx(ctx context.Context, q *sqlcgen.Queries, r
 }
 
 func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, creds AccountCredentials) (mailboxSyncResult, error) {
-	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	ctx, slot, err := s.acquireBackgroundDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return mailboxSyncResult{}, err
 	}
-	defer releaseSlot()
+	defer slot.Release()
+	if slot.ShouldYield() {
+		return mailboxSyncResult{hasMore: true, yielded: true}, nil
+	}
 	// This run reads everything the IDLE connection has reported so far.
 	s.takeSyncDirty(acct.ID)
 
@@ -341,7 +367,12 @@ func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAc
 		return mailboxSyncResult{}, classified
 	}
 
-	syncResult, err := s.syncAccountFolders(ctx, client, conn, acct)
+	if slot.ShouldYield() {
+		logoutAndCloseIMAP(client, conn, 5*time.Second)
+		return mailboxSyncResult{hasMore: true, yielded: true}, nil
+	}
+
+	syncResult, err := s.syncAccountFolders(ctx, client, conn, acct, slot)
 	if err != nil {
 		if syncResult.progressMade {
 			logoutAndCloseIMAP(client, conn, 5*time.Second)
@@ -387,10 +418,18 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 			pausedMeanwhile = true
 			return s.completeAndResyncTx(ctx, q, rc, acct)
 		}
+		lastSyncedAt := nowStr
+		if reEnqueue {
+			// Keep last_synced_at at the previous completed sync boundary while
+			// a partial/yielded run still has more work to resume, so downstream
+			// consumers (such as search-archive wake's SinceCreatedAt check)
+			// never skip header-only messages committed by the partial run.
+			lastSyncedAt = ""
+		}
 		if err := q.UpdateMailAccountSyncResult(ctx, sqlcgen.UpdateMailAccountSyncResultParams{
 			State:        "ready",
 			LastError:    "",
-			LastSyncedAt: nowStr,
+			LastSyncedAt: lastSyncedAt,
 			UpdatedAt:    nowStr,
 			WorkspaceID:  acct.WorkspaceID,
 			ID:           acct.ID,
@@ -486,6 +525,7 @@ type mailboxSyncResult struct {
 	progressMade bool
 	hasMore      bool
 	heldBack     bool
+	yielded      bool
 }
 
 type stagedMessage struct {
@@ -529,6 +569,7 @@ func (s *Service) syncAccountMailbox(
 	folder sqlcgen.MailFolder,
 	selectData *imap.SelectData,
 	runStart time.Time,
+	shouldYield func() bool,
 ) (mailboxSyncResult, error) {
 	var res mailboxSyncResult
 	uidValidity := int64(selectData.UIDValidity)
@@ -559,6 +600,11 @@ func (s *Service) syncAccountMailbox(
 		maxServerUID int64
 	)
 	if selectData.NumMessages > 0 {
+		if shouldYield != nil && shouldYield() {
+			res.hasMore = true
+			res.yielded = true
+			return res, nil
+		}
 		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		searchData, err := client.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
 		if err != nil {
@@ -587,6 +633,11 @@ func (s *Service) syncAccountMailbox(
 	}
 
 	for start := 0; start < len(uidsToFetch); start += syncBatchSize {
+		if shouldYield != nil && shouldYield() {
+			res.hasMore = true
+			res.yielded = true
+			return res, nil
+		}
 		if start > 0 && time.Since(runStart) >= defaultSyncRunBudget {
 			res.hasMore = true
 			return res, nil
@@ -623,6 +674,11 @@ func (s *Service) syncAccountMailbox(
 	// before the folder's checkpoint moves past them.
 	var heldBack bool
 	if len(existingUIDs) > 0 {
+		if shouldYield != nil && shouldYield() {
+			res.hasMore = true
+			res.yielded = true
+			return res, nil
+		}
 		var err error
 		heldBack, err = s.reconcileStoredMessages(ctx, client, conn, acct, folder, uidValidity, selectData, maxServerUID)
 		if err != nil {

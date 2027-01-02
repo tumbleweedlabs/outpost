@@ -181,10 +181,11 @@ func (s *Service) folderManageTarget(ctx context.Context, workspaceID, userID, a
 	return acct, folder, nil
 }
 
-// withFolderSession runs fn on the account's command connection. The
-// folder rows fn reads are current: no sync runs while it holds the slot.
+// withFolderSession runs fn on the account's command connection at interactive
+// priority. The folder rows fn reads are current: no sync runs while it holds
+// the slot.
 func (s *Service) withFolderSession(ctx context.Context, workspaceID, accountID string, fn func(ctx context.Context, sess *triageSession) error) error {
-	sess, ctx, closeFn, err := s.openTriageSession(ctx, workspaceID, accountID)
+	sess, ctx, closeFn, err := s.openInteractiveTriageSession(ctx, workspaceID, accountID)
 	if err != nil {
 		return err
 	}
