@@ -80,6 +80,10 @@ _Avoid_: Public link, guest share
 An external IMAP, POP, and/or SMTP mailbox configuration connected to a User's Workspace.
 _Avoid_: Inbox, email profile, account
 
+**Mail Folder**:
+A folder inside a **Mail Account** that holds messages — mapping directly to an IMAP mailbox, a Gmail label, or a local POP3 folder. Distinct from a **Mail View**, which is an Outpost-only filter.
+_Avoid_: Label, mailbox, category
+
 **Local-Copy Window**:
 The per-`Mail Account` timeframe (default 90 days) for which Outpost eagerly prefetches full IMAP message bodies into `cache/mail/` and SQLite. Messages outside this window keep headers locally and hydrate on demand unless the User enables full-history mail text search (`search_all_mail`), which indexes older plain text in SQLite without writing raw `.eml` blobs to `cache/mail/`.
 _Avoid_: Sync window, retention window, prefetch window
