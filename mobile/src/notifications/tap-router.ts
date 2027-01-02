@@ -15,6 +15,7 @@ import type {
   PushNotificationPayload,
   PushTargetKind,
 } from '../../modules/outpost-push/src/types';
+import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '../auth/capabilities';
 import {
   executeTerminalWipe,
   type AuthSignOutController,
@@ -219,6 +220,8 @@ export interface CreateNotificationTapRouterOptions {
   /** Optional `stores.mail` read-through store (or getter) persisted in the background alongside QueryClient seeding so tapped items remain readable offline. */
   readonly mailStore?: MailReadThroughStore | null;
   readonly getMailStore?: () => MailReadThroughStore | null | undefined;
+  /** Optional server-capability reader used for authoritative empty-view clearing (`mail_view_summaries`). */
+  readonly getCapabilities?: () => CapabilitySource;
   readonly isOffline?: () => boolean;
   readonly isReady?: () => boolean;
   /** Lock-deferral predicate for App Lock (#1239). Defaults to unlocked (`false`). */
@@ -632,6 +635,7 @@ export function createNotificationTapRouter(
     queryClient = null,
     mailStore = null,
     getMailStore,
+    getCapabilities,
     isOffline = () => false,
     isReady = () => true,
     isLocked: initialIsLocked = () => false,
@@ -823,11 +827,13 @@ export function createNotificationTapRouter(
     target: WorkspaceLinkTarget,
     signal: AbortSignal,
     isStale: () => boolean,
+    onBeforeAttempt?: () => void,
   ): Promise<
     | Exclude<VerificationOutcome, { readonly kind: 'unauthorized' }>
     | { readonly kind: 'revoked'; readonly alreadyWiped: boolean }
     | { readonly kind: 'superseded' }
   > {
+    onBeforeAttempt?.();
     let outcome = await verifyTargetAvailability(apiClient, target, signal);
     if (isStale()) {
       return { kind: 'superseded' };
@@ -838,6 +844,7 @@ export function createNotificationTapRouter(
         return { kind: 'superseded' };
       }
       if (disposition.kind === 'retry') {
+        onBeforeAttempt?.();
         outcome = await verifyTargetAvailability(apiClient, target, signal);
         if (isStale()) {
           return { kind: 'superseded' };
@@ -1099,21 +1106,31 @@ export function createNotificationTapRouter(
       const isMailTarget =
         directTarget.kind === 'email-thread' || directTarget.kind === 'email-message';
       const preFetchMailStore = isMailTarget ? (getMailStore?.() ?? mailStore) : null;
-      const mailWriteToken =
-        preFetchMailStore && typeof preFetchMailStore.captureFenceToken === 'function'
-          ? preFetchMailStore.captureFenceToken()
-          : undefined;
-      const mailExpectedGeneration =
-        preFetchMailStore && typeof preFetchMailStore.captureGeneration === 'function'
-          ? preFetchMailStore.captureGeneration()
-          : undefined;
+      let mailWriteToken: number | undefined;
+      let mailExpectedGeneration: number | undefined;
+      const captureMailWriteContext = () => {
+        if (!preFetchMailStore) {
+          return;
+        }
+        if ((getMailStore?.() ?? mailStore) !== preFetchMailStore) {
+          return;
+        }
+        mailWriteToken = preFetchMailStore.captureFenceToken();
+        mailExpectedGeneration = preFetchMailStore.captureGeneration();
+      };
 
       let verified:
         | Exclude<VerificationOutcome, { readonly kind: 'unauthorized' }>
         | { readonly kind: 'revoked'; readonly alreadyWiped: boolean }
         | { readonly kind: 'superseded' };
       try {
-        verified = await verifyWithAuthRetry(apiClient, directTarget, controller.signal, isStale);
+        verified = await verifyWithAuthRetry(
+          apiClient,
+          directTarget,
+          controller.signal,
+          isStale,
+          captureMailWriteContext,
+        );
       } catch (error) {
         if (isAbortError(error) || isStale()) {
           return { status: 'superseded', launchMode };
@@ -1200,8 +1217,14 @@ export function createNotificationTapRouter(
 
       const resolvedTarget = verified.kind === 'live' ? verified.target : directTarget;
       const currentMailStore = isMailTarget ? (getMailStore?.() ?? mailStore) : null;
-      const activeMailStore =
-        preFetchMailStore && currentMailStore === preFetchMailStore ? preFetchMailStore : null;
+      if (preFetchMailStore && currentMailStore !== preFetchMailStore) {
+        return { status: 'superseded', launchMode };
+      }
+      const activeMailStore = preFetchMailStore;
+      const hasMailViewSummaries = hasCapability(
+        getCapabilities?.(),
+        MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
+      );
 
       if (verified.kind === 'live') {
         if (verified.seededConversation) {
@@ -1224,7 +1247,7 @@ export function createNotificationTapRouter(
               }
             }
           }
-          if (activeMailStore && typeof activeMailStore.upsertConversations === 'function') {
+          if (activeMailStore) {
             const convMsgs = conv.messages ?? [];
             const folderIds = Array.from(
               new Set(
@@ -1234,7 +1257,11 @@ export function createNotificationTapRouter(
               ),
             );
             const newestMsg = convMsgs[0];
-            const convViewIds = Array.isArray(conv.views) ? conv.views : undefined;
+            const convViewIds = Array.isArray(conv.views)
+              ? conv.views
+              : hasMailViewSummaries
+                ? []
+                : undefined;
             void activeMailStore
               .upsertConversations(
                 [
@@ -1284,8 +1311,12 @@ export function createNotificationTapRouter(
               }
             }
           }
-          if (activeMailStore && typeof activeMailStore.upsertMessages === 'function') {
-            const msgViewIds = Array.isArray(msg.views) ? msg.views : undefined;
+          if (activeMailStore) {
+            const msgViewIds = Array.isArray(msg.views)
+              ? msg.views
+              : hasMailViewSummaries
+                ? []
+                : undefined;
             void activeMailStore
               .upsertMessages(
                 [

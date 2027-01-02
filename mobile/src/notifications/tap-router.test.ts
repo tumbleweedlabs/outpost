@@ -1659,14 +1659,22 @@ describe('notification tap-router', () => {
       await ctxA.core.queue.drain();
       expect(await mailStoreA.readMessageDetail('msg_rebuild')).toBeNull();
 
-      // 5. Swapping active session's mailStore mid-flight never writes session A data into session B.
+      // 5. Swapping active session's mailStore mid-flight supersedes the tap so session A data
+      //    never leaks into QueryClient, openTarget, or session B's SQLite store.
       let activeStore = mailStoreA;
+      const swapQueryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+      const swapOpenedTargets: WorkspaceLinkTarget[] = [];
       const dynamicRouter = createNotificationTapRouter({
         getApiClient: () => apiClient,
+        queryClient: swapQueryClient,
         getMailStore: () => activeStore,
         isOffline: () => false,
         navigateToApp: () => undefined,
-        openTarget: () => undefined,
+        openTarget: (target) => {
+          swapOpenedTargets.push(target);
+        },
       });
 
       const swapTap = dynamicRouter.handleTap({
@@ -1697,12 +1705,203 @@ describe('notification tap-router', () => {
           ],
         },
       });
-      expect(await swapTap).toMatchObject({ status: 'opened_item' });
+      expect(await swapTap).toEqual({ status: 'superseded', launchMode: 'warm_tap' });
       await Promise.all([ctxA.core.queue.drain(), ctxB.core.queue.drain()]);
+      expect(swapOpenedTargets).toEqual([]);
+      expect(
+        swapQueryClient.getQueryData(MAIL_QUERY_KEYS.conversation('thr_swap')),
+      ).toBeUndefined();
       expect(await mailStoreA.readConversation('thr_swap')).toBeNull();
       expect(await mailStoreB.readConversation('thr_swap')).toBeNull();
+      swapQueryClient.clear();
     } finally {
       await Promise.all([ctxA.cleanup(), ctxB.cleanup()]);
+    }
+  });
+
+  it('clears stale Mail View links on omitted views when mail_view_summaries is supported, preserves them on older servers, and recaptures fence/generation before a 401 retry (#1791)', async () => {
+    const ctx = await createStoreCoreTestContext();
+    let retryAttempt = 0;
+    let capabilities: readonly string[] = ['mail_view_summaries'];
+
+    const apiClient = createFakeApiClient(async (routePath, init) => {
+      const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
+      if (routePath === '/api/v1/mail/conversations/{id}' && id === 'thr_views') {
+        // Server omits `views` (omitempty) when the conversation is no longer in any view.
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'thr_views',
+            account_id: 'acc_1',
+            subject: 'Left newsletters',
+            messages: [
+              {
+                id: 'msg_in_views',
+                thread_id: 'thr_views',
+                account_id: 'acc_1',
+                folder_id: 'fld_inbox',
+                received_at: '2026-12-23T12:00:00Z',
+                is_read: false,
+                is_flagged: false,
+              },
+            ],
+          },
+        };
+      }
+      if (routePath === '/api/v1/mail/messages/{id}' && id === 'msg_views') {
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'msg_views',
+            thread_id: 'thr_views',
+            account_id: 'acc_1',
+            folder_id: 'fld_inbox',
+            subject: 'Left newsletters message',
+            received_at: '2026-12-23T12:01:00Z',
+            is_read: false,
+            is_flagged: false,
+          },
+        };
+      }
+      if (routePath === '/api/v1/mail/messages/{id}' && id === 'msg_401_retry') {
+        retryAttempt += 1;
+        if (retryAttempt === 1) {
+          return { response: { ok: false, status: 401 }, error: { status: 401 } };
+        }
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'msg_401_retry',
+            thread_id: 'thr_retry',
+            account_id: 'acc_1',
+            folder_id: 'fld_inbox',
+            subject: 'Recovered after 401 refresh',
+            received_at: '2026-12-23T12:05:00Z',
+            is_read: false,
+            is_flagged: false,
+          },
+        };
+      }
+      return { response: { ok: false, status: 404 }, error: { status: 404 } };
+    });
+
+    const mailStore = createMailReadThroughStore({
+      core: ctx.core,
+      userId: ctx.scope.userId,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
+
+    try {
+      // Seed pre-existing view memberships for both conversation and message.
+      await mailStore.upsertConversations([
+        {
+          threadId: 'thr_views',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          viewIds: ['vw_newsletters'],
+          subject: 'Left newsletters',
+          latestAt: '2026-12-23T12:00:00Z',
+        },
+      ]);
+      await mailStore.upsertMessages([
+        {
+          messageId: 'msg_views',
+          threadId: 'thr_views',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          viewIds: ['vw_newsletters'],
+          dateIso: '2026-12-23T12:01:00Z',
+        },
+      ]);
+      expect((await mailStore.listCachedConversations({ viewId: 'vw_newsletters' })).length).toBe(
+        1,
+      );
+      expect((await mailStore.listCachedMessages({ viewId: 'vw_newsletters' })).length).toBe(1);
+
+      const router = createNotificationTapRouter({
+        getApiClient: () => apiClient,
+        mailStore,
+        getCapabilities: () => capabilities,
+        authSignOutController: {
+          handleApiAuthFailure: jest.fn(async () => {
+            // Simulate a cache rebuild + eviction happening between attempt 1 (401) and retry attempt 2.
+            await mailStore.evictMessages(['msg_401_retry'], { fence: true });
+            await ctx.cache.rebuild();
+            return {
+              action: 'retry_with_token' as const,
+              accessToken: 'fresh_token',
+              accessExpiresAt: '2026-12-23T13:00:00Z',
+              wiped: false as const,
+            };
+          }),
+        },
+        isOffline: () => false,
+        navigateToApp: () => undefined,
+        openTarget: () => undefined,
+      });
+
+      // 1. Without `mail_view_summaries`, omitted `views` preserves existing view memberships.
+      capabilities = [];
+      await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_thread',
+        targetId: 'thr_views',
+        url: '/mail?message=thr_views',
+      });
+      await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_message',
+        targetId: 'msg_views',
+        url: '/mail?message=msg_views',
+      });
+      await ctx.core.queue.drain();
+      expect((await mailStore.listCachedConversations({ viewId: 'vw_newsletters' })).length).toBe(
+        1,
+      );
+      expect((await mailStore.listCachedMessages({ viewId: 'vw_newsletters' })).length).toBe(1);
+
+      // 2. With `mail_view_summaries`, omitted `views` clears stale view memberships authoritatively.
+      capabilities = ['mail_view_summaries'];
+      await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_thread',
+        targetId: 'thr_views',
+        url: '/mail?message=thr_views',
+      });
+      await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_message',
+        targetId: 'msg_views',
+        url: '/mail?message=msg_views',
+      });
+      await ctx.core.queue.drain();
+      expect(await mailStore.listCachedConversations({ viewId: 'vw_newsletters' })).toEqual([]);
+      expect(await mailStore.listCachedMessages({ viewId: 'vw_newsletters' })).toEqual([]);
+
+      // 3. After a 401 refresh where eviction & rebuild occurred before retry dispatch,
+      //    recaptured fence token & generation allow the fresh retry payload to persist.
+      const retryRes = await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_message',
+        targetId: 'msg_401_retry',
+        url: '/mail?message=msg_401_retry',
+      });
+      expect(retryRes).toMatchObject({ status: 'opened_item' });
+      expect(retryAttempt).toBe(2);
+      await ctx.core.queue.drain();
+      expect(await mailStore.readMessageDetail('msg_401_retry')).toMatchObject({
+        id: 'msg_401_retry',
+        subject: 'Recovered after 401 refresh',
+      });
+    } finally {
+      await ctx.cleanup();
     }
   });
 });

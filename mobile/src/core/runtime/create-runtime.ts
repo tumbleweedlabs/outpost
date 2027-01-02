@@ -2401,6 +2401,7 @@ export function createMobileWorkspaceRuntime(
       getApiClient: () => transportBundle?.apiClient ?? null,
       queryClient,
       getMailStore: () => projectActiveWorkspace(phase)?.stores.mail ?? null,
+      getCapabilities: () => cachedCapabilities,
       isOffline: () => reachabilityTracker.getState().status === 'offline',
       isReady: isWorkspaceReadyForRoutes,
       isLocked: isAppLockBlocking,
