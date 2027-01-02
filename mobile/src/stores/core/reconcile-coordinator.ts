@@ -1,5 +1,5 @@
 import type { CacheStore } from '../../storage/cache-db';
-import { createDiskFullGuard, type DiskFullGuard } from '../../storage/disk-full';
+import type { DiskFullGuard } from '../../storage/disk-full';
 import type { SqliteTransaction } from '../../storage/types';
 import type { FenceToken, TombstoneFenceRegistry } from './tombstone-fence';
 import type { StoreAppId, StoreSyncChange, StoreWriteSkipReason } from './types';
@@ -15,7 +15,7 @@ export const SYNC_RECONCILE_LANE_KEY = 'sync:reconcile';
 export type DriveTombstoneHook = (deletedIds: readonly string[]) => void;
 
 /**
- * Callback notified immediately after a Phase 1 chunk commits live Drive `item` /
+ * Callback notified immediately after a chunk commits live Drive `item` /
  * `drive_item` upserts so an in-flight Drive full-tree prefetch run (Spec 14)
  * clears mid-run restores from its `deletedDuringRun` set.
  */
@@ -120,67 +120,22 @@ export type StoreSyncReconcileDelegate = (
   context: StoreSyncReconcileDelegateContext,
 ) => Promise<StoreSyncReconcileDelegateResult | void>;
 
-/** Pre-wired per-App store reconciliation delegate slots (Specs 11–16). */
+/** Required per-App read-through store reconciliation delegates across all six mobile Apps. */
 export interface SyncReconcileStoreDelegates {
-  readonly mail?: StoreSyncReconcileDelegate;
-  readonly calendar?: StoreSyncReconcileDelegate;
-  readonly contacts?: StoreSyncReconcileDelegate;
-  readonly tasks?: StoreSyncReconcileDelegate;
-  readonly drive?: StoreSyncReconcileDelegate;
-  readonly notes?: StoreSyncReconcileDelegate;
-}
-
-/**
- * Structural sync change item with guaranteed numeric `seq` so existing `sync/`
- * legacy bulk reconcilers accepting `readonly SyncChangeItem[]` plug in directly
- * from `live-runtime.ts` without wrapper boilerplate or importing `sync/` in `stores/`.
- */
-export interface LegacySyncChangeItem extends StoreSyncChange {
-  readonly seq: number;
-}
-
-export interface LegacyBulkReconcilerOptions {
-  readonly diskFullGuard?: DiskFullGuard;
-  readonly signal?: AbortSignal;
-}
-
-export interface LegacyMailBulkReconcileResult {
-  readonly affectedThreadIds?: readonly string[];
-}
-
-export type LegacyMailBulkReconciler = (
-  cache: CacheStore,
-  changes: readonly LegacySyncChangeItem[],
-  options?: LegacyBulkReconcilerOptions,
-) => Promise<LegacyMailBulkReconcileResult | void>;
-
-export type LegacyPillarBulkReconciler = (
-  cache: CacheStore,
-  changes: readonly LegacySyncChangeItem[],
-  options?: LegacyBulkReconcilerOptions,
-) => Promise<void>;
-
-/**
- * Optional injected legacy bulk reconcilers for not-yet-migrated Apps (Specs 13–16).
- * Composed outside `mobile/src/stores/**` (e.g. `live-runtime.ts`) so `stores/**`
- * never imports `sync/`. Automatically skipped for any App that provides a
- * `storeDelegates[app]` delegate.
- */
-export interface LegacyBulkReconcilerDelegates {
-  readonly mail?: LegacyMailBulkReconciler;
-  readonly calendar?: LegacyPillarBulkReconciler;
-  readonly contacts?: LegacyPillarBulkReconciler;
-  readonly tasks?: LegacyPillarBulkReconciler;
-  readonly drive?: LegacyPillarBulkReconciler;
-  readonly notes?: LegacyPillarBulkReconciler;
+  readonly mail: StoreSyncReconcileDelegate;
+  readonly calendar: StoreSyncReconcileDelegate;
+  readonly contacts: StoreSyncReconcileDelegate;
+  readonly tasks: StoreSyncReconcileDelegate;
+  readonly drive: StoreSyncReconcileDelegate;
+  readonly notes: StoreSyncReconcileDelegate;
 }
 
 export interface ReconcileSyncChangesOptions {
   /** Expected `cache.getRebuildGeneration()` captured before fetching the delta batch. */
   readonly expectedGeneration?: number;
-  /** Optional abort signal cancelling unstarted chunks and legacy bulk delegates. */
+  /** Optional abort signal cancelling unstarted chunks. */
   readonly signal?: AbortSignal;
-  /** Optional per-run `DiskFullGuard` (defaults to stateless session `onDiskFull`). */
+  /** Optional per-run `DiskFullGuard` (defaults to stateless session `onDiskFull` on `queue`). */
   readonly diskFullGuard?: DiskFullGuard;
   /** Maximum coalesced changes processed per SQLite transaction chunk (defaults to `25`). */
   readonly chunkSize?: number;
@@ -199,7 +154,7 @@ export interface ReconcileSyncChangesOptions {
 }
 
 export interface ReconcileSyncChangesResult {
-  /** `true` when every chunk and legacy bulk delegate completed without skipping. */
+  /** `true` when every chunk completed without skipping. */
   readonly ok: boolean;
   /** `true` when execution skipped or stopped early (`teardown`, `aborted`, `stale_generation`, `disk_full`). */
   readonly skipped: boolean;
@@ -226,15 +181,10 @@ export interface CreateSyncReconcileCoordinatorOptions {
   readonly cache: CacheStore;
   readonly queue: StoreWriteQueue;
   readonly fences: TombstoneFenceRegistry;
-  readonly onDiskFull?: (error: unknown) => void;
-  /** Optional session teardown signal forwarded into legacy bulk reconcilers so in-flight steps abort cleanly. */
-  readonly teardownSignal?: AbortSignal;
   /** Default bounded chunk size per SQLite transaction (defaults to `StoreWriteQueue`'s default `25`). */
   readonly defaultChunkSize?: number;
-  /** Pre-wired per-App read-through store reconciliation delegates (Specs 11–16). */
-  readonly storeDelegates?: SyncReconcileStoreDelegates;
-  /** Optional injected legacy bulk reconcilers for not-yet-migrated Apps. */
-  readonly legacyBulkReconcilers?: LegacyBulkReconcilerDelegates;
+  /** Required per-App read-through store reconciliation delegates across all six mobile Apps. */
+  readonly storeDelegates: SyncReconcileStoreDelegates;
   /** Optional static Drive in-flight full-tree prefetch tombstone hook (Spec 14). */
   readonly onDriveTombstones?: DriveTombstoneHook;
   /** Optional static Drive in-flight full-tree prefetch live-upsert hook (Spec 14). */
@@ -255,8 +205,8 @@ export interface SyncReconcileCoordinator {
   markSyncTombstones(changes: readonly StoreSyncChange[]): SyncTombstoneMarkToken;
   /**
    * Reconciles ordered delta changes atomically per resource inside bounded chunked
-   * transactions on the shared `StoreWriteQueue` + `serializeCacheFtsWrite` lane,
-   * followed by any injected legacy bulk reconcilers for not-yet-migrated Apps.
+   * transactions on the shared `StoreWriteQueue` + `serializeCacheFtsWrite` lane via
+   * each App's required read-through store delegate.
    */
   reconcileSyncChanges(
     changes: readonly StoreSyncChange[],
@@ -269,7 +219,7 @@ export interface SyncReconcileCoordinator {
   registerDriveTombstoneHook(hook: DriveTombstoneHook): () => void;
   /**
    * Registers an in-flight Drive full-tree prefetch live-upsert hook (Spec 14),
-   * invoked strictly after each Phase 1 chunk commits live Drive `item`/`drive_item`
+   * invoked strictly after each chunk commits live Drive `item`/`drive_item`
    * upserts so mid-run restores clear active prefetch `deletedDuringRun` entries.
    * Returns an unsubscribe function to detach the hook when the prefetch ends.
    */
@@ -457,21 +407,6 @@ function isDirectChildPath(candidatePath: string, folderPath: string): boolean {
   return remainder.length > 0 && !remainder.includes('/');
 }
 
-function parseJsonStringArray(raw: string | null | undefined): string[] {
-  if (!raw) {
-    return [];
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter((item): item is string => typeof item === 'string');
-  } catch {
-    return [];
-  }
-}
-
 function dedupeNonEmptyStrings(values: readonly string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -639,25 +574,6 @@ export function coalesceSyncChanges(
   }
 
   return output.filter((item): item is StoreSyncChange => item !== null);
-}
-
-async function removeContactGroupTx(tx: SqliteTransaction, groupId: string): Promise<number> {
-  const rows = await tx.getAll<{ contact_id: string; group_ids_json: string }>(
-    `SELECT contact_id, group_ids_json
-     FROM contacts_search_items
-     WHERE EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?)`,
-    [groupId],
-  );
-  let updated = 0;
-  for (const row of rows) {
-    const nextGroups = parseJsonStringArray(row.group_ids_json).filter((id) => id !== groupId);
-    const res = await tx.run(
-      'UPDATE contacts_search_items SET group_ids_json = ? WHERE contact_id = ?',
-      [JSON.stringify(nextGroups), row.contact_id],
-    );
-    updated += res.changes;
-  }
-  return updated;
 }
 
 /**
@@ -1551,6 +1467,15 @@ export function createLinkedAbortSignal(
   };
 }
 
+const REQUIRED_DELEGATE_PILLARS: readonly StoreAppId[] = [
+  'mail',
+  'calendar',
+  'contacts',
+  'tasks',
+  'drive',
+  'notes',
+];
+
 /**
  * Creates the shared sync-reconciliation coordinator (`stores.reconcileSyncChanges`
  * and `stores.markSyncTombstones`) shared by live foreground delta sync / SSE
@@ -1559,16 +1484,15 @@ export function createLinkedAbortSignal(
 export function createSyncReconcileCoordinator(
   options: CreateSyncReconcileCoordinatorOptions,
 ): SyncReconcileCoordinator {
-  const {
-    cache,
-    queue,
-    fences,
-    onDiskFull,
-    teardownSignal,
-    defaultChunkSize,
-    storeDelegates,
-    legacyBulkReconcilers,
-  } = options;
+  const { cache, queue, fences, defaultChunkSize, storeDelegates } = options;
+
+  for (const pillar of REQUIRED_DELEGATE_PILLARS) {
+    if (typeof storeDelegates?.[pillar] !== 'function') {
+      throw new Error(
+        `createSyncReconcileCoordinator requires a "${pillar}" delegate in storeDelegates`,
+      );
+    }
+  }
 
   const driveTombstoneHooks = new Set<DriveTombstoneHook>();
   if (options.onDriveTombstones) {
@@ -1732,342 +1656,6 @@ export function createSyncReconcileCoordinator(
     return token;
   }
 
-  async function applyBuiltInChangeInTx(
-    tx: SqliteTransaction,
-    pillar: StoreAppId,
-    change: StoreSyncChange,
-    totals: ChunkTotals,
-    markEpoch: FenceToken,
-    hasLaterLiveUpsert: (app: StoreAppId, entityId: string) => boolean,
-    notifyDriveTombstonesOnce: (ids: readonly string[]) => void,
-  ): Promise<void> {
-    const resourceType = change.resource_type.trim().toLowerCase();
-    const op = change.op.trim().toLowerCase();
-    const resourceId = change.resource_id.trim();
-    const parentId = (change.parent_id ?? '').trim();
-    const etag = (change.etag ?? '').trim();
-
-    if (!resourceId) {
-      return;
-    }
-
-    if (pillar === 'mail') {
-      if (isMailMessageResourceType(resourceType, resourceId)) {
-        if (op === 'delete') {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?`,
-            [resourceId],
-          );
-          totals.recentItemsRemoved += rec.changes;
-          const del = await tx.run('DELETE FROM mail_search_items WHERE message_id = ?', [
-            resourceId,
-          ]);
-          totals.mailEvicted += del.changes;
-        } else if (op === 'upsert' && parentId) {
-          // A folder change (move, archive, trash, spam) changes `parent_id`.
-          // Evict stale row while preserving grouped Unified View / Mail View rows whose `folder_id` is empty.
-          const del = await tx.run(
-            "DELETE FROM mail_search_items WHERE message_id = ? AND folder_id <> '' AND folder_id <> ?",
-            [resourceId, parentId],
-          );
-          totals.mailEvicted += del.changes;
-        }
-      } else if (isMailConversationResourceType(resourceType, resourceId) && op === 'delete') {
-        const rec = await tx.run(
-          `DELETE FROM recent_opened_items
-           WHERE pillar = 'mail'
-             AND (item_id = ? OR item_id IN (SELECT message_id FROM mail_search_items WHERE thread_id = ?))`,
-          [resourceId, resourceId],
-        );
-        totals.recentItemsRemoved += rec.changes;
-        const del = await tx.run('DELETE FROM mail_search_items WHERE thread_id = ?', [resourceId]);
-        totals.mailEvicted += del.changes;
-      } else if (isMailFolderResourceType(resourceType, resourceId) && op === 'delete') {
-        const rec = await tx.run(
-          `DELETE FROM recent_opened_items
-           WHERE pillar = 'mail'
-             AND item_id IN (SELECT message_id FROM mail_search_items WHERE folder_id = ?)`,
-          [resourceId],
-        );
-        totals.recentItemsRemoved += rec.changes;
-        const del = await tx.run('DELETE FROM mail_search_items WHERE folder_id = ?', [resourceId]);
-        totals.mailEvicted += del.changes;
-      } else if (isMailAccountResourceType(resourceType, resourceId) && op === 'delete') {
-        const rec = await tx.run(
-          `DELETE FROM recent_opened_items
-           WHERE pillar = 'mail'
-             AND item_id IN (SELECT message_id FROM mail_search_items WHERE account_id = ?)`,
-          [resourceId],
-        );
-        totals.recentItemsRemoved += rec.changes;
-        const del = await tx.run('DELETE FROM mail_search_items WHERE account_id = ?', [
-          resourceId,
-        ]);
-        totals.mailEvicted += del.changes;
-      }
-      return;
-    }
-
-    if (pillar === 'contacts') {
-      if (resourceType === 'contact') {
-        if (op === 'delete') {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items WHERE pillar = 'contacts' AND item_id = ?`,
-            [resourceId],
-          );
-          totals.recentItemsRemoved += rec.changes;
-          const del = await tx.run('DELETE FROM contacts_search_items WHERE contact_id = ?', [
-            resourceId,
-          ]);
-          totals.contactsEvicted += del.changes;
-        } else if (op === 'upsert' && parentId) {
-          const del = await tx.run(
-            'DELETE FROM contacts_search_items WHERE contact_id = ? AND address_book_id <> ?',
-            [resourceId, parentId],
-          );
-          totals.contactsEvicted += del.changes;
-        }
-      } else if (resourceType === 'address_book' && op === 'delete') {
-        const rec = await tx.run(
-          `DELETE FROM recent_opened_items
-           WHERE pillar = 'contacts'
-             AND item_id IN (SELECT contact_id FROM contacts_search_items WHERE address_book_id = ?)`,
-          [resourceId],
-        );
-        totals.recentItemsRemoved += rec.changes;
-        const del = await tx.run('DELETE FROM contacts_search_items WHERE address_book_id = ?', [
-          resourceId,
-        ]);
-        totals.contactsEvicted += del.changes;
-      } else if (isContactGroupResourceType(resourceType) && op === 'delete') {
-        await removeContactGroupTx(tx, resourceId);
-      }
-      return;
-    }
-
-    if (pillar === 'calendar') {
-      if (isCalendarEventResourceType(resourceType)) {
-        if (op === 'delete') {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items WHERE pillar = 'calendar' AND item_id = ?`,
-            [resourceId],
-          );
-          totals.recentItemsRemoved += rec.changes;
-          const del = await tx.run('DELETE FROM calendar_search_items WHERE event_id = ?', [
-            resourceId,
-          ]);
-          totals.calendarEvicted += del.changes;
-        } else if (op === 'upsert') {
-          if (parentId) {
-            const delMove = await tx.run(
-              'DELETE FROM calendar_search_items WHERE event_id = ? AND calendar_id <> ?',
-              [resourceId, parentId],
-            );
-            totals.calendarEvicted += delMove.changes;
-          }
-          if (etag) {
-            const delStale = await tx.run(
-              "DELETE FROM calendar_search_items WHERE event_id = ? AND COALESCE(etag, '') <> ?",
-              [resourceId, etag],
-            );
-            totals.calendarEvicted += delStale.changes;
-          }
-        }
-      } else if (resourceType === 'calendar' && op === 'delete') {
-        const rec = await tx.run(
-          `DELETE FROM recent_opened_items
-           WHERE pillar = 'calendar'
-             AND item_id IN (SELECT event_id FROM calendar_search_items WHERE calendar_id = ?)`,
-          [resourceId],
-        );
-        totals.recentItemsRemoved += rec.changes;
-        const del = await tx.run('DELETE FROM calendar_search_items WHERE calendar_id = ?', [
-          resourceId,
-        ]);
-        totals.calendarEvicted += del.changes;
-      }
-      return;
-    }
-
-    if (pillar === 'tasks') {
-      if (resourceType === 'task') {
-        if (op === 'delete') {
-          const childRows = await tx.getAll<{ task_id: string }>(
-            'SELECT task_id FROM tasks_search_items WHERE parent_id = ?',
-            [resourceId],
-          );
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items
-             WHERE pillar = 'tasks'
-               AND (item_id = ? OR item_id IN (SELECT task_id FROM tasks_search_items WHERE parent_id = ?))`,
-            [resourceId, resourceId],
-          );
-          totals.recentItemsRemoved += rec.changes;
-          const del = await tx.run(
-            'DELETE FROM tasks_search_items WHERE task_id = ? OR parent_id = ?',
-            [resourceId, resourceId],
-          );
-          totals.tasksEvicted += del.changes;
-          const childIdsToFence = childRows
-            .map((row) => row.task_id)
-            .filter((id) => !hasLaterLiveUpsert('tasks', id));
-          if (childIdsToFence.length > 0) {
-            fences.fenceIds('tasks', childIdsToFence, { atEpoch: markEpoch });
-          }
-        } else if (op === 'upsert') {
-          // Handle reparenting (including omitted/empty `parent_id` when a Subtask is promoted
-          // to top-level) BEFORE any same-batch parent delete cascade can match `parent_id`.
-          const delReparent = await tx.run(
-            "DELETE FROM tasks_search_items WHERE task_id = ? AND COALESCE(parent_id, '') <> ?",
-            [resourceId, parentId],
-          );
-          totals.tasksEvicted += delReparent.changes;
-          if (etag) {
-            const delStale = await tx.run(
-              "DELETE FROM tasks_search_items WHERE task_id = ? AND COALESCE(etag, '') <> ?",
-              [resourceId, etag],
-            );
-            totals.tasksEvicted += delStale.changes;
-          }
-        }
-      } else if (isTaskStageResourceType(resourceType) && op === 'delete') {
-        // Stage (`column`) deletes move Tasks rather than deleting them — never cascade into `recent_opened_items`.
-        const del = await tx.run('DELETE FROM tasks_search_items WHERE column_id = ?', [
-          resourceId,
-        ]);
-        totals.tasksEvicted += del.changes;
-      }
-      return;
-    }
-
-    if (pillar === 'drive') {
-      if (isDriveDirectTombstone(resourceType, op)) {
-        const evicted = await evictDriveAndNoteSubtreeInTx(tx, resourceId);
-        totals.driveEvicted += evicted.driveEvicted;
-        totals.notesEvicted += evicted.notesEvicted;
-        totals.recentItemsRemoved += evicted.recentItemsRemoved;
-
-        const descendantDriveIds = evicted.affectedDriveIds.filter(
-          (id) => id !== resourceId && !hasLaterLiveUpsert('drive', id),
-        );
-        if (descendantDriveIds.length > 0) {
-          fences.fenceIds('drive', descendantDriveIds, { atEpoch: markEpoch });
-        }
-        const descendantNoteIds = evicted.affectedNoteIds.filter(
-          (id) => id !== resourceId && !hasLaterLiveUpsert('notes', id),
-        );
-        if (descendantNoteIds.length > 0) {
-          fences.fenceIds('notes', descendantNoteIds, { atEpoch: markEpoch });
-        }
-
-        const hookIds = evicted.affectedDriveIds.filter((id) => !hasLaterLiveUpsert('drive', id));
-        if (hookIds.length > 0) {
-          notifyDriveTombstonesOnce(hookIds);
-        }
-      } else if (isDriveItemResourceType(resourceType) && op === 'upsert') {
-        // Omitted `parent_id` means Workspace root; compare against `COALESCE(parent_id, '')`.
-        // Update `drive_cached_items.parent_id` and `item_json.parent_id` in place while
-        // preserving `path` so a subsequent same-batch or cross-batch delete of the old
-        // parent excludes the moved item via ancestry verification.
-        const bulkRow = await tx.getFirst<{
-          readonly parent_id: string;
-          readonly item_json: string;
-        }>('SELECT parent_id, item_json FROM drive_cached_items WHERE item_id = ?', [resourceId]);
-        if (bulkRow && (bulkRow.parent_id ?? '').trim() !== parentId) {
-          let nextItemJson = bulkRow.item_json;
-          try {
-            const parsed: unknown = JSON.parse(bulkRow.item_json);
-            if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              const nextRecord: Record<string, unknown> = {
-                ...(parsed as Record<string, unknown>),
-              };
-              if (parentId) {
-                nextRecord.parent_id = parentId;
-              } else {
-                delete nextRecord.parent_id;
-              }
-              nextItemJson = JSON.stringify(nextRecord);
-            }
-          } catch {
-            // Preserve raw item_json when malformed.
-          }
-          await tx.run(
-            'UPDATE drive_cached_items SET parent_id = ?, item_json = ? WHERE item_id = ?',
-            [parentId, nextItemJson, resourceId],
-          );
-        }
-        const delDriveMove = await tx.run(
-          "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(parent_id, '') <> ?",
-          [resourceId, parentId],
-        );
-        totals.driveEvicted += delDriveMove.changes;
-        const delNoteMove = await tx.run(
-          "DELETE FROM notes_offline_text WHERE note_id = ? AND COALESCE(parent_id, '') <> ?",
-          [resourceId, parentId],
-        );
-        totals.notesEvicted += delNoteMove.changes;
-        if (etag) {
-          const delDriveStale = await tx.run(
-            "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(etag, '') <> ?",
-            [resourceId, etag],
-          );
-          totals.driveEvicted += delDriveStale.changes;
-        }
-      }
-      return;
-    }
-
-    if (pillar === 'notes') {
-      if (resourceType === 'note_pin') {
-        // Pin/unpin toggles `pinned` in place; `op: 'delete'` means unpinned, NOT note deleted.
-        await tx.run('UPDATE notes_offline_text SET pinned = ? WHERE note_id = ?', [
-          op === 'delete' ? 0 : 1,
-          resourceId,
-        ]);
-      } else if (resourceType === 'note_folder' && op === 'delete') {
-        const childNotes = await tx.getAll<{ note_id: string }>(
-          'SELECT note_id FROM notes_offline_text WHERE note_folder_id = ?',
-          [resourceId],
-        );
-        const rec = await tx.run(
-          `DELETE FROM recent_opened_items
-           WHERE pillar = 'notes'
-             AND item_id IN (SELECT note_id FROM notes_offline_text WHERE note_folder_id = ?)`,
-          [resourceId],
-        );
-        totals.recentItemsRemoved += rec.changes;
-        const del = await tx.run('DELETE FROM notes_offline_text WHERE note_folder_id = ?', [
-          resourceId,
-        ]);
-        totals.notesEvicted += del.changes;
-        const childIdsToFence = childNotes
-          .map((row) => row.note_id)
-          .filter((id) => !hasLaterLiveUpsert('notes', id));
-        if (childIdsToFence.length > 0) {
-          fences.fenceIds('notes', childIdsToFence, { atEpoch: markEpoch });
-        }
-      } else if (isNoteEntityResourceType(resourceType) && op === 'delete') {
-        const rec = await tx.run(
-          `DELETE FROM recent_opened_items WHERE pillar = 'notes' AND item_id = ?`,
-          [resourceId],
-        );
-        totals.recentItemsRemoved += rec.changes;
-        const del = await tx.run('DELETE FROM notes_offline_text WHERE note_id = ?', [resourceId]);
-        totals.notesEvicted += del.changes;
-      }
-    }
-  }
-
-  async function runGuardedLegacyStep<T>(
-    operation: () => Promise<T>,
-    effectiveGuard: DiskFullGuard,
-  ): Promise<
-    { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
-  > {
-    const res = await effectiveGuard.run(operation);
-    return res.ok ? { ok: true, value: res.value } : { ok: false, error: res.error };
-  }
-
   async function reconcileSyncChanges(
     changes: readonly StoreSyncChange[],
     reconcileOptions?: ReconcileSyncChangesOptions,
@@ -2102,7 +1690,7 @@ export function createSyncReconcileCoordinator(
     } else {
       // Fence synchronously before async queueing so stale in-flight fetches are blocked
       // even when callers invoke `reconcileSyncChanges` directly without `markSyncTombstones`.
-      // Drive tombstone hooks are notified once inside Phase 1 with `[resourceId, ...descendants]`.
+      // Drive tombstone hooks are notified once per chunk with `[resourceId, ...descendants]`.
       const directToken = applyTombstoneFences(coalesced, false);
       markEpoch = directToken.markEpoch;
     }
@@ -2188,46 +1776,33 @@ export function createSyncReconcileCoordinator(
                 const resourceType = change.resource_type.trim().toLowerCase();
                 const op = change.op.trim().toLowerCase();
 
-                const storeDelegate = storeDelegates?.[pillar];
-                if (storeDelegate) {
-                  // Ensure direct Drive delete/trash tombstones notify registered Drive
-                  // tombstone hooks consistently after chunk commit even when a Drive
-                  // store delegate owns eviction.
-                  if (
-                    pillar === 'drive' &&
-                    resourceId &&
-                    isDriveDirectTombstone(resourceType, op) &&
-                    !hasLaterLiveUpsert('drive', resourceId)
-                  ) {
-                    bufferDriveTombstones([resourceId]);
-                  }
-                  const delegateContext: StoreSyncReconcileDelegateContext = {
-                    tx,
-                    fences,
-                    markEpoch,
-                    hasLaterLiveUpsert,
-                    evictDriveAndNoteSubtree: evictDriveAndNoteSubtreeInTx,
-                    notifyDriveTombstones: bufferDriveTombstones,
-                    onChunkCommitted: registerChunkCommitted,
-                  };
-                  const delegateRes = await storeDelegate(change, delegateContext);
-                  addDelegateResultToChunkTotals(
-                    pillar,
-                    chunkTotals,
-                    delegateRes,
-                    hasLaterLiveUpsert,
-                  );
-                } else {
-                  await applyBuiltInChangeInTx(
-                    tx,
-                    pillar,
-                    change,
-                    chunkTotals,
-                    markEpoch,
-                    hasLaterLiveUpsert,
-                    bufferDriveTombstones,
-                  );
+                const storeDelegate = storeDelegates[pillar];
+                // Ensure direct Drive delete/trash tombstones notify registered Drive
+                // tombstone hooks consistently after chunk commit.
+                if (
+                  pillar === 'drive' &&
+                  resourceId &&
+                  isDriveDirectTombstone(resourceType, op) &&
+                  !hasLaterLiveUpsert('drive', resourceId)
+                ) {
+                  bufferDriveTombstones([resourceId]);
                 }
+                const delegateContext: StoreSyncReconcileDelegateContext = {
+                  tx,
+                  fences,
+                  markEpoch,
+                  hasLaterLiveUpsert,
+                  evictDriveAndNoteSubtree: evictDriveAndNoteSubtreeInTx,
+                  notifyDriveTombstones: bufferDriveTombstones,
+                  onChunkCommitted: registerChunkCommitted,
+                };
+                const delegateRes = await storeDelegate(change, delegateContext);
+                addDelegateResultToChunkTotals(
+                  pillar,
+                  chunkTotals,
+                  delegateRes,
+                  hasLaterLiveUpsert,
+                );
 
                 if (
                   pillar === 'drive' &&
@@ -2316,155 +1891,6 @@ export function createSyncReconcileCoordinator(
             totals,
             deletedMailThreadIds,
           });
-        }
-
-        const checkLegacySkip = (
-          activeGuard?: DiskFullGuard,
-        ): {
-          readonly reason: StoreWriteSkipReason;
-          readonly error?: unknown;
-        } | null => {
-          if (queue.isTearingDown() || teardownSignal?.aborted) {
-            return { reason: 'teardown' };
-          }
-          if (signal?.aborted) {
-            return { reason: 'aborted' };
-          }
-          if (cache.getRebuildGeneration() !== expectedGeneration) {
-            return { reason: 'stale_generation' };
-          }
-          if (activeGuard?.isDiskFull()) {
-            return { reason: 'disk_full', error: activeGuard.error() };
-          }
-          const scopeSkip = scope.getSkipReason();
-          if (scopeSkip) {
-            return {
-              reason: scopeSkip,
-              ...(scopeSkip === 'disk_full' && activeGuard?.error() !== undefined
-                ? { error: activeGuard.error() }
-                : {}),
-            };
-          }
-          return null;
-        };
-
-        // Phase 2: Run injected legacy bulk reconcilers OUTSIDE `serializeCacheFtsWrite`
-        // (so legacy helpers that call flat FTS eviction helpers internally never deadlock
-        // the FTS lane) while still serialized on `SYNC_RECONCILE_LANE_KEY` and drained
-        // strictly before `storage.close()`.
-        if (legacyBulkReconcilers) {
-          const legacyByPillar = new Map<StoreAppId, LegacySyncChangeItem[]>();
-          for (const change of coalesced) {
-            const pillar = parseStoreAppPillar(change.pillar);
-            if (!pillar) {
-              continue;
-            }
-            if (storeDelegates?.[pillar]) {
-              continue;
-            }
-            if (!legacyBulkReconcilers[pillar]) {
-              continue;
-            }
-            let list = legacyByPillar.get(pillar);
-            if (!list) {
-              list = [];
-              legacyByPillar.set(pillar, list);
-            }
-            list.push({ ...change, seq: change.seq ?? 0 });
-          }
-
-          if (legacyByPillar.size > 0) {
-            const effectiveLegacyGuard = diskFullGuard ?? createDiskFullGuard({ onDiskFull });
-            const linkedSignal = createLinkedAbortSignal(signal, teardownSignal);
-            const legacyOptions: LegacyBulkReconcilerOptions = {
-              diskFullGuard: effectiveLegacyGuard,
-              ...(linkedSignal.signal ? { signal: linkedSignal.signal } : {}),
-            };
-
-            try {
-              for (const [pillar, pillarChanges] of legacyByPillar.entries()) {
-                const preSkip = checkLegacySkip(effectiveLegacyGuard);
-                if (preSkip) {
-                  return buildReconcileResult({
-                    ok: false,
-                    skipped: true,
-                    stoppedReason: preSkip.reason,
-                    ...(preSkip.error !== undefined ? { error: preSkip.error } : {}),
-                    processedCount: chunkedResult.processedCount,
-                    chunksCommitted: chunkedResult.chunksCommitted,
-                    totals,
-                    deletedMailThreadIds,
-                  });
-                }
-
-                if (pillar === 'mail' && legacyBulkReconcilers.mail) {
-                  const mailLegacy = legacyBulkReconcilers.mail;
-                  const step = await runGuardedLegacyStep(
-                    () => mailLegacy(cache, pillarChanges, legacyOptions),
-                    effectiveLegacyGuard,
-                  );
-                  if (!step.ok) {
-                    return buildReconcileResult({
-                      ok: false,
-                      skipped: true,
-                      stoppedReason: 'disk_full',
-                      error: step.error,
-                      processedCount: chunkedResult.processedCount,
-                      chunksCommitted: chunkedResult.chunksCommitted,
-                      totals,
-                      deletedMailThreadIds,
-                    });
-                  }
-                  const affected = step.value?.affectedThreadIds;
-                  if (affected && affected.length > 0) {
-                    for (const threadId of affected) {
-                      totals.mailAffectedThreadIds.push(threadId);
-                    }
-                  }
-                } else {
-                  const reconciler = legacyBulkReconcilers[pillar];
-                  if (reconciler) {
-                    const step = await runGuardedLegacyStep(
-                      () => reconciler(cache, pillarChanges, legacyOptions),
-                      effectiveLegacyGuard,
-                    );
-                    if (!step.ok) {
-                      return buildReconcileResult({
-                        ok: false,
-                        skipped: true,
-                        stoppedReason: 'disk_full',
-                        error: step.error,
-                        processedCount: chunkedResult.processedCount,
-                        chunksCommitted: chunkedResult.chunksCommitted,
-                        totals,
-                        deletedMailThreadIds,
-                      });
-                    }
-                  }
-                }
-
-                // Re-check AFTER every legacy reconciler step (including the final step)
-                // so a rebuild, abort, teardown, or tripped disk-full guard occurring during
-                // the last legacy reconciler never silently reports `ok: true` while still
-                // preserving any partial `mailAffectedThreadIds` collected before disk-full.
-                const postSkip = checkLegacySkip(effectiveLegacyGuard);
-                if (postSkip) {
-                  return buildReconcileResult({
-                    ok: false,
-                    skipped: true,
-                    stoppedReason: postSkip.reason,
-                    ...(postSkip.error !== undefined ? { error: postSkip.error } : {}),
-                    processedCount: chunkedResult.processedCount,
-                    chunksCommitted: chunkedResult.chunksCommitted,
-                    totals,
-                    deletedMailThreadIds,
-                  });
-                }
-              }
-            } finally {
-              linkedSignal.cleanup();
-            }
-          }
         }
 
         return buildReconcileResult({

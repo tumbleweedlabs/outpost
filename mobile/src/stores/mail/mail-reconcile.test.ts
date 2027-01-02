@@ -65,8 +65,6 @@ async function createMailReconcileFixture(options?: {
     cache: harness.cache,
     queue: harness.core.queue,
     fences: harness.core.fences,
-    onDiskFull: harness.ctx.onDiskFull,
-    teardownSignal: harness.ctx.teardownSignal,
     defaultChunkSize: options?.defaultChunkSize,
     storeDelegates: createStrictSyncReconcileStoreDelegates({
       mail: mailDelegate,
@@ -1763,8 +1761,6 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
       cache: harness.cache,
       queue: harness.core.queue,
       fences: harness.core.fences,
-      onDiskFull: harness.ctx.onDiskFull,
-      teardownSignal: harness.ctx.teardownSignal,
       defaultChunkSize: 2,
       storeDelegates: createStrictSyncReconcileStoreDelegates({
         mail: async (change, ctx) => {

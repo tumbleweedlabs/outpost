@@ -1127,7 +1127,6 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         cache: recCore.cache,
         queue: recCore.queue,
         fences: recCore.fences,
-        onDiskFull: recCore.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
         }),
@@ -1282,7 +1281,6 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
         }),
@@ -1505,7 +1503,6 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
         }),
@@ -1669,7 +1666,6 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
         }),
@@ -1835,8 +1831,6 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         cache: recCore.cache,
         queue: recCore.queue,
         fences: recCore.fences,
-        onDiskFull: recCore.onDiskFull,
-        teardownSignal: env.ctx.teardownSignal,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
         }),
@@ -1936,7 +1930,6 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
         }),
@@ -2055,7 +2048,6 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         cache: env.core.cache,
         queue: env.core.queue,
         fences: env.core.fences,
-        onDiskFull: env.core.onDiskFull,
         storeDelegates: createStrictSyncReconcileStoreDelegates({
           calendar: store.reconcileSyncChanges,
         }),
@@ -2211,8 +2203,6 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
           cache: env.core.cache,
           queue: env.core.queue,
           fences: env.core.fences,
-          onDiskFull: env.core.onDiskFull,
-          teardownSignal: env.ctx.teardownSignal,
           storeDelegates: createStrictSyncReconcileStoreDelegates({
             calendar: store.reconcileSyncChanges,
           }),

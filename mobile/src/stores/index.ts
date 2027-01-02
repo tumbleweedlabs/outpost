@@ -7,7 +7,6 @@ import {
   type CreateStoreCoreBundleOptions,
   type DriveLiveUpsertHook,
   type DriveTombstoneHook,
-  type LegacyBulkReconcilerDelegates,
   type SyncReconcileStoreDelegates,
 } from './core';
 import { createDriveReadThroughStore, type DriveReadThroughStore } from './drive';
@@ -35,12 +34,7 @@ export interface CreateMobileAppStoresOptions {
   /** Optional default chunk size for `reconcileSyncChanges` transactions. */
   readonly defaultChunkSize?: number;
   /** Optional per-App store reconciliation delegate overrides (primarily for testing). */
-  readonly storeDelegates?: SyncReconcileStoreDelegates;
-  /**
-   * Optional injected legacy bulk reconcilers retained until coordinator cutover (#1801).
-   * Automatically skipped for any App with a wired `storeDelegates[app]` delegate.
-   */
-  readonly legacyBulkReconcilers?: LegacyBulkReconcilerDelegates;
+  readonly storeDelegates?: Partial<SyncReconcileStoreDelegates>;
   /** Optional static Drive in-flight full-tree prefetch tombstone hook (Spec 14). */
   readonly onDriveTombstones?: DriveTombstoneHook;
   /** Optional static Drive in-flight full-tree prefetch live-upsert hook (Spec 14). */
@@ -116,11 +110,8 @@ export function createMobileAppStores(
     cache: core.cache,
     queue: core.queue,
     fences: core.fences,
-    onDiskFull: ctx.onDiskFull,
-    teardownSignal: core.teardownSignal,
     defaultChunkSize: options?.defaultChunkSize,
     storeDelegates: {
-      ...options?.storeDelegates,
       mail: options?.storeDelegates?.mail ?? mail.reconcileSyncChanges,
       calendar: options?.storeDelegates?.calendar ?? calendar.reconcileSyncChanges,
       tasks: options?.storeDelegates?.tasks ?? tasks.reconcileSyncChanges,
@@ -132,7 +123,6 @@ export function createMobileAppStores(
         options?.storeDelegates?.notes ??
         ((change, context) => notesRef!.reconcileSyncChanges(change, context)),
     },
-    legacyBulkReconcilers: options?.legacyBulkReconcilers,
     onDriveTombstones: options?.onDriveTombstones,
     onDriveLiveUpserts: options?.onDriveLiveUpserts,
   });

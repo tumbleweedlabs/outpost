@@ -153,8 +153,6 @@ async function createDrivePrefetchHarness(options?: {
     cache: env.core.cache,
     queue: env.core.queue,
     fences: env.core.fences,
-    onDiskFull: env.ctx.onDiskFull,
-    teardownSignal: env.core.teardownSignal,
     storeDelegates: createStrictSyncReconcileStoreDelegates({
       drive: async (change, context) => {
         if (!driveStoreRef) {
