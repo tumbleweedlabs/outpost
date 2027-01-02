@@ -96,6 +96,99 @@ func folderSelectable(attrs []imap.MailboxAttr) bool {
 	return !hasMailboxAttr(attrs, imap.MailboxAttrNoSelect) && !hasMailboxAttr(attrs, imap.MailboxAttrNonExistent)
 }
 
+// isGmailAccount reports whether the account is a Gmail / Google Workspace
+// IMAP account, identified by its provider or Gmail IMAP host.
+func isGmailAccount(provider, imapHost string) bool {
+	if strings.EqualFold(strings.TrimSpace(provider), ProviderGmail) {
+		return true
+	}
+	host, ok := normalizeHostname(imapHost)
+	return ok && (host == "imap.gmail.com" || host == "imap.googlemail.com")
+}
+
+// isGmailRootContainer reports whether imapName is Gmail's top-level virtual
+// container ("[Gmail]" or "[Google Mail]").
+func isGmailRootContainer(imapName string) bool {
+	return strings.EqualFold(imapName, "[Gmail]") || strings.EqualFold(imapName, "[Google Mail]")
+}
+
+// isGmailSystemPath reports whether imapName is Gmail's "[Gmail]" / "[Google Mail]"
+// container or sits anywhere beneath it.
+func isGmailSystemPath(imapName, delimiter string) bool {
+	if isGmailRootContainer(imapName) {
+		return true
+	}
+	delim := delimiter
+	if delim == "" {
+		delim = "/"
+	}
+	parent, _, ok := strings.Cut(imapName, delim)
+	return ok && isGmailRootContainer(parent)
+}
+
+// isGmailVirtualFolder reports whether a listed folder on a Gmail account is
+// one of Gmail's virtual Starred (\Flagged) or Important (\Important) folders
+// that duplicate messages already present in INBOX / All Mail and in Outpost's
+// built-in Starred view.
+func isGmailVirtualFolder(f listedFolder) bool {
+	if hasMailboxAttr(f.Attrs, imap.MailboxAttrFlagged) || hasMailboxAttr(f.Attrs, imap.MailboxAttrImportant) {
+		return true
+	}
+	delim := f.Delimiter
+	if delim == "" {
+		delim = "/"
+	}
+	parent, leaf, ok := strings.Cut(f.IMAPName, delim)
+	if !ok || !isGmailRootContainer(parent) {
+		return false
+	}
+	return strings.EqualFold(leaf, "Starred") || strings.EqualFold(leaf, "Important")
+}
+
+// excludeGmailVirtualFolders drops Gmail's virtual Starred (\Flagged) and
+// Important (\Important) mailboxes from a LIST result.
+func excludeGmailVirtualFolders(listed []listedFolder) []listedFolder {
+	out := make([]listedFolder, 0, len(listed))
+	for _, f := range listed {
+		if isGmailVirtualFolder(f) {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// pruneEmptyGmailContainers drops non-selectable "[Gmail]" / "[Google Mail]"
+// container rows once every remaining selectable child under them has been
+// lifted to a role (or skipped).
+func pruneEmptyGmailContainers(listed []listedFolder, roles map[string]string) []listedFolder {
+	out := make([]listedFolder, 0, len(listed))
+	for _, f := range listed {
+		if !f.Selectable && isGmailRootContainer(f.IMAPName) && !gmailContainerHasUnliftedChild(f, listed, roles) {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+func gmailContainerHasUnliftedChild(container listedFolder, listed []listedFolder, roles map[string]string) bool {
+	delim := container.Delimiter
+	if delim == "" {
+		delim = "/"
+	}
+	prefix := container.IMAPName + delim
+	for _, other := range listed {
+		if !other.Selectable {
+			continue
+		}
+		if len(other.IMAPName) > len(prefix) && strings.EqualFold(other.IMAPName[:len(prefix)], prefix) && roles[other.IMAPName] == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // detectFolderRoles assigns each role to at most one folder: INBOX first, then
 // SPECIAL-USE attributes, then \All as Archive when nothing has \Archive, then
 // folder-name heuristics. It returns IMAP name → role.

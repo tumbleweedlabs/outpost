@@ -59,11 +59,11 @@ import {
   buildOwnMailAddressSet,
   buildSnoozePresets,
   canOverrideMailView,
-  folderDisplayLabel,
   formatEmailTimestamp,
   groupEmailListItems,
   isMultiAccountSelection,
   isPinnedFirstSelection,
+  mailFolderPickerPath,
   normalizeSenderEmail,
   resolveEmailRowCorrespondent,
   resolveFolderRole,
@@ -1269,6 +1269,8 @@ export function EmailListPane({
     return accountIds.size > 1;
   }, [moveModalTarget, selectedItems]);
 
+  const foldersById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
   const moveCandidateFolders = useMemo(() => {
     if (isMultiAccountBulkMove) {
       return [];
@@ -2050,7 +2052,7 @@ export function EmailListPane({
             >
               <Folder size={16} color={colors.textSecondary} strokeWidth={1.85} />
               <Text style={[typography.body, { color: colors.textPrimary }]}>
-                {folderDisplayLabel(folder)}
+                {mailFolderPickerPath(folder, foldersById)}
               </Text>
             </Pressable>
           ))}

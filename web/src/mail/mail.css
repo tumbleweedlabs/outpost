@@ -199,7 +199,11 @@
     color: currentColor;
   }
 
-  /* Sidebar drop targets (folders, Spam, Trash, Starred) while dragging mail. */
+  .mail-folder-row[data-folder-dragging="true"] {
+    opacity: 0.45;
+  }
+
+  /* Sidebar drop targets (folders, Spam, Trash, Starred) while dragging mail or folders. */
   .mail-folder-row[data-drop="true"],
   .mail-nav-item[data-drop="true"] {
     background: var(--selection-bg);

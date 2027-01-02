@@ -85,8 +85,170 @@ export function folderDisplayLabel(
   return (folder.role && FOLDER_ROLE_LABELS[folder.role]) || folder.display_name;
 }
 
-export function isProtectedFolder(folder: Pick<MailFolderResource, 'role'>): boolean {
-  return Boolean(folder.role);
+export function isProtectedFolder(
+  folder: Pick<MailFolderResource, 'role'> &
+    Partial<Pick<MailFolderResource, 'detected_role' | 'imap_name' | 'delimiter' | 'account_id'>>,
+  allFolders?: readonly MailFolderResource[],
+): boolean {
+  if (
+    folder.role ||
+    folder.detected_role ||
+    (folder.imap_name && folder.imap_name.toUpperCase() === 'INBOX')
+  ) {
+    return true;
+  }
+  if (!allFolders || !folder.delimiter || !folder.imap_name) {
+    return false;
+  }
+  const prefix = folder.imap_name + folder.delimiter;
+  return allFolders.some(
+    (other) =>
+      other.account_id === folder.account_id &&
+      other.imap_name.startsWith(prefix) &&
+      Boolean(other.role || other.detected_role),
+  );
+}
+
+export function isGmailMailAccount(
+  account?: Pick<MailAccountResource, 'provider' | 'imap_host'> | null,
+): boolean {
+  if (!account) {
+    return false;
+  }
+  if (account.provider?.trim().toLowerCase() === 'gmail') {
+    return true;
+  }
+  const host = account.imap_host?.trim().toLowerCase().replace(/\.+$/, '');
+  return host === 'imap.gmail.com' || host === 'imap.googlemail.com';
+}
+
+function isGmailSystemPath(imapName: string, delimiter?: string): boolean {
+  const upper = imapName.toUpperCase();
+  if (upper === '[GMAIL]' || upper === '[GOOGLE MAIL]') {
+    return true;
+  }
+  const delim = delimiter || '/';
+  const idx = imapName.indexOf(delim);
+  if (idx <= 0) {
+    return false;
+  }
+  const root = imapName.slice(0, idx).toUpperCase();
+  return root === '[GMAIL]' || root === '[GOOGLE MAIL]';
+}
+
+/**
+ * True for legacy Gmail labels created directly beneath `INBOX/` (such as
+ * `INBOX/TW Labs`) so moving them onto `Inbox (top level)` remains offered to
+ * clean up the legacy `INBOX/` prefix (`RENAME "INBOX/TW Labs" "TW Labs"`).
+ */
+export function isLegacyGmailInboxFolder(
+  folder: MailFolderResource,
+  account?: Pick<MailAccountResource, 'provider' | 'imap_host'> | null,
+): boolean {
+  if (!isGmailMailAccount(account) || !folder.delimiter) {
+    return false;
+  }
+  const prefix = `INBOX${folder.delimiter}`;
+  if (folder.imap_name.length <= prefix.length) {
+    return false;
+  }
+  if (folder.imap_name.slice(0, prefix.length).toUpperCase() !== prefix.toUpperCase()) {
+    return false;
+  }
+  return !folder.imap_name.slice(prefix.length).includes(folder.delimiter);
+}
+
+export function isFolderDescendant(
+  ancestor: MailFolderResource,
+  candidate: MailFolderResource,
+  allFolders: readonly MailFolderResource[],
+): boolean {
+  if (candidate.account_id !== ancestor.account_id || candidate.id === ancestor.id) {
+    return false;
+  }
+  if (
+    ancestor.delimiter &&
+    candidate.imap_name.startsWith(ancestor.imap_name + ancestor.delimiter)
+  ) {
+    return true;
+  }
+  const byId = new Map(allFolders.map((f) => [f.id, f]));
+  const seen = new Set<string>([candidate.id]);
+  let cur = candidate.parent_id ? byId.get(candidate.parent_id) : undefined;
+  while (cur && !seen.has(cur.id)) {
+    if (cur.id === ancestor.id) {
+      return true;
+    }
+    seen.add(cur.id);
+    cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+  }
+  return false;
+}
+
+export interface FolderReparentDestination {
+  readonly key: string;
+  /** `null` moves the folder to top-level under Inbox (personal NAMESPACE prefix). */
+  readonly parentFolderId: string | null;
+  readonly label: string;
+  readonly isInbox: boolean;
+  readonly folder?: MailFolderResource;
+}
+
+/**
+ * Builds the valid destinations for moving a custom Mail Folder: `Inbox (top level)`
+ * (when nested or cleaning up a legacy Gmail `INBOX/...` label) followed by all
+ * valid same-account custom folders sorted A–Z, excluding self, descendants, and
+ * the folder's current parent.
+ */
+export function buildFolderReparentDestinations(
+  source: MailFolderResource,
+  allFolders: readonly MailFolderResource[],
+  account?: Pick<MailAccountResource, 'provider' | 'imap_host'> | null,
+): FolderReparentDestination[] {
+  const acctFolders = allFolders.filter((f) => f.account_id === source.account_id);
+  const byId = new Map(acctFolders.map((f) => [f.id, f]));
+  const inbox = acctFolders.find(
+    (f) => f.role === 'inbox' || f.imap_name.toUpperCase() === 'INBOX',
+  );
+
+  const out: FolderReparentDestination[] = [];
+  const legacyCleanup = isLegacyGmailInboxFolder(source, account);
+  const isNestedBelowCustomParent = Boolean(source.parent_id && source.parent_id !== inbox?.id);
+  if (isNestedBelowCustomParent || legacyCleanup) {
+    out.push({
+      key: 'inbox-top-level',
+      parentFolderId: null,
+      label: 'Inbox (top level)',
+      isInbox: true,
+      folder: inbox,
+    });
+  }
+
+  const gmail = isGmailMailAccount(account);
+  const custom = acctFolders
+    .filter(
+      (f) =>
+        !f.role &&
+        !f.detected_role &&
+        f.imap_name.toUpperCase() !== 'INBOX' &&
+        !(gmail && isGmailSystemPath(f.imap_name, f.delimiter)) &&
+        f.id !== source.id &&
+        f.id !== source.parent_id &&
+        !isFolderDescendant(source, f, acctFolders),
+    )
+    .map((f) => ({
+      key: f.id,
+      parentFolderId: f.id,
+      label: mailFolderPickerPath(f, byId),
+      isInbox: false,
+      folder: f,
+    }))
+    .sort((a, b) =>
+      a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true }),
+    );
+
+  out.push(...custom);
+  return out;
 }
 
 export function selectionTitle(
@@ -219,16 +381,31 @@ export function buildMailFolderTree(folders: readonly MailFolderResource[]): Mai
     string,
     { folder: MailFolderResource; children: MailFolderNode[] }
   >();
+  const inboxByAccount = new Map<
+    string,
+    { folder: MailFolderResource; children: MailFolderNode[] }
+  >();
   for (const folder of folders) {
-    mutableNodes.set(folder.id, { folder, children: [] });
+    const node = { folder, children: [] as MailFolderNode[] };
+    mutableNodes.set(folder.id, node);
+    if (folder.role === 'inbox' && !inboxByAccount.has(folder.account_id)) {
+      inboxByAccount.set(folder.account_id, node);
+    }
   }
   const roots: { folder: MailFolderResource; children: MailFolderNode[] }[] = [];
   for (const node of mutableNodes.values()) {
     const parent = node.folder.parent_id ? mutableNodes.get(node.folder.parent_id) : undefined;
-    if (node.folder.role || !parent) {
+    if (node.folder.role) {
       roots.push(node);
-    } else {
+    } else if (parent) {
       parent.children.push(node);
+    } else {
+      const inbox = inboxByAccount.get(node.folder.account_id);
+      if (inbox) {
+        inbox.children.push(node);
+      } else {
+        roots.push(node);
+      }
     }
   }
 
@@ -246,6 +423,58 @@ export function buildMailFolderTree(folders: readonly MailFolderResource[]): Mai
   return prune(roots).sort(
     (a, b) => folderRoleRank(a.folder.role) - folderRoleRank(b.folder.role) || byName(a, b),
   );
+}
+
+/**
+ * Returns the ancestor folder IDs that must be expanded in the rendered folder
+ * tree to reveal `folderId`. Stops whenever a folder has a built-in role so
+ * lifted role folders (and custom folders nested beneath them) never expand
+ * `Inbox`, while top-level custom folders visually attached under `Inbox`
+ * include the account's `Inbox` ID.
+ */
+export function mailFolderAncestorIds(
+  folders: readonly MailFolderResource[],
+  folderId: string | undefined,
+): Set<string> {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const out = new Set<string>();
+  let cur = folderId ? byId.get(folderId) : undefined;
+  while (cur && !cur.role) {
+    const parent = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+    if (!parent) {
+      const inbox = folders.find((f) => f.role === 'inbox' && f.account_id === cur!.account_id);
+      if (inbox && inbox.id !== cur.id) {
+        out.add(inbox.id);
+      }
+      break;
+    }
+    if (out.has(parent.id)) {
+      break;
+    }
+    out.add(parent.id);
+    cur = parent;
+  }
+  return out;
+}
+
+/**
+ * Formats a folder's Move picker path as `"Parent / Child"`, stopping before
+ * any built-in role folder so nested custom folders are never prefixed with
+ * `"Inbox /"`.
+ */
+export function mailFolderPickerPath(
+  folder: MailFolderResource,
+  byId: ReadonlyMap<string, MailFolderResource>,
+): string {
+  const parts = [folderDisplayLabel(folder)];
+  let cur = folder.parent_id ? byId.get(folder.parent_id) : undefined;
+  const seen = new Set<string>([folder.id]);
+  while (cur && !seen.has(cur.id) && !cur.role) {
+    seen.add(cur.id);
+    parts.unshift(folderDisplayLabel(cur));
+    cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+  }
+  return parts.join(' / ');
 }
 
 /**

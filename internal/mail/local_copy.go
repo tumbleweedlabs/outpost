@@ -277,9 +277,10 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 	if err != nil {
 		return nil, err
 	}
-	// Wait behind sync and flag write-back for the account's one command
-	// connection.
-	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	// Take the account's command connection at interactive priority so an
+	// active background sync yields between batches instead of blocking the
+	// User from opening a message.
+	ctx, releaseSlot, err := s.acquireInteractiveDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -824,6 +825,11 @@ func (s *Service) prefetchWindowBodies(ctx context.Context, run *accountSyncRun)
 		if full {
 			return res, nil
 		}
+		if run.shouldYield() {
+			res.hasMore = true
+			res.yielded = true
+			return res, nil
+		}
 		_ = run.conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		sel, err := run.client.Select(group[0].FolderImapName, &imap.SelectOptions{ReadOnly: true}).Wait()
 		if err != nil {
@@ -844,6 +850,11 @@ func (s *Service) prefetchWindowBodies(ctx context.Context, run *accountSyncRun)
 			uids = append(uids, imap.UID(r.Uid))
 		}
 		for start := 0; start < len(uids); start += syncBatchSize {
+			if run.shouldYield() {
+				res.hasMore = true
+				res.yielded = true
+				return res, nil
+			}
 			if res.progressMade && time.Since(run.start) >= defaultSyncRunBudget {
 				res.hasMore = true
 				return res, nil

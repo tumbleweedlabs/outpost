@@ -22,7 +22,12 @@ import {
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import type { MailFolder } from './api';
-import { folderIsProtected } from './folder-manage-api';
+import {
+  folderIsProtected,
+  isMailFolderDrag,
+  MAIL_FOLDER_DRAG_TYPE,
+  type FolderNestDropVerdict,
+} from './folder-manage-api';
 import { isMailRowsDrag, type MailDropState, type MailDropVerdict } from './mail-drag';
 import { useStackedViewport } from './reading-split';
 
@@ -79,17 +84,33 @@ const byName = (a: FolderNode, b: FolderNode) =>
 /**
  * Builds the account's folder tree. Folders with a role are lifted to the
  * top in role order, wherever they sit on the server (Gmail keeps them under
- * "[Gmail]"). A container folder that cannot be opened and has nothing left
- * under it is dropped.
+ * "[Gmail]"). Top-level custom folders without a server parent attach visually
+ * under the account's Inbox (when present) so every provider shares one calm
+ * hierarchy without changing native IMAP paths. A container folder that cannot
+ * be opened and has nothing left under it is dropped.
  */
 export function buildFolderTree(folders: MailFolder[]): FolderNode[] {
   const nodes = new Map<string, FolderNode>();
-  for (const f of folders) nodes.set(f.id, { folder: f, children: [] });
+  const inboxByAccount = new Map<string, FolderNode>();
+  for (const f of folders) {
+    const node: FolderNode = { folder: f, children: [] };
+    nodes.set(f.id, node);
+    if (f.role === 'inbox' && !inboxByAccount.has(f.account_id)) {
+      inboxByAccount.set(f.account_id, node);
+    }
+  }
   const roots: FolderNode[] = [];
   for (const node of nodes.values()) {
     const parent = node.folder.parent_id ? nodes.get(node.folder.parent_id) : undefined;
-    if (node.folder.role || !parent) roots.push(node);
-    else parent.children.push(node);
+    if (node.folder.role) {
+      roots.push(node);
+    } else if (parent) {
+      parent.children.push(node);
+    } else {
+      const inbox = inboxByAccount.get(node.folder.account_id);
+      if (inbox) inbox.children.push(node);
+      else roots.push(node);
+    }
   }
   const prune = (list: FolderNode[]): FolderNode[] =>
     list
@@ -104,23 +125,32 @@ export function buildFolderTree(folders: MailFolder[]): FolderNode[] {
  * Returns the ancestor folder IDs that must be expanded in the rendered tree to
  * reveal `id`. Stops whenever `cur.role` is truthy so lifted role folders (and
  * custom folders nested beneath them) on `INBOX.`-namespace servers never
- * expand `Inbox`.
+ * expand `Inbox`, while top-level custom folders visually attached under
+ * `Inbox` include the account's `Inbox` ID.
  */
 export function ancestorIDs(folders: MailFolder[], id: string | undefined): Set<string> {
   const byID = new Map(folders.map((f) => [f.id, f]));
   const out = new Set<string>();
   let cur = id ? byID.get(id) : undefined;
-  while (cur && !cur.role && cur.parent_id && !out.has(cur.parent_id)) {
-    out.add(cur.parent_id);
-    cur = byID.get(cur.parent_id);
+  while (cur && !cur.role) {
+    const parent = cur.parent_id ? byID.get(cur.parent_id) : undefined;
+    if (!parent) {
+      const inbox = folders.find((f) => f.role === 'inbox' && f.account_id === cur!.account_id);
+      if (inbox && inbox.id !== cur.id) out.add(inbox.id);
+      break;
+    }
+    if (out.has(parent.id)) break;
+    out.add(parent.id);
+    cur = parent;
   }
   return out;
 }
 
-/** New folder, Rename, Delete, Empty Drafts/Trash/Spam and dropping messages, for one account's tree. */
+/** New folder, Rename, Move, Delete, Empty Drafts/Trash/Spam and dropping messages/folders, for one account's tree. */
 export interface FolderTreeManage {
   onNewFolder: (parent?: MailFolder) => void;
   onRename: (folder: MailFolder) => void;
+  onMoveFolder: (folder: MailFolder) => void;
   onDelete: (folder: MailFolder) => void;
   onEmpty: (folder: MailFolder) => void;
   /** Total unsent drafts (local + remote) for this account, so Empty Drafts reflects local drafts too. */
@@ -132,6 +162,15 @@ export interface FolderTreeManage {
   /** Evaluates whether the folder accepts, refuses, or ignores the active mail drag. */
   evaluateDrop: (folder: MailFolder) => MailDropVerdict;
   onDropRows: (folder: MailFolder) => void;
+  /** Whether custom folders can be dragged to nest on desktop. */
+  canDragFolders?: boolean;
+  /** Folder ID currently being dragged in the sidebar, if any. */
+  draggingFolderID?: string | null;
+  onStartFolderDrag?: (folder: MailFolder) => void;
+  onEndFolderDrag?: () => void;
+  /** Evaluates dropping the currently dragged custom folder onto `folder`. */
+  evaluateFolderDrop?: (folder: MailFolder) => FolderNestDropVerdict;
+  onDropFolder?: (folder: MailFolder) => void;
   /** How many rows are checked, when they all belong to checkedAccountID. */
   checkedCount: number;
   checkedAccountID: string | null;
@@ -151,6 +190,7 @@ export interface MailFolderMenuTarget {
   onMoveChecked: () => void;
   onNewFolderInside: () => void;
   onRename: () => void;
+  onMoveFolder: () => void;
   onDelete: () => void;
   onEmpty: () => void;
 }
@@ -179,6 +219,13 @@ export const mailFolderMenuActions = defineContextMenuActions<MailFolderMenuTarg
     scope: 'any',
     visible: ({ target }) => !target.protected,
     onSelect: ({ target }) => target.onRename(),
+  },
+  {
+    id: 'move-folder',
+    label: 'Move to folder…',
+    scope: 'any',
+    visible: ({ target }) => !target.protected,
+    onSelect: ({ target }) => target.onMoveFolder(),
   },
   {
     id: 'delete',
@@ -284,7 +331,7 @@ export function MailFolderTree({
   // them no relatedTarget, so a count of enters minus leaves says when the
   // pointer has really left the folder.
   const dropDepth = useRef({ id: '', depth: 0 });
-  const dragging = manage?.dragging ?? false;
+  const dragging = (manage?.dragging ?? false) || Boolean(manage?.draggingFolderID);
 
   useEffect(() => {
     if (dragging) return;
@@ -348,6 +395,10 @@ export function MailFolderTree({
         skipFinalFocus();
         manage?.onRename(folder);
       },
+      onMoveFolder: () => {
+        skipFinalFocus();
+        manage?.onMoveFolder(folder);
+      },
       onDelete: () => {
         skipFinalFocus();
         manage?.onDelete(folder);
@@ -372,6 +423,9 @@ export function MailFolderTree({
           <span className="mail-nav-count">{folder.unread_count}</span>
         ) : null;
       const dropState = dropTarget?.id === folder.id ? dropTarget.state : undefined;
+      const isProtected = folderIsProtected(folder, folders);
+      const canDragFolder = Boolean(manage?.canDragFolders && !isProtected);
+      const isFolderDragging = manage?.draggingFolderID === folder.id;
       const handleDoubleClick = hasChildren
         ? (event: MouseEvent) => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -386,6 +440,7 @@ export function MailFolderTree({
             data-folder-id={folder.id}
             data-active={isSelected ? 'true' : undefined}
             data-drop={dropState}
+            data-folder-dragging={isFolderDragging ? 'true' : undefined}
           >
             {hasChildren ? (
               <Tip label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}>
@@ -414,12 +469,31 @@ export function MailFolderTree({
                 aria-current={isSelected ? 'page' : undefined}
                 title={folder.role ? folder.imap_name : undefined}
                 data-folder-id={folder.id}
+                draggable={canDragFolder}
                 onClick={() => onSelect(folder.id)}
                 onDoubleClick={handleDoubleClick}
+                onDragStart={(e) => {
+                  if (!canDragFolder) return;
+                  e.stopPropagation();
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData(MAIL_FOLDER_DRAG_TYPE, folder.id);
+                  e.dataTransfer.setData('text/plain', label);
+                  manage?.onStartFolderDrag?.(folder);
+                }}
+                onDragEnd={() => {
+                  if (!canDragFolder) return;
+                  dropDepth.current = { id: '', depth: 0 };
+                  setDropTarget(null);
+                  manage?.onEndFolderDrag?.();
+                }}
                 onDragEnter={(e) => {
-                  if (!manage || !isMailRowsDrag(e)) return;
-                  const verdict = manage.evaluateDrop(folder);
-                  if (verdict.status === 'noop') return;
+                  if (!manage) return;
+                  const verdict = isMailRowsDrag(e)
+                    ? manage.evaluateDrop(folder)
+                    : isMailFolderDrag(e)
+                      ? manage.evaluateFolderDrop?.(folder)
+                      : undefined;
+                  if (!verdict || verdict.status === 'noop') return;
                   e.preventDefault();
                   const d = dropDepth.current;
                   dropDepth.current = {
@@ -432,8 +506,13 @@ export function MailFolderTree({
                   );
                 }}
                 onDragOver={(e) => {
-                  if (!manage || !isMailRowsDrag(e)) return;
-                  const verdict = manage.evaluateDrop(folder);
+                  if (!manage) return;
+                  const verdict = isMailRowsDrag(e)
+                    ? manage.evaluateDrop(folder)
+                    : isMailFolderDrag(e)
+                      ? manage.evaluateFolderDrop?.(folder)
+                      : undefined;
+                  if (!verdict) return;
                   if (verdict.status === 'noop') {
                     setDropTarget((cur) => (cur?.id === folder.id ? null : cur));
                     e.dataTransfer.dropEffect = 'none';
@@ -462,11 +541,18 @@ export function MailFolderTree({
                 onDrop={(e) => {
                   dropDepth.current = { id: '', depth: 0 };
                   setDropTarget(null);
-                  if (!manage || !isMailRowsDrag(e)) return;
-                  const verdict = manage.evaluateDrop(folder);
-                  if (verdict.status === 'noop') return;
-                  e.preventDefault();
-                  manage.onDropRows(folder);
+                  if (!manage) return;
+                  if (isMailRowsDrag(e)) {
+                    const verdict = manage.evaluateDrop(folder);
+                    if (verdict.status === 'noop') return;
+                    e.preventDefault();
+                    manage.onDropRows(folder);
+                  } else if (isMailFolderDrag(e)) {
+                    const verdict = manage.evaluateFolderDrop?.(folder);
+                    if (!verdict || verdict.status === 'noop') return;
+                    e.preventDefault();
+                    manage.onDropFolder?.(folder);
+                  }
                 }}
               >
                 <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
@@ -476,7 +562,74 @@ export function MailFolderTree({
             ) : (
               <span
                 className="mail-nav-item mail-nav-item-static"
+                data-folder-id={folder.id}
+                draggable={canDragFolder}
                 onDoubleClick={handleDoubleClick}
+                onDragStart={(e) => {
+                  if (!canDragFolder) return;
+                  e.stopPropagation();
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData(MAIL_FOLDER_DRAG_TYPE, folder.id);
+                  e.dataTransfer.setData('text/plain', label);
+                  manage?.onStartFolderDrag?.(folder);
+                }}
+                onDragEnd={() => {
+                  if (!canDragFolder) return;
+                  dropDepth.current = { id: '', depth: 0 };
+                  setDropTarget(null);
+                  manage?.onEndFolderDrag?.();
+                }}
+                onDragEnter={(e) => {
+                  if (!manage || !isMailFolderDrag(e)) return;
+                  const verdict = manage.evaluateFolderDrop?.(folder);
+                  if (!verdict || verdict.status === 'noop') return;
+                  e.preventDefault();
+                  const d = dropDepth.current;
+                  dropDepth.current = {
+                    id: folder.id,
+                    depth: d.id === folder.id ? d.depth + 1 : 1,
+                  };
+                  const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
+                  setDropTarget((cur) =>
+                    cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state },
+                  );
+                }}
+                onDragOver={(e) => {
+                  if (!manage || !isMailFolderDrag(e)) return;
+                  const verdict = manage.evaluateFolderDrop?.(folder);
+                  if (!verdict) return;
+                  if (verdict.status === 'noop') {
+                    setDropTarget((cur) => (cur?.id === folder.id ? null : cur));
+                    e.dataTransfer.dropEffect = 'none';
+                    return;
+                  }
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
+                  setDropTarget((cur) =>
+                    cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state },
+                  );
+                }}
+                onDragLeave={(e) => {
+                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
+                    return;
+                  const d = dropDepth.current;
+                  if (d.id === folder.id && d.depth > 1) {
+                    d.depth -= 1;
+                    return;
+                  }
+                  if (d.id === folder.id) dropDepth.current = { id: '', depth: 0 };
+                  setDropTarget((cur) => (cur?.id === folder.id ? null : cur));
+                }}
+                onDrop={(e) => {
+                  dropDepth.current = { id: '', depth: 0 };
+                  setDropTarget(null);
+                  if (!manage || !isMailFolderDrag(e)) return;
+                  const verdict = manage.evaluateFolderDrop?.(folder);
+                  if (!verdict || verdict.status === 'noop') return;
+                  e.preventDefault();
+                  manage.onDropFolder?.(folder);
+                }}
               >
                 <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="mail-nav-label">{label}</span>

@@ -1,6 +1,3 @@
--- name: ListGoogleItems :many
-SELECT * FROM google_calendar_items WHERE collection_id = ? ORDER BY google_id;
-
 -- name: UpsertGoogleItem :exec
 INSERT INTO google_calendar_items (collection_id, google_id, ical_uid, data) VALUES (?, ?, ?, ?)
 ON CONFLICT (collection_id, google_id) DO UPDATE SET ical_uid = excluded.ical_uid, data = excluded.data;
@@ -18,6 +15,50 @@ SELECT * FROM google_calendar_items WHERE collection_id = ? AND ical_uid = ? ORD
 
 -- name: GetGoogleItem :one
 SELECT * FROM google_calendar_items WHERE collection_id = ? AND google_id = ?;
+
+-- Keyset-paginated google_id scan for pruning absent items after a streaming
+-- full sync without loading event payloads into memory.
+-- name: ListGoogleItemIDsPage :many
+SELECT google_id FROM google_calendar_items
+WHERE collection_id = sqlc.arg(collection_id) AND google_id > sqlc.arg(after_id)
+ORDER BY google_id
+LIMIT sqlc.arg(page_limit);
+
+-- Keyset-paginated distinct iCalUID scan for bounded-batch rebuilds when a
+-- calendar's default reminders change.
+-- name: ListGoogleItemUIDsPage :many
+SELECT DISTINCT ical_uid FROM google_calendar_items
+WHERE collection_id = sqlc.arg(collection_id) AND ical_uid > sqlc.arg(after_uid)
+ORDER BY ical_uid
+LIMIT sqlc.arg(page_limit);
+
+-- Keyset-paginated dav_objects scan for bounded-batch pruning after a
+-- streaming full sync.
+-- name: ListGoogleDAVObjectsPage :many
+SELECT * FROM dav_objects
+WHERE collection_id = sqlc.arg(collection_id) AND href > sqlc.arg(after_href)
+ORDER BY href
+LIMIT sqlc.arg(page_limit);
+
+-- Live mirrored event count for empty-collection safety checks without
+-- scanning every dav_objects row into memory.
+-- name: CountLiveDAVEventObjects :one
+SELECT count(*) FROM dav_objects
+WHERE collection_id = ? AND kind = 'event' AND event_id IS NOT NULL;
+
+-- Fast check so bounded Google sync batches skip per-event conflict refresh
+-- queries when a collection has no open Sync Conflicts.
+-- name: HasCollectionSyncConflicts :one
+SELECT EXISTS(SELECT 1 FROM sync_conflicts WHERE collection_id = ?);
+
+-- Stored lone instances of a series whose master was never visible to this
+-- account, so a cancelled master tombstone can still clear them.
+-- name: ListGoogleItemUIDsByRecurringEventID :many
+SELECT DISTINCT ical_uid FROM google_calendar_items
+WHERE collection_id = sqlc.arg(collection_id)
+  AND json_valid(data)
+  AND json_extract(data, '$.recurringEventId') = CAST(sqlc.arg(recurring_event_id) AS TEXT)
+ORDER BY ical_uid;
 
 -- name: GetGoogleChannel :one
 SELECT * FROM google_calendar_channels WHERE id = ?;

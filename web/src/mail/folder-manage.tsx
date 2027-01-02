@@ -7,18 +7,23 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { Folder, FolderPlus } from 'lucide-react';
+import { Folder, FolderPlus, Inbox } from 'lucide-react';
 import { newIdempotencyKey } from '../api/idempotency';
-import type { MailFolder } from './api';
+import { showToast } from '../components/ui/toast';
+import type { MailAccount, MailFolder } from './api';
 import { folderIcon, folderLabel } from './folder-tree';
 import {
+  buildFolderReparentDestinations,
   folderIsProtected,
+  MAIL_FOLDER_DRAG_TYPE,
   MAIL_ROWS_DRAG_TYPE,
   useCreateMailFolder,
   useDeleteMailFolder,
   useEmptyMailFolder,
+  useMoveMailFolder,
   useRenameMailFolder,
   type FolderDialogState,
+  type FolderReparentDestination,
 } from './folder-manage-api';
 import {
   buildMovePickerOptions,
@@ -33,7 +38,7 @@ import {
 } from '../components/ui/use-phone-native-dialog';
 import './folder-manage.css';
 
-export { folderIsProtected, MAIL_ROWS_DRAG_TYPE, type FolderDialogState };
+export { folderIsProtected, MAIL_FOLDER_DRAG_TYPE, MAIL_ROWS_DRAG_TYPE, type FolderDialogState };
 
 function useModal(onClose: () => void, options?: { dirty?: boolean; busy?: boolean }) {
   const modal = usePhoneNativeDialog({
@@ -50,11 +55,12 @@ function useModal(onClose: () => void, options?: { dirty?: boolean; busy?: boole
   return modal;
 }
 
-/** New folder, Rename, Delete and Empty Drafts/Trash/Spam, one dialog at a time. */
+/** New folder, Rename, Move, Delete and Empty Drafts/Trash/Spam, one dialog at a time. */
 export function FolderDialog({
   userID,
   state,
   folders,
+  accounts,
   draftsAccountCounts,
   onEmptied,
   onClose,
@@ -62,12 +68,25 @@ export function FolderDialog({
   userID: string;
   state: FolderDialogState;
   folders?: MailFolder[];
+  accounts?: MailAccount[];
   draftsAccountCounts?: Record<string, number>;
   onEmptied?: (folder: MailFolder) => void;
   onClose: () => void;
 }) {
   if (state.kind === 'delete')
     return <DeleteFolderDialog userID={userID} folder={state.folder} onClose={onClose} />;
+  if (state.kind === 'move') {
+    const account = accounts?.find((a) => a.id === state.folder.account_id);
+    return (
+      <MoveCustomFolderDialog
+        userID={userID}
+        folder={state.folder}
+        folders={folders ?? []}
+        account={account}
+        onClose={onClose}
+      />
+    );
+  }
   if (state.kind === 'empty') {
     const current = folders?.find((f) => f.id === state.folder.id) ?? state.folder;
     const draftCount =
@@ -94,7 +113,7 @@ function NameFolderDialog({
   onClose,
 }: {
   userID: string;
-  state: Exclude<FolderDialogState, { kind: 'delete' | 'empty' }>;
+  state: Exclude<FolderDialogState, { kind: 'delete' | 'empty' | 'move' }>;
   onClose: () => void;
 }) {
   const titleID = useId();
@@ -184,6 +203,209 @@ function NameFolderDialog({
           </button>
         </div>
       </form>
+    </dialog>
+  );
+}
+
+function MoveCustomFolderDialog({
+  userID,
+  folder,
+  folders,
+  account,
+  onClose,
+}: {
+  userID: string;
+  folder: MailFolder;
+  folders: MailFolder[];
+  account?: MailAccount;
+  onClose: () => void;
+}) {
+  const titleID = useId();
+  const listID = useId();
+  const errorID = useId();
+  const move = useMoveMailFolder(userID);
+  const [query, setQuery] = useState('');
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const modal = useModal(onClose, { dirty: false, busy: move.isPending });
+
+  const allDestinations = useMemo(
+    () => buildFolderReparentDestinations(folder, folders, account),
+    [folder, folders, account],
+  );
+  const destinations = useMemo(
+    () => buildFolderReparentDestinations(folder, folders, account, query),
+    [folder, folders, account, query],
+  );
+
+  const activeIndex = useMemo(() => {
+    if (destinations.length === 0) return -1;
+    if (activeKey !== null) {
+      const found = destinations.findIndex((d) => d.key === activeKey);
+      if (found >= 0) return found;
+    }
+    return 0;
+  }, [destinations, activeKey]);
+
+  const activeDest = activeIndex >= 0 ? destinations[activeIndex] : undefined;
+  const optionID = (dest: FolderReparentDestination) => `${listID}-${dest.key}`;
+  const activeOptionID = activeDest ? optionID(activeDest) : null;
+
+  useEffect(() => {
+    if (!activeOptionID) return;
+    document.getElementById(activeOptionID)?.scrollIntoView({ block: 'nearest' });
+  }, [activeOptionID]);
+
+  function choose(dest: FolderReparentDestination) {
+    if (move.isPending) return;
+    move.mutate(
+      { id: folder.id, parentFolderID: dest.parentFolderID },
+      {
+        onSuccess: () => {
+          modal.closeDialog();
+          showToast({
+            message: dest.isInbox
+              ? `Moved “${folderLabel(folder)}” to Inbox`
+              : `Moved “${folderLabel(folder)}” into “${dest.label}”`,
+          });
+        },
+      },
+    );
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (destinations.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = destinations[Math.min(activeIndex + 1, destinations.length - 1)];
+      if (next) setActiveKey(next.key);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prev = destinations[Math.max(activeIndex - 1, 0)];
+      if (prev) setActiveKey(prev.key);
+    } else if (event.key === 'Home' && event.ctrlKey) {
+      event.preventDefault();
+      if (destinations[0]) setActiveKey(destinations[0].key);
+    } else if (event.key === 'End' && event.ctrlKey) {
+      event.preventDefault();
+      const last = destinations[destinations.length - 1];
+      if (last) setActiveKey(last.key);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (activeDest) choose(activeDest);
+    }
+  }
+
+  return (
+    <dialog
+      {...modal.dialogProps}
+      className={`mail-folder-dialog mail-move-picker ${PHONE_OVERLAY_CLASSES.sheet}`}
+      aria-labelledby={titleID}
+      data-testid="mail-folder-move-picker"
+    >
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-folder-move-picker-handle"
+      />
+      <h1 id={titleID}>Move “{folderLabel(folder)}” to folder</h1>
+      {allDestinations.length === 0 ? (
+        <>
+          <p>No other folders to move this into.</p>
+          <div className="mail-folder-dialog-actions">
+            <button
+              type="button"
+              className="secondary-button"
+              autoFocus
+              onClick={modal.closeDialog}
+            >
+              Close
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <input
+            type="text"
+            className="mail-move-picker-input"
+            role="combobox"
+            aria-label="Destination folder"
+            aria-expanded="true"
+            aria-controls={listID}
+            aria-autocomplete="list"
+            aria-activedescendant={activeDest ? optionID(activeDest) : undefined}
+            aria-invalid={move.isError || undefined}
+            aria-describedby={move.isError ? errorID : undefined}
+            placeholder="Filter destination folders"
+            data-dirty-ignore=""
+            autoFocus
+            readOnly={move.isPending}
+            value={query}
+            onChange={(e) => {
+              if (move.isPending) return;
+              setQuery(e.target.value);
+              setActiveKey(null);
+              move.reset();
+            }}
+            onKeyDown={onKeyDown}
+          />
+          {move.isError && (
+            <p id={errorID} className="mail-folder-dialog-error" role="alert">
+              {move.error.message}
+            </p>
+          )}
+          {destinations.length === 0 ? (
+            <p className="mail-move-picker-empty" role="status">
+              No folder matches.
+            </p>
+          ) : (
+            <div
+              id={listID}
+              role="listbox"
+              aria-label="Destination folders"
+              className="mail-move-picker-list"
+            >
+              {destinations.map((dest, index) => {
+                const Icon = dest.isInbox ? Inbox : Folder;
+                return (
+                  <div
+                    key={dest.key}
+                    id={optionID(dest)}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={index === activeIndex}
+                    aria-disabled={move.isPending || undefined}
+                    onMouseMove={() => setActiveKey(dest.key)}
+                    onClick={() => choose(dest)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        choose(dest);
+                      }
+                    }}
+                  >
+                    <Icon size={15} aria-hidden="true" />
+                    <span className="mail-move-picker-name">{dest.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div
+            className={modal.isPhone ? 'mail-folder-sheet-footer' : 'mail-folder-dialog-actions'}
+          >
+            <button
+              type="button"
+              className={
+                modal.isPhone ? 'secondary-button mail-folder-sheet-cancel' : 'secondary-button'
+              }
+              disabled={move.isPending}
+              onClick={modal.closeDialog}
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      )}
     </dialog>
   );
 }

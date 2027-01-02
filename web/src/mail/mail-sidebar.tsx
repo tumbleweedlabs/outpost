@@ -1,5 +1,6 @@
 import { AlertTriangle, ChevronDown, ChevronRight, GripVertical } from 'lucide-react';
 import { useMemo, useRef, useState, type DragEvent } from 'react';
+import { showToast } from '../components/ui/toast';
 import {
   MAIL_ACCOUNT_DRAG_TYPE,
   computeAccountReorder,
@@ -8,9 +9,10 @@ import {
   type AccountDropPlacement,
 } from './account-order';
 import { AccountReconnectHint } from './account-reconnect-hint';
-import { useReorderMailAccounts, type MailAccount } from './api';
+import { useReorderMailAccounts, type MailAccount, type MailFolder } from './api';
 import type { FolderDialogState } from './folder-manage';
-import { MailFolderTree } from './folder-tree';
+import { evaluateFolderNestDrop, useMoveMailFolder } from './folder-manage-api';
+import { folderLabel, MailFolderTree } from './folder-tree';
 import { evaluateFolderDrop, evaluateMailViewDrop, evaluateUnifiedDrop } from './mail-drag';
 import type { ListRow } from './mail-list-rows';
 import { OutboxNavItem } from './outbox/outbox-nav';
@@ -60,7 +62,10 @@ export function MailSidebar({
   } = view;
   const searchActive = view.search.active;
   const reorderAccounts = useReorderMailAccounts(userID);
+  const moveFolder = useMoveMailFolder(userID);
   const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>({});
+  const [draggedFolder, setDraggedFolder] = useState<MailFolder | null>(null);
+  const draggedFolderRef = useRef<MailFolder | null>(null);
   const [dragAccountID, setDragAccountID] = useState<string | null>(null);
   const dragAccountIDRef = useRef<string | null>(null);
   const [accountDropTarget, setAccountDropTarget] = useState<{
@@ -90,6 +95,50 @@ export function MailSidebar({
         return cur;
       return next;
     });
+  }
+
+  function startFolderDrag(folder: MailFolder) {
+    draggedFolderRef.current = folder;
+    setDraggedFolder(folder);
+  }
+
+  function clearFolderDrag() {
+    draggedFolderRef.current = null;
+    setDraggedFolder(null);
+  }
+
+  function evaluateDraggedFolderDrop(target: MailFolder) {
+    const source = draggedFolderRef.current ?? draggedFolder;
+    if (!source) return { status: 'noop' as const };
+    return evaluateFolderNestDrop(source, target, folders, accountsByID);
+  }
+
+  function handleDropFolder(target: MailFolder) {
+    const source = draggedFolderRef.current ?? draggedFolder;
+    clearFolderDrag();
+    if (!source) return;
+    const verdict = evaluateFolderNestDrop(source, target, folders, accountsByID);
+    if (verdict.status === 'noop') return;
+    if (verdict.status === 'invalid') {
+      showToast({ message: verdict.message, detail: verdict.detail });
+      return;
+    }
+    void moveFolder
+      .mutateAsync({ id: source.id, parentFolderID: verdict.parentFolderID })
+      .then(() => {
+        showToast({
+          message:
+            verdict.parentFolderID === null
+              ? `Moved “${folderLabel(source)}” to Inbox`
+              : `Moved “${folderLabel(source)}” into “${verdict.destinationLabel}”`,
+        });
+      })
+      .catch((err: unknown) => {
+        showToast({
+          message: `Can’t move “${folderLabel(source)}”`,
+          detail: err instanceof Error ? err.message : 'Folder move failed.',
+        });
+      });
   }
 
   function startAccountDrag(e: DragEvent, account: MailAccount) {
@@ -355,6 +404,7 @@ export function MailSidebar({
                           onNewFolder: (parent) =>
                             onOpenFolderDialog({ kind: 'create', accountID: account.id, parent }),
                           onRename: (folder) => onOpenFolderDialog({ kind: 'rename', folder }),
+                          onMoveFolder: (folder) => onOpenFolderDialog({ kind: 'move', folder }),
                           onDelete: (folder) => onOpenFolderDialog({ kind: 'delete', folder }),
                           onEmpty: (folder) => onOpenFolderDialog({ kind: 'empty', folder }),
                           draftsCount: draftsAccountCounts[account.id] ?? 0,
@@ -377,6 +427,12 @@ export function MailSidebar({
                                 accountsByID,
                               ),
                             ),
+                          canDragFolders: !phone,
+                          draggingFolderID: draggedFolder?.id ?? null,
+                          onStartFolderDrag: startFolderDrag,
+                          onEndFolderDrag: clearFolderDrag,
+                          evaluateFolderDrop: evaluateDraggedFolderDrop,
+                          onDropFolder: handleDropFolder,
                           checkedCount: selectedAccountIDs.length === 1 ? selectedRows.length : 0,
                           checkedAccountID:
                             selectedAccountIDs.length === 1 ? selectedAccountIDs[0]! : null,

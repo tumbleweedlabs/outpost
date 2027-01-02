@@ -24,35 +24,55 @@ const accountStatePaused = "reauthorization_required"
 // connection while the account was paused. It matches ErrMailAuthFailed.
 var errAccountPaused = fmt.Errorf("%w (sync is paused until the account is reconnected)", ErrMailAuthFailed)
 
-// acquireDialSlot waits for the account's one command connection at normal
-// priority, then checks the account still exists, its owner is active and it
-// was not paused while this waited: the credentials the caller read before
-// waiting may be the ones the server just refused, and a paused account never
-// dials. Reconnect and the connection test use acquireCommandSlot, since they
-// sign in with credentials not yet refused.
+// acquireInteractiveDialSlot waits for the account's one command connection at
+// interactive priority, ahead of queued BackgroundSync and Low callers, then
+// checks the account still exists, its owner is active and it was not paused
+// while this waited: the credentials the caller read before waiting may be the
+// ones the server just refused, and a paused account never dials. Reconnect
+// and the connection test use withAccountCommandSlot, since they sign in with
+// credentials not yet refused.
 //
 // Use the returned context for the connection: it ends when the account is
 // removed or its owner suspended or deleted, which closes the connection
 // mid-command. release frees the slot and ends that context.
-func (s *Service) acquireDialSlot(ctx context.Context, workspaceID, accountID string) (context.Context, func(), error) {
-	return s.acquireDialSlotWithPriority(ctx, workspaceID, accountID, commandSlotPriorityNormal)
+func (s *Service) acquireInteractiveDialSlot(ctx context.Context, workspaceID, accountID string) (context.Context, func(), error) {
+	return s.acquireDialSlotWithPriority(ctx, workspaceID, accountID, commandSlotPriorityInteractive)
 }
 
-// acquireLowPriorityDialSlot is acquireDialSlot for low-priority background
-// work (such as full-history mail text archive backfill). It waits behind all
-// normal-priority callers, cancels cleanly via the returned context when the
-// account is removed or its owner is suspended or deleted, and returns a
-// lowPriorityCommandSlot handle whose Release, ShouldYield, and YieldCh
-// methods let the caller yield immediately between work slices whenever a
-// normal-priority caller queues for the account.
-func (s *Service) acquireLowPriorityDialSlot(ctx context.Context, workspaceID, accountID string) (context.Context, *lowPriorityCommandSlot, error) {
+// acquireBackgroundDialSlot is acquireInteractiveDialSlot for background sync
+// and write-backs (account sync, draft sync, Sent copy). It waits behind
+// interactive callers and ahead of low-priority backfill, and returns a
+// heldCommandSlot handle whose ShouldYield and YieldCh methods signal when an
+// interactive caller queues for the same account (checked by
+// runSyncAccountIMAP between batches and folders).
+func (s *Service) acquireBackgroundDialSlot(ctx context.Context, workspaceID, accountID string) (context.Context, *heldCommandSlot, error) {
+	opCtx, release, err := s.acquireDialSlotWithPriority(ctx, workspaceID, accountID, commandSlotPriorityBackgroundSync)
+	if err != nil {
+		return nil, nil, err
+	}
+	return opCtx, &heldCommandSlot{
+		slot:     s.commandSlotFor(accountID),
+		priority: commandSlotPriorityBackgroundSync,
+		release:  release,
+	}, nil
+}
+
+// acquireLowPriorityDialSlot is acquireInteractiveDialSlot for low-priority
+// background work (such as full-history mail text archive backfill). It waits
+// behind both Interactive and BackgroundSync callers, cancels cleanly via the
+// returned context when the account is removed or its owner is suspended or
+// deleted, and returns a heldCommandSlot handle whose Release, ShouldYield,
+// and YieldCh methods let the caller yield immediately between work slices
+// whenever an Interactive or BackgroundSync caller queues for the account.
+func (s *Service) acquireLowPriorityDialSlot(ctx context.Context, workspaceID, accountID string) (context.Context, *heldCommandSlot, error) {
 	opCtx, release, err := s.acquireDialSlotWithPriority(ctx, workspaceID, accountID, commandSlotPriorityLow)
 	if err != nil {
 		return nil, nil, err
 	}
-	return opCtx, &lowPriorityCommandSlot{
-		slot:    s.commandSlotFor(accountID),
-		release: release,
+	return opCtx, &heldCommandSlot{
+		slot:     s.commandSlotFor(accountID),
+		priority: commandSlotPriorityLow,
+		release:  release,
 	}, nil
 }
 

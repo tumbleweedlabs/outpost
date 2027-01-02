@@ -8,15 +8,21 @@
  */
 export {
   allInboxesUnreadCount,
+  buildFolderReparentDestinations,
   buildMailFolderTree,
   computeMinNonPinnedTimestampMs,
   defaultMailSelection,
   folderDisplayLabel,
   formatEmailTimestamp,
   groupEmailListItems,
+  isFolderDescendant,
+  isGmailMailAccount,
+  isLegacyGmailInboxFolder,
   isMultiAccountSelection,
   isPinnedFirstSelection,
   isProtectedFolder,
+  mailFolderAncestorIds,
+  mailFolderPickerPath,
   normalizeCachedConversationRecord,
   normalizeCachedMessageRecord,
   normalizeConversationSummary,
@@ -31,6 +37,7 @@ export {
   serializeMailSelection,
   shouldGroupByDate,
   sortOfflineEmailItems,
+  type FolderReparentDestination,
   type GroupEmailListOptions,
 } from './helpers';
 export {

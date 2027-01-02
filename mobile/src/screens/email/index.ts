@@ -87,6 +87,8 @@ export {
   isWaitingToSendExpired24h,
   lookupMailSenderPhotosBatch,
   lookupSenderPhotosForTargets,
+  mailFolderAncestorIds,
+  mailFolderPickerPath,
   mailViewDrawerBadge,
   normalizeConversationSummary,
   normalizeMessageSummary,

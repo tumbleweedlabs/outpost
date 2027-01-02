@@ -76,6 +76,35 @@ func inboxArrivalFloor(ctx context.Context, q *sqlcgen.Queries, workspaceID, fol
 	return t.UTC(), nil
 }
 
+// inboxArrivalFloorThroughUID returns the newest received_at timestamp among
+// messages already stored in folderID at or below maxUID for uidValidity, or
+// the zero time when none exist. IMAP incremental sync uses this with
+// folder.LastSyncedUid so that resuming after a partial/yielded batch never
+// raises the floor to the newest message from batch 1 and suppresses new-mail
+// notifications or calendar auto-apply for older batches in the same delta.
+func inboxArrivalFloorThroughUID(ctx context.Context, dbReader *sql.DB, workspaceID, folderID string, uidValidity, maxUID int64) (time.Time, error) {
+	if maxUID <= 0 {
+		return time.Time{}, nil
+	}
+	var raw string
+	err := dbReader.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(received_at), '')
+		FROM mail_messages
+		WHERE workspace_id = ?
+		  AND folder_id = ?
+		  AND uidvalidity = ?
+		  AND uid <= ?
+	`, workspaceID, folderID, uidValidity, maxUID).Scan(&raw)
+	if err != nil || raw == "" {
+		return time.Time{}, err
+	}
+	t, perr := time.Parse(db.TimestampFormat, raw)
+	if perr != nil {
+		return time.Time{}, nil
+	}
+	return t.UTC(), nil
+}
+
 // isOlderThanArrivalFloor reports whether receivedAt is older than the Inbox's
 // pre-sync newest arrival time minus arrivalFloorSkew.
 func isOlderThanArrivalFloor(receivedAt string, floor time.Time) bool {
