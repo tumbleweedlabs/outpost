@@ -633,6 +633,9 @@ function createRealMailStores(
   options?: {
     readonly userId?: string;
     readonly instanceUrl?: string;
+    readonly getAccessToken?: () => string | null | Promise<string | null>;
+    readonly fetchImpl?: typeof fetch;
+    readonly capabilities?: readonly string[];
   },
 ) {
   const instanceUrl = options?.instanceUrl ?? 'https://mail.outpost.test';
@@ -643,11 +646,11 @@ function createRealMailStores(
     storage: { cache: cacheStore },
     apiClient,
     backgroundApiClient: apiClient,
-    getCapabilities: () => [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+    getCapabilities: () => options?.capabilities ?? [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
     httpTransport: {
       instanceUrl,
-      getAccessToken: () => null,
-      fetchImpl: globalThis.fetch,
+      getAccessToken: options?.getAccessToken ?? (() => null),
+      fetchImpl: options?.fetchImpl ?? globalThis.fetch,
       protocolRevision: 1,
     },
     createDiskFullGuard: (opts) => createDiskFullGuard(opts),
@@ -661,6 +664,9 @@ function createRealMailStores(
   });
   return {
     stores,
+    drainBackgroundWrites: async () => {
+      await stores.mail.pruneBefore('__drain_barrier__', 0, { priority: 'background' });
+    },
     teardown: async () => {
       for (const fn of teardowns) {
         await Promise.resolve(fn());
@@ -3387,7 +3393,7 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
       ),
     } as unknown as OutpostApiClient;
 
-    const { stores, teardown } = createRealMailStores(store, apiClient);
+    const { stores, drainBackgroundWrites, teardown } = createRealMailStores(store, apiClient);
 
     await stores.mail.upsertMessages([
       {
@@ -3521,7 +3527,9 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
         1540,
       );
 
-      // ADR-0034 invariant: cache.db MUST still hold ONLY the strictly-blocked load_remote=false safe HTML.
+      // ADR-0034 invariant: wait for background writes to drain, then confirm cache.db
+      // STILL holds ONLY the strictly-blocked load_remote=false safe HTML.
+      await drainBackgroundWrites();
       const cachedInDb = (await stores.mail.readSafeHtml('msg_f1_1')) as {
         remoteImagesLoaded?: boolean;
         securityPolicy?: { mode?: string };
@@ -3607,6 +3615,7 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
         expect(screen.queryByTestId('remote-images-bar')).toBeNull();
 
         // Still strictly blocked in cache.db even after an always-allowed sender response (ADR-0034).
+        await drainBackgroundWrites();
         const afterAllowedInDb = (await stores.mail.readSafeHtml('msg_f1_1')) as {
           remoteImagesLoaded?: boolean;
           securityPolicy?: { mode?: string };
@@ -3751,6 +3760,216 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
     } finally {
       await legacyView.unmount();
       qc.clear();
+    }
+  });
+
+  it('recovers remote images on reconnect even when isOffline clears before onlineManager.setOnline(true) runs', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'reader-html-reconnect.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const detail = makeMessageDetail({
+      id: 'msg_reconn_1',
+      thread_id: 'thr_reconn_1',
+      account_id: 'mac_1',
+      folder_id: 'mfl_inbox_1',
+      subject: 'Reconnect Remote Images',
+      has_html: true,
+    });
+    const apiClient = {
+      GET: jest.fn(
+        async (route: string, opts?: { params?: { query?: { load_remote?: boolean } } }) => {
+          if (route === '/api/v1/mail/messages/{id}/html') {
+            if (opts?.params?.query?.load_remote) {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  id: 'msg_reconn_1',
+                  html:
+                    '<!DOCTYPE html><html><head></head><body><p>Body</p>' +
+                    '<img src="/api/v1/mail/remote-image?u=https%3A%2F%2Fcdn.example%2Fb.png&amp;sig=ok"/></body></html>',
+                  content_security_policy:
+                    "default-src 'none'; img-src data: 'self'; script-src 'none'",
+                  remote_content_blocked: false,
+                  blocked_remote_count: 0,
+                  inline_images: [],
+                  remote_images_loaded: true,
+                  remote_image_count: 1,
+                  sender_address: 'digest@news.example',
+                  sender_always_loads: false,
+                },
+              };
+            }
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'msg_reconn_1',
+                html: '<!DOCTYPE html><html><head></head><body><p>Body</p></body></html>',
+                content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+                remote_content_blocked: true,
+                blocked_remote_count: 1,
+                inline_images: [],
+                remote_images_loaded: false,
+                remote_image_count: 1,
+                sender_address: 'digest@news.example',
+                sender_always_loads: false,
+              },
+            };
+          }
+          return { response: new Response(null, { status: 200 }), data: {} };
+        },
+      ),
+    } as unknown as OutpostApiClient;
+    const { stores, teardown } = createRealMailStores(store, apiClient);
+    const qc = createTestQueryClient();
+
+    const renderCard = (offline: boolean) => (
+      <QueryClientProvider client={qc}>
+        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+          <ThemeProvider initialMode="light">
+            <MessageReaderCard
+              messageId="msg_reconn_1"
+              initialDetail={detail}
+              initialInvitation={null}
+              expanded
+              apiClient={apiClient}
+              cacheStore={store}
+              mailStore={stores.mail}
+              instanceUrl="https://mail.outpost.test"
+              isOffline={offline}
+            />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>
+    );
+
+    const view = await render(renderCard(false));
+    try {
+      // 1. Load images online -> proxy mode.
+      await fireEvent.press(await screen.findByTestId('remote-images-load'));
+      await waitFor(() => {
+        expect(screen.getByTestId('mail-html-webview').props.policyMode).toBe('proxy');
+      });
+
+      // 2. Drop offline (both prop + onlineManager).
+      await act(async () => {
+        onlineManager.setOnline(false);
+      });
+      await view.rerender(renderCard(true));
+      await waitFor(() => {
+        expect(screen.getByTestId('mail-html-webview').props.policyMode).toBe('blocked');
+      });
+
+      // 3. Reconnect in RootProviders effect order: card re-renders with isOffline=false FIRST,
+      //    then onlineManager.setOnline(true) fires afterward.
+      await view.rerender(renderCard(false));
+      await act(async () => {
+        onlineManager.setOnline(true);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mail-html-webview').props.policyMode).toBe('proxy');
+      });
+      expect(screen.queryByTestId('remote-images-bar')).toBeNull();
+    } finally {
+      await act(async () => {
+        onlineManager.setOnline(true);
+      });
+      await view.unmount();
+      qc.clear();
+      await teardown();
+      await store.close();
+    }
+  });
+
+  it('fetches and persists safe HTML through signed-in stores.mail httpTransport with Bearer token and inline_cid=true', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'reader-html-signed-in-store.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const pngBase64 = 'iVBORw0KGgoAAAAN';
+    const seenAuthHeaders: (string | null)[] = [];
+    const seenUrls: string[] = [];
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      seenUrls.push(url);
+      const headers = new Headers(init?.headers);
+      seenAuthHeaders.push(headers.get('Authorization'));
+      if (
+        url === 'https://mail.outpost.test/api/v1/mail/messages/msg_store_cid/html?inline_cid=true'
+      ) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            id: 'msg_store_cid',
+            html: `<!DOCTYPE html><html><head></head><body><img src="data:image/png;base64,${pngBase64}"/></body></html>`,
+            content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+            remote_content_blocked: false,
+            blocked_remote_count: 0,
+            inline_images: [],
+            remote_images_loaded: false,
+            remote_image_count: 0,
+            sender_address: 'sender@example.com',
+            sender_always_loads: false,
+          }),
+        } as unknown as Response;
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const apiClient = {
+      GET: jest.fn(async () => {
+        throw new Error('Should use signed-in httpTransport instead of apiClient fallback');
+      }),
+    } as unknown as OutpostApiClient;
+
+    const { stores, drainBackgroundWrites, teardown } = createRealMailStores(store, apiClient, {
+      getAccessToken: async () => 'signed-in-token',
+      fetchImpl,
+      capabilities: [MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID],
+    });
+    const qc = createTestQueryClient();
+
+    const view = await render(
+      <QueryClientProvider client={qc}>
+        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+          <ThemeProvider initialMode="light">
+            <MessageReaderCard
+              messageId="msg_store_cid"
+              initialDetail={makeMessageDetail({ id: 'msg_store_cid', has_html: true })}
+              initialInvitation={null}
+              expanded
+              apiClient={apiClient}
+              cacheStore={store}
+              mailStore={stores.mail}
+              instanceUrl="https://mail.outpost.test"
+              capabilities={[MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID]}
+            />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      const webView = await screen.findByTestId('mail-html-webview');
+      expect(webView.props.html).toContain(`src="data:image/png;base64,${pngBase64}"`);
+      expect(seenUrls).toEqual([
+        'https://mail.outpost.test/api/v1/mail/messages/msg_store_cid/html?inline_cid=true',
+      ]);
+      expect(seenAuthHeaders).toEqual(['Bearer signed-in-token']);
+
+      await drainBackgroundWrites();
+      const persisted = await stores.mail.readSafeHtml('msg_store_cid');
+      expect(persisted?.messageId).toBe('msg_store_cid');
+      expect(persisted?.remoteImagesLoaded).toBe(false);
+    } finally {
+      await view.unmount();
+      qc.clear();
+      await teardown();
+      await store.close();
     }
   });
 });
