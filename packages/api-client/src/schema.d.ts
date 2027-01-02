@@ -3220,8 +3220,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Rename a folder on the mail server
-         * @description Renames the folder in place on the server; folders inside it move with it. Its messages, and their IDs, stay. Inbox and the folders holding a role (Sent, Drafts, Archive, Trash, Spam, Snoozed) answer 409 folder_protected.
+         * Rename or move a folder on the mail server
+         * @description Renames a custom folder in place, moves it under another custom folder or back to top-level (Inbox), or both; folders inside it move with it, and its messages and IDs stay. Inbox and folders holding a role (Sent, Drafts, Archive, Trash, Spam, Snoozed) cannot be moved or renamed (409 folder_protected), and non-Inbox built-in role folders cannot be used as move destinations.
          */
         patch: operations["renameMailFolder"];
         trace?: never;
@@ -13767,8 +13767,10 @@ export interface components {
             name: string;
         };
         RenameMailFolderInputBody: {
-            /** @description New folder name. The folder stays where it is in the tree. */
-            name: string;
+            /** @description New folder name. Omit to keep the folder's current name when moving it. */
+            name?: string;
+            /** @description Destination parent folder (mfl_...) in the same Mail Account, or null / empty string to move to top-level under Inbox. Omit to keep the folder's current parent. */
+            parent_folder_id?: string | null;
         };
         RenameNoteInputBody: {
             /** @description Target .md filename within the same folder. */

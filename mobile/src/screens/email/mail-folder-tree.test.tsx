@@ -6,6 +6,7 @@ import type { components } from '@outpost/api-client';
 
 import { EmailDrawerContent } from './EmailDrawerContent';
 import {
+  buildFolderReparentDestinations,
   buildMailFolderTree,
   mailFolderAncestorIds,
   mailFolderPickerPath,
@@ -390,5 +391,191 @@ describe('EmailDrawerContent unified custom folder hierarchy', () => {
     expect(screen.getByTestId('email-drawer-folder-mfl_events_2026')).toBeTruthy();
 
     await view.unmount();
+  });
+
+  it('opens Move to folder… destination sheet for custom folders (via menu or long-press) and calls onMoveFolder', async () => {
+    const onMoveFolder = jest.fn(async () => undefined);
+    const gmailAccount = makeAccount({
+      id: 'mac_1',
+      provider: 'gmail',
+      imap_host: 'imap.gmail.com',
+    });
+    const moveFolders: MailFolderResource[] = [
+      makeFolder({ id: 'mfl_inbox', imap_name: 'INBOX', display_name: 'INBOX', role: 'inbox' }),
+      makeFolder({
+        id: 'mfl_trash',
+        imap_name: '[Gmail]/Trash',
+        display_name: 'Trash',
+        role: 'trash',
+      }),
+      makeFolder({ id: 'mfl_personal', imap_name: 'Personal', display_name: 'Personal' }),
+      makeFolder({ id: 'mfl_foy', imap_name: 'Foy Vance', display_name: 'Foy Vance' }),
+      makeFolder({
+        id: 'mfl_foy_tour',
+        imap_name: 'Foy Vance/Tour',
+        display_name: 'Tour',
+        parent_id: 'mfl_foy',
+      }),
+      makeFolder({
+        id: 'mfl_legacy_tw',
+        imap_name: 'INBOX/TW Labs',
+        display_name: 'TW Labs',
+        parent_id: 'mfl_inbox',
+      }),
+    ];
+
+    const view = await render(
+      <SafeAreaProvider
+        initialMetrics={{
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+          insets: { top: 0, right: 0, bottom: 0, left: 0 },
+        }}
+      >
+        <ThemeProvider initialPaletteId="graphite" initialMode="light">
+          <EmailDrawerContent
+            selection={{ kind: 'unified', id: 'all_inboxes' }}
+            accounts={[gmailAccount]}
+            folders={moveFolders}
+            views={[]}
+            hiddenViews={[]}
+            grouping
+            badgeMode="count"
+            followUpsDueCount={0}
+            snoozedCount={0}
+            scheduledCount={0}
+            draftsCount={0}
+            serverOutboxCount={0}
+            waitingToSendCount={0}
+            isOffline={false}
+            onSelect={jest.fn()}
+            onMoveFolder={onMoveFolder}
+          />
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    await fireEvent.press(screen.getByTestId('email-drawer-account-toggle-mac_1'));
+    await fireEvent.press(screen.getByTestId('email-drawer-folder-expand-mfl_inbox'));
+
+    // Protected Inbox menu does not offer Move to folder…
+    await fireEvent.press(screen.getByTestId('email-drawer-folder-menu-mfl_inbox'));
+    expect(screen.queryByTestId('email-folder-action-move')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Close folder actions'));
+
+    // Custom folder menu offers Move to folder… and nests Foy Vance inside Personal (excluding self & Tour).
+    await fireEvent.press(screen.getByTestId('email-drawer-folder-menu-mfl_foy'));
+    await fireEvent.press(screen.getByTestId('email-folder-action-move'));
+    expect(screen.getByTestId('email-folder-move-sheet')).toBeTruthy();
+    expect(screen.queryByTestId('email-folder-move-dest-inbox')).toBeNull();
+    expect(screen.queryByTestId('email-folder-move-dest-mfl_foy')).toBeNull();
+    expect(screen.queryByTestId('email-folder-move-dest-mfl_foy_tour')).toBeNull();
+    expect(screen.queryByTestId('email-folder-move-dest-mfl_trash')).toBeNull();
+    await fireEvent.press(screen.getByTestId('email-folder-move-dest-mfl_personal'));
+    expect(onMoveFolder).toHaveBeenCalledWith('mfl_foy', 'mfl_personal');
+
+    // Legacy Gmail INBOX/TW Labs opened via long-press includes Inbox (top level) and sends null.
+    await fireEvent(screen.getByTestId('email-drawer-folder-mfl_legacy_tw'), 'longPress');
+    await fireEvent.press(screen.getByTestId('email-folder-action-move'));
+    expect(screen.getByTestId('email-folder-move-dest-inbox')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('email-folder-move-dest-inbox'));
+    expect(onMoveFolder).toHaveBeenCalledWith('mfl_legacy_tw', null);
+
+    // Inline error stays visible when onMoveFolder rejects (e.g. sibling collision).
+    onMoveFolder.mockRejectedValueOnce(new Error('A folder with that name already exists.'));
+    await fireEvent.press(screen.getByTestId('email-drawer-folder-menu-mfl_foy'));
+    await fireEvent.press(screen.getByTestId('email-folder-action-move'));
+    await fireEvent.press(screen.getByTestId('email-folder-move-dest-mfl_personal'));
+    expect(screen.getByTestId('email-folder-move-error')).toHaveTextContent(
+      'A folder with that name already exists.',
+    );
+
+    await view.unmount();
+  });
+});
+
+describe('buildFolderReparentDestinations', () => {
+  const gmailAccount = makeAccount({ id: 'mac_1', provider: 'gmail', imap_host: 'imap.gmail.com' });
+  const imapAccount = makeAccount({
+    id: 'mac_2',
+    provider: 'fastmail',
+    imap_host: 'imap.fastmail.com',
+  });
+
+  it('excludes self, descendants, current parent, other accounts, and non-Inbox roles while keeping Inbox (top level) for nested and legacy Gmail folders', () => {
+    const folders: MailFolderResource[] = [
+      makeFolder({ id: 'mfl_inbox', imap_name: 'INBOX', display_name: 'Inbox', role: 'inbox' }),
+      makeFolder({
+        id: 'mfl_sent',
+        imap_name: '[Gmail]/Sent Mail',
+        display_name: 'Sent',
+        role: 'sent',
+      }),
+      makeFolder({ id: 'mfl_events', imap_name: 'Events', display_name: 'Events' }),
+      makeFolder({
+        id: 'mfl_events_2026',
+        imap_name: 'Events/2026',
+        display_name: '2026',
+        parent_id: 'mfl_events',
+      }),
+      makeFolder({ id: 'mfl_personal', imap_name: 'Personal', display_name: 'Personal' }),
+      makeFolder({
+        id: 'mfl_legacy_tw',
+        imap_name: 'INBOX/TW Labs',
+        display_name: 'TW Labs',
+        parent_id: 'mfl_inbox',
+      }),
+      makeFolder({
+        id: 'mfl_other_acct',
+        account_id: 'mac_2',
+        imap_name: 'Other',
+        display_name: 'Other',
+      }),
+    ];
+
+    // Nested folder includes Inbox (top level) and excludes current parent (Events) and self.
+    expect(
+      buildFolderReparentDestinations(folders[3]!, folders, gmailAccount).map((d) => d.label),
+    ).toEqual(['Inbox (top level)', 'Personal', 'TW Labs']);
+
+    // Legacy Gmail INBOX/TW Labs includes Inbox (top level) for cleanup.
+    expect(
+      buildFolderReparentDestinations(folders[5]!, folders, gmailAccount).map((d) => d.label),
+    ).toEqual(['Inbox (top level)', 'Events', 'Events / 2026', 'Personal']);
+
+    // Top-level folder excludes Inbox (top level), self, and its descendant Events / 2026.
+    expect(
+      buildFolderReparentDestinations(folders[2]!, folders, gmailAccount).map((d) => d.label),
+    ).toEqual(['Personal', 'TW Labs']);
+
+    // Non-Gmail INBOX.-namespace top-level folder excludes Inbox (top level).
+    const dotFolders: MailFolderResource[] = [
+      makeFolder({
+        id: 'mfl_i2',
+        account_id: 'mac_2',
+        imap_name: 'INBOX',
+        display_name: 'Inbox',
+        delimiter: '.',
+        role: 'inbox',
+      }),
+      makeFolder({
+        id: 'mfl_v2',
+        account_id: 'mac_2',
+        imap_name: 'INBOX.VIP',
+        display_name: 'VIP',
+        delimiter: '.',
+        parent_id: 'mfl_i2',
+      }),
+      makeFolder({
+        id: 'mfl_w2',
+        account_id: 'mac_2',
+        imap_name: 'INBOX.Work',
+        display_name: 'Work',
+        delimiter: '.',
+        parent_id: 'mfl_i2',
+      }),
+    ];
+    expect(
+      buildFolderReparentDestinations(dotFolders[1]!, dotFolders, imapAccount).map((d) => d.label),
+    ).toEqual(['Work']);
   });
 });

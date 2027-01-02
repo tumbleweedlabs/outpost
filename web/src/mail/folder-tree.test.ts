@@ -32,6 +32,7 @@ function makeTarget(overrides: Partial<MailFolderMenuTarget> = {}): MailFolderMe
     onMoveChecked: vi.fn(),
     onNewFolderInside: vi.fn(),
     onRename: vi.fn(),
+    onMoveFolder: vi.fn(),
     onDelete: vi.fn(),
     onEmpty: vi.fn(),
     ...overrides,
@@ -39,7 +40,7 @@ function makeTarget(overrides: Partial<MailFolderMenuTarget> = {}): MailFolderMe
 }
 
 describe('mailFolderMenuActions', () => {
-  it('offers New folder inside, Rename, and a separated danger Delete permanently for custom folders', () => {
+  it('offers New folder inside, Rename, Move to folder…, and a separated danger Delete permanently for custom folders', () => {
     const entries = resolveContextMenuEntries(mailFolderMenuActions, {
       target: makeTarget(),
       count: 1,
@@ -47,6 +48,7 @@ describe('mailFolderMenuActions', () => {
     expect(entries.map((entry) => (entry.kind === 'separator' ? '---' : entry.label))).toEqual([
       'New folder inside',
       'Rename',
+      'Move to folder…',
       '---',
       'Delete permanently',
     ]);
@@ -80,6 +82,7 @@ describe('mailFolderMenuActions', () => {
       'Move 3 selected here',
       'New folder inside',
       'Rename',
+      'Move to folder…',
       '---',
       'Delete permanently',
     ]);
@@ -330,18 +333,68 @@ describe('ancestorIDs and buildFolderTree', () => {
 
   it('nests flat-namespace custom root folders visually under Inbox sorted A-Z while keeping role folders at root', () => {
     const flatFolders: MailFolder[] = [
-      makeFolder({ id: 'fld_trash', imap_name: '[Gmail]/Trash', display_name: 'Trash', role: 'trash', parent_id: 'fld_gmail' }),
-      makeFolder({ id: 'fld_gmail', imap_name: '[Gmail]', display_name: '[Gmail]', selectable: false }),
-      makeFolder({ id: 'fld_sent', imap_name: '[Gmail]/Sent Mail', display_name: 'Sent Mail', role: 'sent', parent_id: 'fld_gmail' }),
+      makeFolder({
+        id: 'fld_trash',
+        imap_name: '[Gmail]/Trash',
+        display_name: 'Trash',
+        role: 'trash',
+        parent_id: 'fld_gmail',
+      }),
+      makeFolder({
+        id: 'fld_gmail',
+        imap_name: '[Gmail]',
+        display_name: '[Gmail]',
+        selectable: false,
+      }),
+      makeFolder({
+        id: 'fld_sent',
+        imap_name: '[Gmail]/Sent Mail',
+        display_name: 'Sent Mail',
+        role: 'sent',
+        parent_id: 'fld_gmail',
+      }),
       makeFolder({ id: 'fld_inbox', imap_name: 'INBOX', display_name: 'INBOX', role: 'inbox' }),
-      makeFolder({ id: 'fld_drafts', imap_name: '[Gmail]/Drafts', display_name: 'Drafts', role: 'drafts', parent_id: 'fld_gmail' }),
-      makeFolder({ id: 'fld_archive', imap_name: '[Gmail]/All Mail', display_name: 'All Mail', role: 'archive', parent_id: 'fld_gmail' }),
-      makeFolder({ id: 'fld_spam', imap_name: '[Gmail]/Spam', display_name: 'Spam', role: 'spam', parent_id: 'fld_gmail' }),
-      makeFolder({ id: 'fld_snoozed', imap_name: 'Snoozed', display_name: 'Snoozed', role: 'snoozed' }),
+      makeFolder({
+        id: 'fld_drafts',
+        imap_name: '[Gmail]/Drafts',
+        display_name: 'Drafts',
+        role: 'drafts',
+        parent_id: 'fld_gmail',
+      }),
+      makeFolder({
+        id: 'fld_archive',
+        imap_name: '[Gmail]/All Mail',
+        display_name: 'All Mail',
+        role: 'archive',
+        parent_id: 'fld_gmail',
+      }),
+      makeFolder({
+        id: 'fld_spam',
+        imap_name: '[Gmail]/Spam',
+        display_name: 'Spam',
+        role: 'spam',
+        parent_id: 'fld_gmail',
+      }),
+      makeFolder({
+        id: 'fld_snoozed',
+        imap_name: 'Snoozed',
+        display_name: 'Snoozed',
+        role: 'snoozed',
+      }),
       makeFolder({ id: 'fld_projects', imap_name: 'Projects', display_name: 'Projects' }),
       makeFolder({ id: 'fld_events', imap_name: 'Events', display_name: 'Events' }),
-      makeFolder({ id: 'fld_events_2026', imap_name: 'Events/2026', display_name: '2026', parent_id: 'fld_events' }),
-      makeFolder({ id: 'fld_events_2025', imap_name: 'Events/2025', display_name: '2025', parent_id: 'fld_events' }),
+      makeFolder({
+        id: 'fld_events_2026',
+        imap_name: 'Events/2026',
+        display_name: '2026',
+        parent_id: 'fld_events',
+      }),
+      makeFolder({
+        id: 'fld_events_2025',
+        imap_name: 'Events/2025',
+        display_name: '2025',
+        parent_id: 'fld_events',
+      }),
       makeFolder({ id: 'fld_bills', imap_name: 'bills', display_name: 'bills' }),
     ];
 
@@ -387,10 +440,25 @@ describe('ancestorIDs and buildFolderTree', () => {
   it('merges mixed INBOX.-namespace and flat custom folders under Inbox sorted A-Z and falls back to root without Inbox', () => {
     const mixed: MailFolder[] = [
       makeFolder({ id: 'fld_inbox', imap_name: 'INBOX', display_name: 'Inbox', role: 'inbox' }),
-      makeFolder({ id: 'fld_vip', imap_name: 'INBOX/VIP', display_name: 'VIP', parent_id: 'fld_inbox' }),
+      makeFolder({
+        id: 'fld_vip',
+        imap_name: 'INBOX/VIP',
+        display_name: 'VIP',
+        parent_id: 'fld_inbox',
+      }),
       makeFolder({ id: 'fld_events', imap_name: 'Events', display_name: 'Events' }),
-      makeFolder({ id: 'fld_archive', imap_name: 'Archive', display_name: 'Archive', role: 'archive' }),
-      makeFolder({ id: 'fld_archive_old', imap_name: 'Archive/Old', display_name: 'Old', parent_id: 'fld_archive' }),
+      makeFolder({
+        id: 'fld_archive',
+        imap_name: 'Archive',
+        display_name: 'Archive',
+        role: 'archive',
+      }),
+      makeFolder({
+        id: 'fld_archive_old',
+        imap_name: 'Archive/Old',
+        display_name: 'Old',
+        parent_id: 'fld_archive',
+      }),
     ];
     const tree = buildFolderTree(mixed);
     expect(tree.map((node) => node.folder.id)).toEqual(['fld_inbox', 'fld_archive']);

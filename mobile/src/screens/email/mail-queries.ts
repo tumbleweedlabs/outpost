@@ -19,6 +19,7 @@ import {
   MAIL_QUERY_KEYS,
   UNIFIED_VIEW_ITEMS,
   allInboxesUnreadCount,
+  buildFolderReparentDestinations,
   buildMailFolderTree,
   canOverrideMailView,
   computeMinNonPinnedTimestampMs,
@@ -28,6 +29,9 @@ import {
   formatEmailTimestamp as formatEmailTimestampPure,
   groupEmailListItems,
   isCacheMailCursor,
+  isFolderDescendant,
+  isGmailMailAccount,
+  isLegacyGmailInboxFolder,
   isMultiAccountSelection,
   isPinnedFirstSelection,
   isProtectedFolder,
@@ -48,6 +52,7 @@ import {
   type DrawerBadge,
   type EmailListItem,
   type EmailListSection,
+  type FolderReparentDestination,
   type GroupEmailListOptions,
   type MailAccountResource,
   type MailActiveFollowUp,
@@ -123,6 +128,7 @@ export {
   MAIL_QUERY_KEYS,
   UNIFIED_VIEW_ITEMS,
   allInboxesUnreadCount,
+  buildFolderReparentDestinations,
   buildMailFolderTree,
   canOverrideMailView,
   computeMinNonPinnedTimestampMs,
@@ -131,6 +137,9 @@ export {
   followUpDrawerBadge,
   groupEmailListItems,
   isCacheMailCursor,
+  isFolderDescendant,
+  isGmailMailAccount,
+  isLegacyGmailInboxFolder,
   isMultiAccountSelection,
   isPinnedFirstSelection,
   isProtectedFolder,
@@ -151,6 +160,7 @@ export {
   type DrawerBadge,
   type EmailListItem,
   type EmailListSection,
+  type FolderReparentDestination,
   type GroupEmailListOptions,
   type MailAccountResource,
   type MailActiveFollowUp,
@@ -1204,7 +1214,24 @@ export async function renameCustomMailFolder(
     body: { name: name.trim() },
   });
   if (!res.response.ok || !res.data) {
-    throw new Error(`Could not rename folder (${res.response.status}).`);
+    const detail = (res.error as { detail?: string } | undefined)?.detail;
+    throw new Error(detail || `Could not rename folder (${res.response.status}).`);
+  }
+  return res.data;
+}
+
+export async function moveCustomMailFolder(
+  apiClient: OutpostApiClient,
+  folderId: string,
+  parentFolderId: string | null,
+): Promise<MailFolderResource> {
+  const res = await apiClient.PATCH('/api/v1/mail/folders/{id}', {
+    params: { path: { id: folderId } },
+    body: { parent_folder_id: parentFolderId },
+  });
+  if (!res.response.ok || !res.data) {
+    const detail = (res.error as { detail?: string } | undefined)?.detail;
+    throw new Error(detail || `Could not move folder (${res.response.status}).`);
   }
   return res.data;
 }

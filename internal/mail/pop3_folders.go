@@ -87,7 +87,7 @@ func (s *Service) createLocalFolder(ctx context.Context, workspaceID, userID str
 	return out, nil
 }
 
-func (s *Service) renameLocalFolder(ctx context.Context, workspaceID string, acct sqlcgen.MailAccount, folderID, newName string) (MailFolderResource, error) {
+func (s *Service) updateLocalFolder(ctx context.Context, workspaceID string, acct sqlcgen.MailAccount, folderID string, p UpdateFolderParams) (MailFolderResource, error) {
 	var (
 		out     MailFolderResource
 		changes []wsync.Change
@@ -104,35 +104,60 @@ func (s *Service) renameLocalFolder(ctx context.Context, workspaceID string, acc
 		if folderProtected(folder, folders) {
 			return ErrFolderProtected
 		}
-		delim := folder.Delimiter
-		name, err := cleanFolderName(newName, delim)
+		var destPtr *sqlcgen.MailFolder
+		if p.ParentFolderSet && p.ParentFolderID != "" {
+			dest, err := findFolder(folders, p.ParentFolderID)
+			if err != nil {
+				return err
+			}
+			if err := validateReparentDestination(folder, dest, false); err != nil {
+				return err
+			}
+			destPtr = &dest
+		}
+		oldName := folder.ImapName
+		newFull, newDelim, err := computeFolderTargetPath(folder, destPtr, p, folders, nil, true)
 		if err != nil {
 			return err
 		}
-		oldName := folder.ImapName
-		newFull := name
-		if delim != "" {
-			if i := strings.LastIndex(oldName, delim); i >= 0 {
-				newFull = oldName[:i+len(delim)] + name
-			}
-		}
 		if newFull != oldName {
+			if isInboxName(newFull) {
+				return ErrFolderExists
+			}
+			oldDescPrefix := ""
+			if folder.Delimiter != "" {
+				oldDescPrefix = oldName + folder.Delimiter
+			}
+			newDescPrefix := ""
+			if newDelim != "" {
+				newDescPrefix = newFull + newDelim
+			}
 			for _, f := range folders {
-				if f.ID != folder.ID && (f.ImapName == newFull || isInboxName(newFull) && isInboxName(f.ImapName)) {
+				if f.ID == folder.ID {
+					continue
+				}
+				if oldDescPrefix != "" && strings.HasPrefix(f.ImapName, oldDescPrefix) {
+					continue
+				}
+				if f.ImapName == newFull || (newDescPrefix != "" && strings.HasPrefix(f.ImapName, newDescPrefix)) {
 					return ErrFolderExists
 				}
 			}
 			nowStr := db.FormatTime(s.clock.Now().UTC())
 			if err := q.RenameMailFolder(ctx, sqlcgen.RenameMailFolderParams{
-				ImapName: newFull, DisplayName: folderLeafName(newFull, delim),
+				ImapName: newFull, DisplayName: folderLeafName(newFull, newDelim),
 				UpdatedAt: nowStr, WorkspaceID: workspaceID, ID: folder.ID,
 			}); err != nil {
 				return err
 			}
 			touched := []string{folder.ID}
-			if delim != "" {
+			if oldDescPrefix != "" {
+				descNewDelim := newDelim
+				if descNewDelim == "" {
+					descNewDelim = folder.Delimiter
+				}
 				moved, err := q.RenameMailFolderDescendants(ctx, sqlcgen.RenameMailFolderDescendantsParams{
-					NewPrefix: newFull + delim, OldPrefix: oldName + delim,
+					NewPrefix: newFull + descNewDelim, OldPrefix: oldDescPrefix,
 					UpdatedAt: nowStr, WorkspaceID: workspaceID, MailAccountID: acct.ID,
 				})
 				if err != nil {

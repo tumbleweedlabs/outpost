@@ -114,6 +114,7 @@ import {
   normalizeSenderPhotoRecord,
   MAIL_QUERY_KEYS,
   renameCustomMailFolder,
+  moveCustomMailFolder,
   resolveEmailRowCorrespondent,
   resolveFolderRole,
   selectionTitle,
@@ -1779,6 +1780,13 @@ function EmailScreenInner({
           return;
         }
         await renameCustomMailFolder(apiClient, folderId, name);
+        await queryClient.invalidateQueries({ queryKey: MAIL_QUERY_KEYS.folders });
+      }}
+      onMoveFolder={async (folderId, parentFolderId) => {
+        if (!apiClient) {
+          return;
+        }
+        await moveCustomMailFolder(apiClient, folderId, parentFolderId);
         await queryClient.invalidateQueries({ queryKey: MAIL_QUERY_KEYS.folders });
       }}
       onDeleteFolder={async (folderId) => {
