@@ -20,20 +20,14 @@ import {
   DEFAULT_APP_PREFERENCES,
   type SessionTeardownCallback,
 } from '../../src/core/runtime/app-stores';
-import { readCachedMailFollowUps } from '../../src/screens/email/mail-queries';
-import {
-  createDiskFullGuard,
-  getCachedMailMessage,
-  getCachedMailSafeHtml,
-  openMobileStorage,
-} from '../../src/storage';
+import { createDiskFullGuard } from '../../src/storage/disk-full';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import { openMobileStorage } from '../../src/storage/storage';
 import { createMobileAppStores } from '../../src/stores';
 import { runDeltaCatchUp } from '../../src/sync';
-import { reconcileMailBulkCacheForSyncChanges } from '../../src/sync/invalidation';
 import { runVisiblePushWarmPrefetch } from '../../src/sync/visible-push-warm';
 import {
   connectFakeMailAccount,
@@ -1329,39 +1323,31 @@ describe('Wave 4 live TLS mobile push integration', () => {
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
     const warmTeardowns = new Set<SessionTeardownCallback>();
-    const warmStores = createMobileAppStores(
-      {
-        scope: {
-          instanceUrl: server.baseUrl,
-          familyId: iosSession.familyId,
-          userId: 'wave4-push-warm',
-        },
-        storage: { cache: warmStorage.cache },
-        apiClient: iosSession.apiClient,
-        backgroundApiClient: iosSession.apiClient,
-        getCapabilities: () => meta.capabilities ?? [],
-        httpTransport: {
-          instanceUrl: server.baseUrl,
-          getAccessToken: async () => iosSession.accessToken,
-          fetchImpl: globalThis.fetch,
-          protocolRevision: meta.mobile_protocol_revision ?? 1,
-        },
-        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
-        getPreferences: async () => DEFAULT_APP_PREFERENCES,
-        registerSessionTeardown: (fn) => {
-          warmTeardowns.add(fn);
-          return () => {
-            warmTeardowns.delete(fn);
-          };
-        },
+    const warmStores = createMobileAppStores({
+      scope: {
+        instanceUrl: server.baseUrl,
+        familyId: iosSession.familyId,
+        userId: 'wave4-push-warm',
       },
-      {
-        legacyBulkReconcilers: {
-          mail: (cache, changes, reconcileOpts) =>
-            reconcileMailBulkCacheForSyncChanges(cache, changes, reconcileOpts),
-        },
+      storage: { cache: warmStorage.cache },
+      apiClient: iosSession.apiClient,
+      backgroundApiClient: iosSession.apiClient,
+      getCapabilities: () => meta.capabilities ?? [],
+      httpTransport: {
+        instanceUrl: server.baseUrl,
+        getAccessToken: async () => iosSession.accessToken,
+        fetchImpl: globalThis.fetch,
+        protocolRevision: meta.mobile_protocol_revision ?? 1,
       },
-    );
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        warmTeardowns.add(fn);
+        return () => {
+          warmTeardowns.delete(fn);
+        };
+      },
+    });
     const warmAuthSession = {
       state: {
         status: 'signed_in' as const,
@@ -1398,15 +1384,13 @@ describe('Wave 4 live TLS mobile push integration', () => {
         cacheStore: warmStorage.cache,
         stores: warmStores,
         queryClient: warmQueryClient,
-        instanceUrl: server.baseUrl,
-        getAccessToken: async () => iosSession.accessToken,
         capabilities: meta.capabilities,
         signal: t.signal,
         runDeltaCatchUp: runLiveDelta,
       });
       assert.equal(mailWarm.status, 'completed');
       assert.equal(mailWarm.deltaCatchUpRan, true);
-      assert.ok(await getCachedMailMessage(warmStorage.cache, syncedMailMessage.id));
+      assert.ok(await warmStores.mail.readCachedMessage(syncedMailMessage.id));
 
       const followUpWarm = await runVisiblePushWarmPrefetch({
         eventType: 'mail_followup',
@@ -1415,8 +1399,6 @@ describe('Wave 4 live TLS mobile push integration', () => {
         cacheStore: warmStorage.cache,
         stores: warmStores,
         queryClient: warmQueryClient,
-        instanceUrl: server.baseUrl,
-        getAccessToken: async () => iosSession.accessToken,
         capabilities: meta.capabilities,
         signal: t.signal,
         runDeltaCatchUp: runLiveDelta,
@@ -1424,20 +1406,20 @@ describe('Wave 4 live TLS mobile push integration', () => {
       assert.equal(followUpWarm.status, 'completed');
       assert.equal(followUpWarm.deltaCatchUpRan, true);
       assert.equal(followUpWarm.mailFollowUp?.followUpsSynced, true);
-      const cachedFollowUps = await readCachedMailFollowUps(warmStorage.cache);
+      const cachedFollowUps = await warmStores.mail.readFollowUps();
       assert.ok(
         [...(cachedFollowUps?.due ?? []), ...(cachedFollowUps?.waiting ?? [])].some(
           (item) => item.id === followUp.id,
         ),
-        'Follow-up piggyback warm must cache the follow-ups list',
+        'Follow-up piggyback warm must cache the follow-ups list via stores.mail',
       );
       assert.ok(
-        await getCachedMailMessage(warmStorage.cache, sentMsg.id),
-        'Follow-up piggyback warm must cache the referenced sent message',
+        await warmStores.mail.readCachedMessage(sentMsg.id),
+        'Follow-up piggyback warm must cache the referenced sent message via stores.mail',
       );
       assert.ok(
-        await getCachedMailSafeHtml(warmStorage.cache, sentMsg.id),
-        'Follow-up piggyback warm must cache safe load_remote=false HTML for the sent message',
+        await warmStores.mail.readSafeHtml(sentMsg.id),
+        'Follow-up piggyback warm must cache safe load_remote=false HTML for the sent message via stores.mail',
       );
 
       const calendarWarm = await runVisiblePushWarmPrefetch({

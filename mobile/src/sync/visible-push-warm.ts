@@ -46,10 +46,6 @@ export interface RunVisiblePushWarmPrefetchOptions {
   /** Session read-through stores. */
   readonly stores: MobileAppStores;
   readonly queryClient?: QueryClient;
-  readonly instanceUrl?: string | null;
-  readonly getAccessToken?: () => Promise<string | null | undefined> | string | null | undefined;
-  readonly fetchImpl?: typeof fetch;
-  readonly protocolRevision?: number;
   readonly capabilities?: CapabilitySource;
   readonly timezone?: string | null;
   readonly isGrouped?: boolean;
@@ -69,7 +65,7 @@ export interface RunVisiblePushWarmPrefetchOptions {
   /**
    * When `true` and `runDeltaCatchUp` is omitted (headless cold wake), reads
    * `GET /api/v1/sync/changes?since=<cursor>&pillars=<pillar>` and reconciles
-   * bulk-cache tombstones/updates for the target pillar WITHOUT advancing the
+   * local SQLite tombstones/updates for the target pillar WITHOUT advancing the
    * global `sync_cursor`, so live Notes/Drive handlers still see their deltas
    * on next open (`ADR-0036`).
    */
@@ -323,25 +319,22 @@ export async function runVisiblePushWarmPrefetch(
   switch (eventType) {
     case 'mail': {
       const mail = await runPushNewMailPrefetch({
+        stores,
         reference,
-        apiClient: options.apiClient,
-        cacheStore: options.cacheStore,
         queryClient: options.queryClient,
-        instanceUrl: options.instanceUrl,
-        getAccessToken: options.getAccessToken,
-        fetchImpl: options.fetchImpl,
-        protocolRevision: options.protocolRevision,
+        capabilities: options.capabilities,
+        isGrouped: options.isGrouped,
         signal,
         now: options.now,
         diskFullGuard,
-        isGrouped: options.isGrouped,
-        capabilities: options.capabilities,
         isForeground,
         onPersistQueryKey: options.onPersistQueryKey,
         onAppTooOld: options.onAppTooOld,
       });
+      const status: VisiblePushWarmStatus =
+        mail.status === 'stale_generation' ? 'aborted' : mail.status;
       return {
-        status: mail.status,
+        status,
         eventType,
         reference,
         deltaCatchUpRan,
@@ -352,25 +345,21 @@ export async function runVisiblePushWarmPrefetch(
 
     case 'mail_followup': {
       const mailFollowUp = await runPushMailFollowUpPrefetch({
+        stores,
         reference,
-        apiClient: options.apiClient,
-        cacheStore: options.cacheStore,
         queryClient: options.queryClient,
-        instanceUrl: options.instanceUrl,
-        getAccessToken: options.getAccessToken,
-        fetchImpl: options.fetchImpl,
-        protocolRevision: options.protocolRevision,
+        capabilities: options.capabilities,
         signal,
         now: options.now,
         diskFullGuard,
-        isGrouped: options.isGrouped,
-        capabilities: options.capabilities,
         isForeground,
         onPersistQueryKey: options.onPersistQueryKey,
         onAppTooOld: options.onAppTooOld,
       });
+      const status: VisiblePushWarmStatus =
+        mailFollowUp.status === 'stale_generation' ? 'aborted' : mailFollowUp.status;
       return {
-        status: mailFollowUp.status,
+        status,
         eventType,
         reference,
         deltaCatchUpRan,

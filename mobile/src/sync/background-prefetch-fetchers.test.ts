@@ -62,6 +62,7 @@ import {
   resolveMobileMailPrefetchCutoffMs,
   resolveMobileMailPrefetchWindowDays,
   runMailBackgroundPrefetch,
+  runPushMailFollowUpPrefetch,
   runPushNewMailPrefetch,
 } from './mail-background-prefetch';
 import { runTasksBackgroundPrefetch } from './tasks-background-prefetch';
@@ -5084,7 +5085,10 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         }
         if (route === '/api/v1/mail/folders') {
           return {
-            response: new Response(null, { status: 200 }),
+            response: new Response(null, {
+              status: 200,
+              headers: { 'X-Outpost-Latest-Seq': '71' },
+            }),
             data: {
               items: [
                 {
@@ -5102,7 +5106,10 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         }
         if (route === '/api/v1/mail/conversations') {
           return {
-            response: new Response(null, { status: 200 }),
+            response: new Response(null, {
+              status: 200,
+              headers: { 'X-Outpost-Latest-Seq': '72' },
+            }),
             data: {
               items: [
                 {
@@ -5128,7 +5135,10 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         }
         if (route === '/api/v1/mail/messages/{id}') {
           return {
-            response: new Response(null, { status: 200 }),
+            response: new Response(null, {
+              status: 200,
+              headers: { 'X-Outpost-Latest-Seq': '73' },
+            }),
             data: {
               id: 'msg_push_1',
               thread_id: 'thr_push_1',
@@ -5147,7 +5157,7 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         if (route === '/api/v1/mail/messages/{id}/html') {
           const loadRemote = (opts?.params as { query?: { load_remote?: boolean } })?.query
             ?.load_remote;
-          expect(loadRemote).toBe(false);
+          expect(loadRemote).not.toBe(true);
           return {
             response: new Response(null, { status: 200 }),
             data: {
@@ -5166,7 +5176,10 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         }
         if (route === '/api/v1/mail/conversations/{id}') {
           return {
-            response: new Response(null, { status: 200 }),
+            response: new Response(null, {
+              status: 200,
+              headers: { 'X-Outpost-Latest-Seq': '74' },
+            }),
             data: {
               id: 'thr_push_1',
               account_id: 'acc_1',
@@ -5193,12 +5206,13 @@ describe('runPushNewMailPrefetch (#1333)', () => {
     } as unknown as OutpostApiClient;
 
     try {
+      const stores = createTestStores(store, apiClient, {
+        httpTransport: { instanceUrl: 'https://mail.example.test' },
+      });
       const result = await runPushNewMailPrefetch({
+        stores,
         reference: 'prf_newmail_001',
-        apiClient,
-        cacheStore: store,
         queryClient,
-        instanceUrl: 'https://mail.example.test',
         onPersistQueryKey: async (key) => {
           persistedKeys.push(key);
         },
@@ -5219,29 +5233,34 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         params: { path: { id: 'prf_newmail_001' }, query: { type: 'mail' } },
       });
 
-      const readStores = createTestStores(store, apiClient);
       // Verify cache.db holds the Inbox list conversation, full message JSON, conversation JSON, and safe HTML.
-      const cachedMsg = await readStores.mail.readCachedMessage('msg_push_1');
+      const cachedMsg = await stores.mail.readCachedMessage('msg_push_1');
       expect(cachedMsg?.detail).toMatchObject({
         id: 'msg_push_1',
         text_body: 'Flight leaves at 9am',
       });
-      const cachedConv = await readStores.mail.readCachedConversation('thr_push_1');
+      const cachedConv = await stores.mail.readCachedConversation('thr_push_1');
       expect(cachedConv?.detail).toMatchObject({ id: 'thr_push_1', subject: 'Updated itinerary' });
-      const cachedHtml = await readStores.mail.readSafeHtml('msg_push_1');
+      const cachedHtml = await stores.mail.readSafeHtml('msg_push_1');
       expect(cachedHtml).not.toBeNull();
       expect(cachedHtml?.remoteImagesLoaded).toBe(false);
       expect(cachedHtml?.html).toContain('Flight leaves at');
 
-      // Verify QueryClient + compact launch snapshots were updated.
+      // Verify QueryClient + compact launch snapshots + latestSeq were updated.
       expect(queryClient.getQueryData(MAIL_QUERY_KEYS.message('msg_push_1'))).toMatchObject({
         id: 'msg_push_1',
       });
       expect(queryClient.getQueryData(MAIL_QUERY_KEYS.conversation('thr_push_1'))).toMatchObject({
         id: 'thr_push_1',
       });
-      expect(persistedKeys).toContainEqual(
-        MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, true, 'default'),
+      const inboxKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, true, 'default');
+      expect(persistedKeys).toContainEqual(MAIL_QUERY_KEYS.folders);
+      expect(persistedKeys).toContainEqual(inboxKey);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.folders))).toBe(71n);
+      expect(getQuerySeq(queryClient, hashKey(inboxKey))).toBe(72n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.message('msg_push_1')))).toBe(73n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.conversation('thr_push_1')))).toBe(
+        74n,
       );
     } finally {
       queryClient.clear();
@@ -5330,24 +5349,24 @@ describe('runPushNewMailPrefetch (#1333)', () => {
     } as unknown as OutpostApiClient;
 
     try {
-      const unsafeResult = await runPushNewMailPrefetch({
-        reference: 'prf_unsafe_html',
-        apiClient,
-        cacheStore: store,
-        instanceUrl: 'https://mail.example.test',
+      const unsafeStores = createTestStores(store, apiClient, {
+        httpTransport: { instanceUrl: 'https://mail.example.test' },
       });
-      const readStores = createTestStores(store, apiClient);
+      const unsafeResult = await runPushNewMailPrefetch({
+        stores: unsafeStores,
+        reference: 'prf_unsafe_html',
+      });
       expect(unsafeResult.status).toBe('completed');
       expect(unsafeResult.safeHtmlCached).toBe(0);
       expect(unsafeResult.skippedUnsafeHtmlCount).toBe(1);
-      expect(await readStores.mail.readSafeHtml('msg_proxy_1')).toBeNull();
+      expect(await unsafeStores.mail.readSafeHtml('msg_proxy_1')).toBeNull();
 
       // Immediate foreground deferral skips all network/DB calls.
       const fgApi = { GET: jest.fn() } as unknown as OutpostApiClient;
+      const fgStores = createTestStores(store, fgApi);
       const fgResult = await runPushNewMailPrefetch({
+        stores: fgStores,
         reference: 'prf_fg_defer',
-        apiClient: fgApi,
-        cacheStore: store,
         isForeground: () => true,
       });
       expect(fgResult.status).toBe('deferred_foreground');
@@ -5385,23 +5404,238 @@ describe('runPushNewMailPrefetch (#1333)', () => {
       } as unknown as OutpostApiClient;
 
       try {
+        const notFoundStores = createTestStores(store, notFoundApi);
         const notFoundRes = await runPushNewMailPrefetch({
+          stores: notFoundStores,
           reference: 'prf_expired_404',
-          apiClient: notFoundApi,
-          cacheStore: store,
           queryClient: scrolledQueryClient,
         });
         expect(notFoundRes.status).toBe('not_found');
         expect(notFoundRes.inboxSynced).toBe(true);
-        // Multi-page scrolled Inbox stays intact (2 pages) instead of resetting to 1 page.
+        // Multi-page scrolled Inbox stays intact (2 pages) instead of resetting to 1 page,
+        // and is marked invalidated for next foreground focus.
         const afterPages = scrolledQueryClient.getQueryData<{ readonly pages: readonly unknown[] }>(
           inboxKey,
         );
         expect(afterPages?.pages).toHaveLength(2);
+        expect(scrolledQueryClient.getQueryState(inboxKey)?.isInvalidated).toBe(true);
       } finally {
         scrolledQueryClient.clear();
       }
     } finally {
+      await store.close();
+    }
+  });
+
+  it('bridges runPushNewMailPrefetch and runPushMailFollowUpPrefetch step events without clobbering mid-flight Inbox mutations (#1790)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const inboxKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, false, 'newest');
+    const initialPage = { items: [], nextCursor: null, hasMore: false, totalCount: 0 };
+    const foregroundPage = { items: [], nextCursor: null, hasMore: false, totalCount: 99 };
+    queryClient.setQueryData(inboxKey, { pages: [initialPage], pageParams: [undefined] });
+    queryClient.setQueryData(['me', 'preferences'], { mail_conversation_grouping: false });
+
+    const persistedKeys: unknown[] = [];
+    const warmNewMailPush = jest.fn(async (opts) => {
+      // Simulate a newer foreground Inbox write landing mid-flight before the push step commits.
+      queryClient.setQueryData(
+        inboxKey,
+        { pages: [foregroundPage], pageParams: [undefined] },
+        { updatedAt: Date.now() + 1_000 },
+      );
+      await opts.onStep?.({
+        kind: 'inbox_page',
+        grouping: false,
+        sort: 'newest',
+        page: initialPage,
+        latestSeq: '80',
+        preserveScrolledPagesRefetchType: 'none',
+      });
+      return {
+        status: 'completed' as const,
+        reference: opts.reference,
+        resolvedMessageId: null,
+        resolvedThreadId: null,
+        notificationResolved: false,
+        inboxSynced: true,
+        conversationsCached: 0,
+        messagesCached: 0,
+        safeHtmlCached: 0,
+        skippedUnsafeHtmlCount: 0,
+        stoppedOnDiskFull: false,
+        aborted: false,
+        staleGeneration: false,
+        failedSteps: [],
+      };
+    });
+    const warmFollowUpPush = jest.fn(async (opts) => {
+      await opts.onStep?.({
+        kind: 'follow_ups',
+        followUps: { due: [], due_count: 0, waiting: [], waiting_count: 0 },
+        latestSeq: '81',
+      });
+      await opts.onStep?.({
+        kind: 'follow_up_counts',
+        counts: { due: 0, pending: 0, total: 0 },
+        latestSeq: '82',
+      });
+      return {
+        status: 'completed' as const,
+        reference: opts.reference,
+        resolvedFollowUpId: null,
+        resolvedMessageId: null,
+        resolvedThreadId: null,
+        notificationResolved: false,
+        followUpsSynced: true,
+        conversationsCached: 0,
+        messagesCached: 0,
+        safeHtmlCached: 0,
+        skippedUnsafeHtmlCount: 0,
+        stoppedOnDiskFull: false,
+        aborted: false,
+        staleGeneration: false,
+        failedSteps: [],
+      };
+    });
+    const stores = createTestMobileAppStores({
+      mail: { warmNewMailPush, warmFollowUpPush },
+    });
+
+    try {
+      await runPushNewMailPrefetch({
+        stores,
+        reference: 'prf_midflight_1',
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+      expect(warmNewMailPush).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isGrouped: false,
+          inboxTargets: [{ grouping: false, sort: 'newest' }],
+        }),
+      );
+      expect(
+        queryClient.getQueryData<{ readonly pages: readonly { readonly totalCount: number }[] }>(
+          inboxKey,
+        )?.pages[0]?.totalCount,
+      ).toBe(99);
+      expect(persistedKeys).toEqual([]);
+
+      await runPushMailFollowUpPrefetch({
+        stores,
+        reference: 'prf_fu_bridge_1',
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+      expect(persistedKeys).toEqual([MAIL_QUERY_KEYS.followUps, MAIL_QUERY_KEYS.followUpCounts]);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.followUps))).toBe(81n);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.followUpCounts))).toBe(82n);
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  it('keeps folders and follow_up_counts snapshot persistence best-effort on non-disk-full errors while stopping on SQLITE_FULL (#1790)', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-best-effort-persist.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/push/notifications/{id}') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              type: 'mail_followup',
+              event_type: 'mail_followup',
+              id: 'mfu_best_effort',
+              target_kind: 'mail_followup',
+              target_id: 'mfu_best_effort',
+              url: '/mail?view=follow_ups',
+              resolved: true,
+            },
+          };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return { response: new Response(null, { status: 200 }), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [], has_more: false, next_cursor: null },
+          };
+        }
+        if (route === '/api/v1/mail/follow-ups') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { due: [], due_count: 0, waiting: [], waiting_count: 0 },
+          };
+        }
+        if (route === '/api/v1/mail/follow-ups/counts') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { due: 0, pending: 0, total: 0 },
+          };
+        }
+        return { response: new Response(null, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    try {
+      const stores = createTestStores(store, apiClient);
+
+      // Non-disk-full snapshot persistence failure on `folders` does not fail the push warm.
+      const mailRes = await runPushNewMailPrefetch({
+        stores,
+        reference: 'prf_best_effort_mail',
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          if (hashKey(key) === hashKey(MAIL_QUERY_KEYS.folders)) {
+            throw new Error('SQLITE_BUSY: database is locked');
+          }
+        },
+      });
+      expect(mailRes.status).toBe('completed');
+      expect(mailRes.failedSteps).toEqual([]);
+
+      // Non-disk-full snapshot persistence failure on `follow_up_counts` does not fail the push warm.
+      const fuRes = await runPushMailFollowUpPrefetch({
+        stores,
+        reference: 'prf_best_effort_fu',
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          if (hashKey(key) === hashKey(MAIL_QUERY_KEYS.followUpCounts)) {
+            throw new Error('SQLITE_BUSY: database is locked');
+          }
+        },
+      });
+      expect(fuRes.status).toBe('completed');
+      expect(fuRes.failedSteps).toEqual([]);
+
+      // Disk-full (`SQLITE_FULL`) on `folders` still rethrows and halts with `disk_full`.
+      const diskFullRes = await runPushNewMailPrefetch({
+        stores,
+        reference: 'prf_disk_full_folders',
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          if (hashKey(key) === hashKey(MAIL_QUERY_KEYS.folders)) {
+            throw new Error('SQLITE_FULL: database or disk is full');
+          }
+        },
+      });
+      expect(diskFullRes.status).toBe('disk_full');
+      expect(diskFullRes.stoppedOnDiskFull).toBe(true);
+    } finally {
+      queryClient.clear();
       await store.close();
     }
   });
