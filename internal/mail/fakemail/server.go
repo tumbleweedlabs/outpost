@@ -107,6 +107,10 @@ type Options struct {
 	// OAuthMechanisms are the OAuth sign-ins (MechOAuthBearer, MechXOAuth2)
 	// offered over IMAP and SMTP beside passwords. See oauth.go.
 	OAuthMechanisms []string
+	// PersonalNamespace overrides the personal NAMESPACE descriptor (and LIST
+	// hierarchy delimiter) reported by the fake IMAP server, e.g. for testing
+	// INBOX.-namespace servers.
+	PersonalNamespace *imap.NamespaceDescriptor
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
@@ -936,6 +940,10 @@ func (s *serverSession) Delete(mailbox string) error {
 // Rename renames the mailbox and, as RFC 3501 6.3.5 requires, the
 // mailboxes under it, keeping their SPECIAL-USE tags.
 func (s *serverSession) Rename(mailbox, newName string, options *imap.RenameOptions) error {
+	delim := "/"
+	if s.server.opts.PersonalNamespace != nil && s.server.opts.PersonalNamespace.Delim != 0 {
+		delim = string(s.server.opts.PersonalNamespace.Delim)
+	}
 	var children []string
 	if s.acct != nil {
 		names, err := s.acct.MailboxNames()
@@ -943,7 +951,7 @@ func (s *serverSession) Rename(mailbox, newName string, options *imap.RenameOpti
 			return err
 		}
 		for _, n := range names {
-			if strings.HasPrefix(n, mailbox+"/") {
+			if strings.HasPrefix(n, mailbox+delim) {
 				children = append(children, n)
 			}
 		}
@@ -1072,6 +1080,11 @@ func (s *serverSession) Move(w *imapserver.MoveWriter, numSet imap.NumSet, dest 
 	return errors.New("MOVE not supported")
 }
 func (s *serverSession) Namespace() (*imap.NamespaceData, error) {
+	if s.server.opts.PersonalNamespace != nil {
+		return &imap.NamespaceData{
+			Personal: []imap.NamespaceDescriptor{*s.server.opts.PersonalNamespace},
+		}, nil
+	}
 	if ns, ok := s.inner.(imapserver.SessionNamespace); ok {
 		return ns.Namespace()
 	}

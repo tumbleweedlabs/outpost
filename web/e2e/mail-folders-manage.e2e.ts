@@ -593,7 +593,12 @@ test('opens the shared folder actions on right-click with protected guards and S
   const ctxMenu = await side.contextActions('Projects');
   await expect(projectsRow).toHaveAttribute('data-menu-target', '');
   expect(await ctxMenu.getByRole('menuitem').allTextContents()).toEqual(dotLabels);
-  expect(dotLabels).toEqual(['New folder inside', 'Rename', 'Delete permanently']);
+  expect(dotLabels).toEqual([
+    'New folder inside',
+    'Rename',
+    'Move to folder…',
+    'Delete permanently',
+  ]);
   await page.keyboard.press('Escape');
   await expect(ctxMenu).toBeHidden();
   await expect(projectsRow).not.toHaveAttribute('data-menu-target');
@@ -1212,4 +1217,82 @@ test('ranks Suggested custom folders with reason tags, syncs Recent across reloa
   await side.nav.getByRole('button', { name: 'Expand Inbox', exact: true }).click();
   await side.folder('Vendors').click();
   await expect(listPane.locator('.mail-message-row')).toHaveCount(0);
+});
+
+test('nests and promotes custom folders via drag-and-drop and Move to folder… menu', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.createMailbox('Personal');
+  await fakeMail.createMailbox('Foy Vance');
+  await fakeMail.deliverMessage({
+    mailbox: 'Foy Vance',
+    subject: 'Acoustic session',
+    body: 'Setlist.',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
+
+  await page.goto('/mail');
+  const side = sidebar(page);
+  await side.nav.getByRole('button', { name: 'Expand Inbox', exact: true }).click();
+  await expect(side.folder('Personal')).toBeVisible();
+  await expect(side.folder('Foy Vance')).toBeVisible();
+
+  // Protected folders are not draggable; custom folders are draggable.
+  await expect(side.folder('Inbox')).toHaveAttribute('draggable', 'false');
+  await expect(side.folder('Foy Vance')).toHaveAttribute('draggable', 'true');
+
+  // Invalid drop onto a non-Inbox system folder shows invalid feedback and refuses cleanly.
+  await dragOnto(page, side.folder('Foy Vance'), side.folder('Trash'), {
+    expectedDrop: 'invalid',
+  });
+  await expect(
+    page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Can’t move folder' }),
+  ).toBeVisible();
+
+  // Drag "Foy Vance" onto "Personal" to nest it on the server.
+  await dragOnto(page, side.folder('Foy Vance'), side.folder('Personal'), {
+    expectedDrop: 'true',
+  });
+  await expect(
+    page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Moved “Foy Vance” into “Personal”' }),
+  ).toBeVisible();
+  await expect(
+    side.nav.getByRole('button', { name: 'Expand Personal', exact: true }),
+  ).toBeVisible();
+  await side.nav.getByRole('button', { name: 'Expand Personal', exact: true }).click();
+  await expect(side.folder('Foy Vance')).toBeVisible();
+
+  // Use the keyboard-accessible "Move to folder…" menu picker to promote back to Inbox (top level).
+  await (
+    await side.actions('Foy Vance')
+  )
+    .getByRole('menuitem', { name: 'Move to folder…' })
+    .click();
+  const picker = page.getByTestId('mail-folder-move-picker');
+  await expect(picker).toBeVisible();
+  const combo = picker.getByRole('combobox', { name: 'Destination folder' });
+  await expect(combo).toBeFocused();
+  await expect(picker.getByRole('option', { name: 'Inbox (top level)' })).toBeVisible();
+  await expect(picker.getByRole('option', { name: 'Personal' })).toHaveCount(0);
+  await combo.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await expect(
+    page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Moved “Foy Vance” to Inbox' }),
+  ).toBeVisible();
+  await expect(side.nav.getByRole('button', { name: 'Expand Personal', exact: true })).toHaveCount(
+    0,
+  );
+  await expect(side.folder('Foy Vance')).toBeVisible();
 });

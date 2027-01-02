@@ -46,12 +46,21 @@ import (
 var (
 	// ErrInvalidFolderName rejects a name the server cannot take as one folder.
 	ErrInvalidFolderName = errors.New("Enter a folder name.")
-	// ErrFolderProtected rejects renaming or deleting a special-use folder.
-	ErrFolderProtected = errors.New("Inbox, Sent, Drafts, Archive, Trash, Spam and Snoozed folders, and folders that hold them, can't be renamed or deleted.")
+	// ErrInvalidFolderUpdate rejects a folder update that specifies neither a name nor a destination parent.
+	ErrInvalidFolderUpdate = errors.New("Enter a new folder name or choose a destination folder.")
+	// ErrFolderMoveCycle rejects moving a folder into itself or one of its own descendants.
+	ErrFolderMoveCycle = errors.New("A folder can't be moved into itself or one of its subfolders.")
+	// ErrFolderProtected rejects renaming, moving or deleting a special-use folder.
+	ErrFolderProtected = errors.New("Inbox, Sent, Drafts, Archive, Trash, Spam and Snoozed folders, and folders that hold them, can't be renamed, moved or deleted.")
 	// errGmailProtectedParent rejects creating a folder inside Gmail's non-Inbox
 	// system/role folders while matching ErrFolderProtected for HTTP 409 mapping.
 	errGmailProtectedParent error = protectedParentError{
 		msg: "Folders can't be created inside Sent, Drafts, Archive, Trash, Spam or Snoozed on Gmail.",
+	}
+	// errProtectedDestination rejects moving a folder inside a non-Inbox built-in
+	// role folder while matching ErrFolderProtected for HTTP 409 mapping.
+	errProtectedDestination error = protectedParentError{
+		msg: "Folders can't be moved inside Sent, Drafts, Archive, Trash, Spam or Snoozed.",
 	}
 	// ErrFolderExists means the account already has a folder by that name.
 	ErrFolderExists = errors.New("A folder with that name already exists.")
@@ -111,6 +120,16 @@ type CreateFolderParams struct {
 	ParentFolderID string
 	// Method, Path and IdempotencyKey identify a retried request.
 	Method, Path, IdempotencyKey string
+}
+
+// UpdateFolderParams renames a folder, moves it under a new parent folder
+// (or top-level under Inbox when ParentFolderSet is true and ParentFolderID is
+// empty or names Inbox), or both.
+type UpdateFolderParams struct {
+	Name            string
+	NameSet         bool
+	ParentFolderID  string
+	ParentFolderSet bool
 }
 
 // cleanFolderName trims name and rejects what one folder name segment cannot
@@ -418,8 +437,112 @@ func (s *Service) CreateFolder(ctx context.Context, workspaceID, userID string, 
 	return out, err
 }
 
+// validateReparentDestination checks that a custom folder may be moved into
+// dest (rejecting self, descendants, and non-Inbox built-in role destinations).
+func validateReparentDestination(folder, dest sqlcgen.MailFolder, gmail bool) error {
+	if dest.ID == folder.ID {
+		return ErrFolderMoveCycle
+	}
+	if folder.Delimiter != "" && strings.HasPrefix(dest.ImapName, folder.ImapName+folder.Delimiter) {
+		return ErrFolderMoveCycle
+	}
+	if !isInboxName(dest.ImapName) && (dest.Role != "" || dest.DetectedRole != "" || (gmail && isGmailSystemPath(dest.ImapName, dest.Delimiter))) {
+		return errProtectedDestination
+	}
+	return nil
+}
+
+// computeFolderTargetPath resolves the destination IMAP name and delimiter for
+// a rename and/or reparent request.
+func computeFolderTargetPath(
+	folder sqlcgen.MailFolder,
+	dest *sqlcgen.MailFolder,
+	p UpdateFolderParams,
+	all []sqlcgen.MailFolder,
+	personal *imap.NamespaceDescriptor,
+	local bool,
+) (newFull string, newDelim string, err error) {
+	var prefix string
+	if !p.ParentFolderSet {
+		newDelim = folder.Delimiter
+		if newDelim != "" {
+			if i := strings.LastIndex(folder.ImapName, newDelim); i >= 0 {
+				prefix = folder.ImapName[:i+len(newDelim)]
+			}
+		}
+	} else if dest == nil || isInboxName(dest.ImapName) {
+		if local {
+			newDelim = folder.Delimiter
+			if newDelim == "" {
+				newDelim = localFolderDelimiter
+			}
+			prefix = ""
+		} else {
+			newDelim = accountDelimiter(all, personal)
+			if personal != nil {
+				prefix = personal.Prefix
+			}
+		}
+	} else {
+		if !local && dest.Delimiter == "" {
+			return "", "", &FolderServerError{Text: "this server does not allow folders inside folders"}
+		}
+		newDelim = dest.Delimiter
+		if local && newDelim == "" {
+			newDelim = localFolderDelimiter
+		}
+		prefix = dest.ImapName + newDelim
+	}
+
+	var leaf string
+	if p.NameSet {
+		leaf, err = cleanFolderName(p.Name, newDelim)
+		if err != nil {
+			return "", "", err
+		}
+	} else {
+		leaf = folderLeafName(folder.ImapName, folder.Delimiter)
+		if newDelim != "" && strings.Contains(leaf, newDelim) {
+			return "", "", fmt.Errorf("%w A folder name can't contain %q.", ErrInvalidFolderName, newDelim)
+		}
+	}
+	return prefix + leaf, newDelim, nil
+}
+
+// queryPersonalNamespace asks the IMAP server for its first personal namespace
+// descriptor (decoded from modified UTF-7) when NAMESPACE is supported.
+func queryPersonalNamespace(sess *triageSession) *imap.NamespaceDescriptor {
+	if !sess.client.Caps().Has(imap.CapNamespace) {
+		return nil
+	}
+	ns, err := sess.client.Namespace().Wait()
+	if err != nil || len(ns.Personal) == 0 {
+		return nil
+	}
+	personal := ns.Personal[0]
+	decoded, ok := decodeModifiedUTF7(personal.Prefix)
+	if !ok {
+		return nil
+	}
+	personal.Prefix = decoded
+	return &personal
+}
+
 // RenameFolder gives a folder a new name in the same place on the server.
 func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderID, newName string) (MailFolderResource, error) {
+	return s.UpdateFolder(ctx, workspaceID, userID, folderID, UpdateFolderParams{
+		Name:    newName,
+		NameSet: true,
+	})
+}
+
+// UpdateFolder renames a folder, moves it under another custom folder or back
+// to top-level (Inbox), or both, syncing the change via IMAP RENAME (or local
+// SQLite update for POP3).
+func (s *Service) UpdateFolder(ctx context.Context, workspaceID, userID, folderID string, p UpdateFolderParams) (MailFolderResource, error) {
+	if !p.NameSet && !p.ParentFolderSet {
+		return MailFolderResource{}, ErrInvalidFolderUpdate
+	}
 	acct, folder, err := s.folderManageTarget(ctx, workspaceID, userID, "", folderID)
 	if err != nil {
 		return MailFolderResource{}, err
@@ -427,11 +550,28 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 	if err := s.refuseProtected(ctx, workspaceID, folder); err != nil {
 		return MailFolderResource{}, err
 	}
-	if _, err := cleanFolderName(newName, folder.Delimiter); err != nil {
-		return MailFolderResource{}, err
+	gmail := !isLocalAccount(acct.Protocol) && isGmailAccount(acct.Provider, acct.ImapHost)
+	parentID := strings.TrimSpace(p.ParentFolderID)
+	p.ParentFolderID = parentID
+	if p.ParentFolderSet && parentID != "" {
+		dest, err := s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: workspaceID, ID: parentID})
+		if errors.Is(err, sql.ErrNoRows) || err == nil && dest.MailAccountID != acct.ID {
+			return MailFolderResource{}, ErrFolderNotFound
+		}
+		if err != nil {
+			return MailFolderResource{}, err
+		}
+		if err := validateReparentDestination(folder, dest, gmail); err != nil {
+			return MailFolderResource{}, err
+		}
+	}
+	if p.NameSet {
+		if _, err := cleanFolderName(p.Name, folder.Delimiter); err != nil {
+			return MailFolderResource{}, err
+		}
 	}
 	if isLocalAccount(acct.Protocol) {
-		return s.renameLocalFolder(ctx, workspaceID, acct, folderID, newName)
+		return s.updateLocalFolder(ctx, workspaceID, acct, folderID, p)
 	}
 	var out MailFolderResource
 	err = s.withFolderSession(ctx, workspaceID, acct.ID, func(ctx context.Context, sess *triageSession) error {
@@ -447,6 +587,17 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 		if folderProtected(folder, folders) {
 			return ErrFolderProtected
 		}
+		var destPtr *sqlcgen.MailFolder
+		if p.ParentFolderSet && parentID != "" {
+			dest, err := findFolder(folders, parentID)
+			if err != nil {
+				return err
+			}
+			if err := validateReparentDestination(folder, dest, gmail); err != nil {
+				return err
+			}
+			destPtr = &dest
+		}
 		onServer, err := listServerFolder(sess, folder)
 		if err != nil {
 			return err
@@ -457,31 +608,61 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 		if !onServer.found {
 			return ErrFolderNotFound
 		}
-		name, err := cleanFolderName(newName, folder.Delimiter)
-		if err != nil {
-			return err
+		if destPtr != nil && !isInboxName(destPtr.ImapName) {
+			destServer, err := listServerSingleFolder(sess, *destPtr)
+			if err != nil {
+				return err
+			}
+			if destServer.protected {
+				return errProtectedDestination
+			}
+			if !destServer.found {
+				return ErrFolderNotFound
+			}
+		}
+		var personal *imap.NamespaceDescriptor
+		if p.ParentFolderSet && (destPtr == nil || isInboxName(destPtr.ImapName)) {
+			personal = queryPersonalNamespace(sess)
 		}
 		oldName := folder.ImapName
-		newFull := name
-		if folder.Delimiter != "" {
-			if i := strings.LastIndex(oldName, folder.Delimiter); i >= 0 {
-				newFull = oldName[:i+len(folder.Delimiter)] + name
-			}
+		newFull, newDelim, err := computeFolderTargetPath(folder, destPtr, p, folders, personal, false)
+		if err != nil {
+			return err
 		}
 		if newFull == oldName {
 			out, err = s.folderResourceTx(ctx, q, workspaceID, acct.ID, folder.ID)
 			return err
 		}
+		if isInboxName(newFull) {
+			return ErrFolderExists
+		}
+		// Check whether the destination path already exists on the server so
+		// sibling collisions consistently return 409 folder_exists even on
+		// servers that omit the RFC 5530 ALREADYEXISTS response code on RENAME.
+		existingOnServer, err := listServerSingleFolder(sess, sqlcgen.MailFolder{ImapName: newFull})
+		if err != nil {
+			return err
+		}
+		if existingOnServer.found {
+			return ErrFolderExists
+		}
 		// Rows already under the new name, or under it, are left from
 		// folders the server no longer has: it took the name. Only an exact
 		// match counts; a row differing by case is another folder on most
 		// servers.
+		oldDescPrefix := ""
+		if folder.Delimiter != "" {
+			oldDescPrefix = oldName + folder.Delimiter
+		}
 		var stale []sqlcgen.MailFolder
 		for _, f := range folders {
 			if f.ID == folder.ID {
 				continue
 			}
-			if f.ImapName == newFull || folder.Delimiter != "" && strings.HasPrefix(f.ImapName, newFull+folder.Delimiter) {
+			if oldDescPrefix != "" && strings.HasPrefix(f.ImapName, oldDescPrefix) {
+				continue
+			}
+			if f.ImapName == newFull || newDelim != "" && strings.HasPrefix(f.ImapName, newFull+newDelim) {
 				stale = append(stale, f)
 			}
 		}
@@ -508,7 +689,7 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 			}
 			if err := q.RenameMailFolder(ctx, sqlcgen.RenameMailFolderParams{
 				ImapName:    newFull,
-				DisplayName: folderLeafName(newFull, folder.Delimiter),
+				DisplayName: folderLeafName(newFull, newDelim),
 				UpdatedAt:   nowStr,
 				WorkspaceID: workspaceID,
 				ID:          folder.ID,
@@ -516,10 +697,14 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 				return err
 			}
 			touched := []string{folder.ID}
-			if folder.Delimiter != "" {
+			if oldDescPrefix != "" {
+				descNewDelim := newDelim
+				if descNewDelim == "" {
+					descNewDelim = folder.Delimiter
+				}
 				moved, err := q.RenameMailFolderDescendants(ctx, sqlcgen.RenameMailFolderDescendantsParams{
-					NewPrefix:     newFull + folder.Delimiter,
-					OldPrefix:     oldName + folder.Delimiter,
+					NewPrefix:     newFull + descNewDelim,
+					OldPrefix:     oldDescPrefix,
 					UpdatedAt:     nowStr,
 					WorkspaceID:   workspaceID,
 					MailAccountID: acct.ID,
@@ -952,6 +1137,27 @@ type serverFolder struct {
 	selectable bool // the folder can hold mail
 	children   bool // the server lists folders under it
 	protected  bool // the folder, or one under it, is special-use
+}
+
+// listServerSingleFolder asks the server about one exact mailbox (without
+// scanning children), used to verify a reparent destination still exists and
+// has not gained a SPECIAL-USE role since the last sync.
+func listServerSingleFolder(sess *triageSession, folder sqlcgen.MailFolder) (serverFolder, error) {
+	opts := &imap.ListOptions{ReturnSpecialUse: sess.client.Caps().Has(imap.CapSpecialUse)}
+	rows, err := sess.client.List("", folder.ImapName, opts).Collect()
+	if err != nil {
+		return serverFolder{}, folderServerError(err)
+	}
+	var out serverFolder
+	for _, r := range rows {
+		if r.Mailbox != folder.ImapName {
+			continue
+		}
+		out.found = true
+		out.selectable = folderSelectable(r.Attrs)
+		out.protected = out.protected || specialUseAttrs(r.Attrs)
+	}
+	return out, nil
 }
 
 // listServerFolder asks the server about folder and everything under it,

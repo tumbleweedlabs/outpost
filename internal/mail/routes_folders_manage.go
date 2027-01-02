@@ -2,12 +2,47 @@ package mail
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 )
+
+// OptionalParentFolderID distinguishes an omitted parent_folder_id field on
+// PATCH (keep the folder's current parent) from an explicit null or empty
+// string (move to top-level under the account's personal namespace / Inbox) or
+// an explicit destination folder ID (mfl_...).
+type OptionalParentFolderID struct {
+	Set   bool
+	Value string
+}
+
+func (o *OptionalParentFolderID) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	o.Value = strings.TrimSpace(s)
+	return nil
+}
+
+func (OptionalParentFolderID) Schema(_ huma.Registry) *huma.Schema {
+	maxLen := 128
+	return &huma.Schema{
+		Type:        huma.TypeString,
+		Nullable:    true,
+		MaxLength:   &maxLen,
+		Description: "Destination parent folder (mfl_...) in the same Mail Account, or null / empty string to move to top-level under Inbox. Omit to keep the folder's current parent.",
+	}
+}
 
 type createMailFolderInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key kept for 24 hours. A retry answers with the folder the first request created."`
@@ -21,7 +56,8 @@ type createMailFolderInput struct {
 type renameMailFolderInput struct {
 	ID   string `path:"id" doc:"Mail folder identifier (mfl_...)."`
 	Body struct {
-		Name string `json:"name" minLength:"1" maxLength:"800" doc:"New folder name. The folder stays where it is in the tree."`
+		Name           *string                `json:"name,omitempty" maxLength:"800" doc:"New folder name. Omit to keep the folder's current name when moving it."`
+		ParentFolderID OptionalParentFolderID `json:"parent_folder_id,omitempty"`
 	}
 }
 
@@ -87,16 +123,26 @@ func registerFolderManageRoutes(deps RouteDeps) {
 	})
 
 	rename := mailOperation("renameMailFolder", http.MethodPatch, mailFoldersPath+"/{id}",
-		"Rename a folder on the mail server")
-	rename.Description = "Renames the folder in place on the server; folders inside it move with it. " +
-		"Its messages, and their IDs, stay. Inbox and the folders holding a role " +
-		"(Sent, Drafts, Archive, Trash, Spam, Snoozed) answer 409 folder_protected."
+		"Rename or move a folder on the mail server")
+	rename.Description = "Renames a custom folder in place, moves it under another custom folder or back to top-level (Inbox), or both; " +
+		"folders inside it move with it, and its messages and IDs stay. " +
+		"Inbox and folders holding a role (Sent, Drafts, Archive, Trash, Spam, Snoozed) cannot be moved or renamed (409 folder_protected), " +
+		"and non-Inbox built-in role folders cannot be used as move destinations."
 	huma.Register(deps.AuthedAPI, rename, func(ctx context.Context, in *renameMailFolderInput) (*mailFolderOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		f, err := svc.RenameFolder(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.Body.Name)
+		var p UpdateFolderParams
+		if in.Body.Name != nil {
+			p.Name = *in.Body.Name
+			p.NameSet = true
+		}
+		if in.Body.ParentFolderID.Set {
+			p.ParentFolderID = in.Body.ParentFolderID.Value
+			p.ParentFolderSet = true
+		}
+		f, err := svc.UpdateFolder(ctx, principal.WorkspaceID, principal.UserID, in.ID, p)
 		if err != nil {
 			return nil, mapFolderManageError(ctx, deps, err)
 		}
@@ -147,7 +193,7 @@ func mapFolderManageError(ctx context.Context, deps RouteDeps, err error) error 
 	var notEmpty *FolderNotEmptyError
 	var refused *FolderServerError
 	switch {
-	case errors.Is(err, ErrInvalidFolderName):
+	case errors.Is(err, ErrInvalidFolderName), errors.Is(err, ErrInvalidFolderUpdate), errors.Is(err, ErrFolderMoveCycle):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
 	case errors.Is(err, ErrFolderProtected):
 		return newProblem(ctx, http.StatusConflict, "folder_protected", err.Error())

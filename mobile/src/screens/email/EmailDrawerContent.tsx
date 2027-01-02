@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FileText,
   Folder,
+  FolderInput,
   FolderPlus,
   Inbox,
   Layers,
@@ -40,6 +41,7 @@ import { useTheme } from '@/theme';
 import { buildWebMailSettingsUrl } from '../settings/mail-settings-service';
 import {
   allInboxesUnreadCount,
+  buildFolderReparentDestinations,
   buildMailFolderTree,
   folderDisplayLabel,
   followUpDrawerBadge,
@@ -49,6 +51,7 @@ import {
   orderMailViews,
   UNIFIED_VIEW_ITEMS,
   type DrawerBadge,
+  type FolderReparentDestination,
   type MailAccountResource,
   type MailBadgeMode,
   type MailFolderNode,
@@ -82,6 +85,7 @@ export interface EmailDrawerContentProps {
     readonly parentFolderId?: string;
   }) => Promise<void>;
   readonly onRenameFolder?: (folderId: string, name: string) => Promise<void>;
+  readonly onMoveFolder?: (folderId: string, parentFolderId: string | null) => Promise<void>;
   readonly onDeleteFolder?: (folderId: string) => Promise<void>;
   readonly onEmptyFolder?: (folderId: string) => Promise<void>;
   readonly onOpenWebReconnect?: (url: string) => void;
@@ -205,6 +209,7 @@ export function EmailDrawerContent({
   onSelect,
   onCreateFolder,
   onRenameFolder,
+  onMoveFolder,
   onDeleteFolder,
   onEmptyFolder,
   onOpenWebReconnect,
@@ -218,6 +223,7 @@ export function EmailDrawerContent({
   const [menuFolder, setMenuFolder] = useState<MailFolderResource | null>(null);
   const [inputDialog, setInputDialog] = useState<FolderInputDialogState | null>(null);
   const [inputText, setInputText] = useState('');
+  const [moveDialogFolder, setMoveDialogFolder] = useState<MailFolderResource | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<FolderConfirmDialogState | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -299,6 +305,28 @@ export function EmailDrawerContent({
     setDialogError(null);
     setInputText(folder.display_name);
     setInputDialog({ kind: 'rename', folder });
+  };
+
+  const openMoveDialog = (folder: MailFolderResource) => {
+    setMenuFolder(null);
+    setDialogError(null);
+    setMoveDialogFolder(folder);
+  };
+
+  const submitMoveFolder = async (dest: FolderReparentDestination) => {
+    if (!moveDialogFolder || busy) {
+      return;
+    }
+    setBusy(true);
+    setDialogError(null);
+    try {
+      await onMoveFolder?.(moveDialogFolder.id, dest.parentFolderId);
+      setMoveDialogFolder(null);
+    } catch (error) {
+      setDialogError(error instanceof Error ? error.message : 'Folder move failed.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const submitInputDialog = async () => {
@@ -389,7 +417,7 @@ export function EmailDrawerContent({
         ? folder.total_count
         : folder.unread_count;
     const showMenu =
-      !isProtectedFolder(folder) ||
+      !isProtectedFolder(folder, folders) ||
       folder.role === 'trash' ||
       folder.role === 'spam' ||
       folder.selectable;
@@ -433,6 +461,14 @@ export function EmailDrawerContent({
             testID={`email-drawer-folder-${folder.id}`}
             disabled={!folder.selectable}
             onPress={() => onSelect({ kind: 'folder', id: folder.id })}
+            onLongPress={
+              showMenu
+                ? () => {
+                    setDialogError(null);
+                    setMenuFolder(folder);
+                  }
+                : undefined
+            }
             accessibilityRole="button"
             accessibilityLabel={folderDisplayLabel(folder)}
             accessibilityState={{ selected: active, disabled: !folder.selectable }}
@@ -523,7 +559,7 @@ export function EmailDrawerContent({
         onPress: () => openCreateDialog(target.account_id, target),
       },
     ];
-    if (!isProtectedFolder(target)) {
+    if (!isProtectedFolder(target, folders)) {
       actions.push(
         {
           id: 'rename',
@@ -532,6 +568,14 @@ export function EmailDrawerContent({
           testID: 'email-folder-action-rename',
           dismissOnPress: false,
           onPress: () => openRenameDialog(target),
+        },
+        {
+          id: 'move',
+          label: 'Move to folder…',
+          icon: FolderInput,
+          testID: 'email-folder-action-move',
+          dismissOnPress: false,
+          onPress: () => openMoveDialog(target),
         },
         {
           id: 'delete',
@@ -575,7 +619,15 @@ export function EmailDrawerContent({
       });
     }
     return actions;
-  }, [isOffline, menuFolder]);
+  }, [folders, isOffline, menuFolder]);
+
+  const moveDestinations = useMemo<readonly FolderReparentDestination[]>(() => {
+    if (!moveDialogFolder) {
+      return [];
+    }
+    const acct = accounts.find((a) => a.id === moveDialogFolder.account_id);
+    return buildFolderReparentDestinations(moveDialogFolder, folders, acct);
+  }, [accounts, folders, moveDialogFolder]);
 
   return (
     <ScrollView
@@ -1092,6 +1144,97 @@ export function EmailDrawerContent({
         </View>
       </SwipeDismissSheet>
 
+      {/* Move custom folder destination sheet */}
+      <SwipeDismissSheet
+        visible={moveDialogFolder !== null}
+        onDismiss={() => {
+          setMoveDialogFolder(null);
+          setDialogError(null);
+        }}
+        confirmDismiss={() => !busy}
+        swipeEnabled={!busy}
+        dismissOnBackdropPress={!busy}
+        testID="email-folder-move"
+        sheetTestID="email-folder-move-sheet"
+        backdropAccessibilityLabel="Close move folder sheet"
+        tabletMaxWidth={360}
+      >
+        <View
+          style={[styles.dialogBody, { paddingHorizontal: spacing.lg, paddingTop: spacing.xs }]}
+        >
+          <Text style={[typography.heading, { color: colors.textPrimary }]}>
+            {moveDialogFolder
+              ? `Move "${folderDisplayLabel(moveDialogFolder)}" to folder`
+              : 'Move to folder'}
+          </Text>
+
+          {dialogError ? (
+            <Text
+              testID="email-folder-move-error"
+              style={[typography.caption, { color: colors.statusErr }]}
+            >
+              {dialogError}
+            </Text>
+          ) : null}
+
+          {moveDestinations.length === 0 ? (
+            <Text
+              testID="email-folder-move-empty"
+              style={[typography.secondary, { color: colors.textSecondary }]}
+            >
+              No other folders to move this into.
+            </Text>
+          ) : (
+            <ScrollView style={styles.moveDestList} showsVerticalScrollIndicator={false}>
+              {moveDestinations.map((dest) => {
+                const DestIcon = dest.isInbox ? Inbox : Folder;
+                const rowTestId = dest.isInbox
+                  ? 'email-folder-move-dest-inbox'
+                  : `email-folder-move-dest-${dest.folder?.id ?? dest.key}`;
+                return (
+                  <Pressable
+                    key={dest.key}
+                    testID={rowTestId}
+                    disabled={busy}
+                    onPress={() => void submitMoveFolder(dest)}
+                    accessibilityRole="button"
+                    accessibilityLabel={dest.label}
+                    style={({ pressed }) => [
+                      styles.moveDestRow,
+                      { borderRadius: radii.sm },
+                      pressed && { backgroundColor: colors.bgHover },
+                    ]}
+                  >
+                    <DestIcon size={16} color={colors.textSecondary} strokeWidth={1.8} />
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.secondary, styles.navLabel, { color: colors.textPrimary }]}
+                    >
+                      {dest.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          <View style={styles.dialogActions}>
+            <Pressable
+              testID="email-folder-move-cancel"
+              disabled={busy}
+              onPress={() => {
+                setMoveDialogFolder(null);
+                setDialogError(null);
+              }}
+              accessibilityRole="button"
+              style={[styles.dialogBtn, { borderRadius: radii.sm }]}
+            >
+              <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>Cancel</Text>
+            </Pressable>
+          </View>
+        </View>
+      </SwipeDismissSheet>
+
       {/* Delete folder / Empty Trash / Empty Spam confirmation sheet */}
       <ConfirmSheet
         visible={confirmDialog !== null}
@@ -1294,5 +1437,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  moveDestList: {
+    maxHeight: 280,
+  },
+  moveDestRow: {
+    minHeight: 42,
+    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
 });

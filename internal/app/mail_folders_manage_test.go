@@ -320,6 +320,86 @@ func TestMailFoldersManageHTTP(t *testing.T) {
 		}
 	})
 
+	t.Run("reparent nests, promotes to top-level, and rejects invalid moves", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "Old", "Carry me")
+			deliverSubject(t, s, "Projects/Outpost", "Nested mail")
+		})
+		ids := folderIDs(a.folders)
+		carry := a.local(t, "Old")["Carry me"]
+
+		// Nest Old under Projects.
+		var nested mail.MailFolderResource
+		raw := a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Old"], map[string]any{
+			"parent_folder_id": ids["Projects"],
+		}, http.StatusOK, "")
+		if err := json.Unmarshal(raw, &nested); err != nil {
+			t.Fatal(err)
+		}
+		if nested.ID != ids["Old"] || nested.IMAPName != "Projects/Old" || nested.DisplayName != "Old" || nested.ParentID != ids["Projects"] {
+			t.Fatalf("nested = %+v, want Projects/Old under %s", nested, ids["Projects"])
+		}
+		if got := subjectsInFolder(t, a.f, a.f.aliceCookie, ids["Old"]); len(got) != 1 || got["Carry me"].ID != carry.ID {
+			t.Fatalf("messages after nest = %v, want Carry me (%s)", got, carry.ID)
+		}
+
+		// Promote Projects/Old back to top-level with explicit null parent_folder_id.
+		var promoted mail.MailFolderResource
+		raw = a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Old"], map[string]any{
+			"parent_folder_id": nil,
+		}, http.StatusOK, "")
+		if err := json.Unmarshal(raw, &promoted); err != nil {
+			t.Fatal(err)
+		}
+		if promoted.ID != ids["Old"] || promoted.IMAPName != "Old" || promoted.ParentID != "" {
+			t.Fatalf("promoted = %+v, want top-level Old", promoted)
+		}
+
+		// Combined rename + reparent.
+		var renamedAndMoved mail.MailFolderResource
+		raw = a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Old"], map[string]any{
+			"name":             "ArchiveCopy",
+			"parent_folder_id": ids["Projects"],
+		}, http.StatusOK, "")
+		if err := json.Unmarshal(raw, &renamedAndMoved); err != nil {
+			t.Fatal(err)
+		}
+		if renamedAndMoved.IMAPName != "Projects/ArchiveCopy" || renamedAndMoved.ParentID != ids["Projects"] {
+			t.Fatalf("renamedAndMoved = %+v", renamedAndMoved)
+		}
+
+		// Promote via Inbox folder ID.
+		raw = a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Old"], map[string]any{
+			"parent_folder_id": ids["INBOX"],
+		}, http.StatusOK, "")
+		if err := json.Unmarshal(raw, &promoted); err != nil {
+			t.Fatal(err)
+		}
+		if promoted.IMAPName != "ArchiveCopy" || promoted.ParentID != "" {
+			t.Fatalf("promoted via Inbox = %+v", promoted)
+		}
+
+		// Validation rejections.
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Projects"], map[string]any{},
+			http.StatusUnprocessableEntity, "validation_failed")
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Projects"], map[string]any{
+			"parent_folder_id": ids["Projects"],
+		}, http.StatusUnprocessableEntity, "validation_failed")
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Projects"], map[string]any{
+			"parent_folder_id": ids["Projects/Outpost"],
+		}, http.StatusUnprocessableEntity, "validation_failed")
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Old"], map[string]any{
+			"parent_folder_id": ids["Trash"],
+		}, http.StatusConflict, "folder_protected")
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["INBOX"], map[string]any{
+			"parent_folder_id": ids["Projects"],
+		}, http.StatusConflict, "folder_protected")
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Old"], map[string]any{
+			"parent_folder_id": "mfl_missing",
+		}, http.StatusNotFound, "not_found")
+	})
+
 	t.Run("another user's account and folders are not found", func(t *testing.T) {
 		t.Parallel()
 		a := newTriageIsolationAccount(t, fakemail.Options{}, nil)

@@ -700,15 +700,25 @@ func (p *proxy) rewriteCaps(list string, condstore, qresync bool) string {
 	return strings.Join(caps, " ")
 }
 
-// rewriteList adds the SPECIAL-USE attributes recorded for the mailbox.
+// rewriteList adds the SPECIAL-USE attributes recorded for the mailbox and
+// applies any configured personal namespace hierarchy delimiter.
 func (p *proxy) rewriteList(line string) string {
 	acct := p.acct.Load()
-	if acct == nil || !p.server.opts.specialUse() {
+	if acct == nil {
 		return line
 	}
 	open := strings.Index(line, "(")
 	closeIdx := strings.Index(line, ")")
 	if open < 0 || closeIdx < open {
+		return line
+	}
+	if ns := p.server.opts.PersonalNamespace; ns != nil && ns.Delim != 0 {
+		afterClose := line[closeIdx+1:]
+		if strings.HasPrefix(afterClose, ` "/" `) {
+			line = line[:closeIdx+1] + ` "` + string(ns.Delim) + `" ` + afterClose[len(` "/" `):]
+		}
+	}
+	if !p.server.opts.specialUse() {
 		return line
 	}
 	rest := strings.TrimSpace(line[closeIdx+1:])
