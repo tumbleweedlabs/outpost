@@ -59,6 +59,11 @@ import type {
 } from '../core/types';
 import type { StoreWriteBaseOptions, StoreWriteLaneScope } from '../core/write-queue';
 import {
+  patchOrDeleteParentConversationAfterMessageDeleteTx,
+  patchStaleThreadDetailAfterMessageDeleteTx,
+  type CachedConversationPatchRow,
+} from './mail-conversation-patch';
+import {
   readCachedMailAccounts,
   readCachedMailDraftsView,
   readCachedMailFolders,
@@ -85,12 +90,12 @@ import {
 import {
   DEFAULT_MAIL_WRITE_CHUNK_SIZE,
   MAIL_WRITE_LANE,
+  dedupeMailIds,
   evictMailByFolderTx,
   evictMailByThreadTx,
   evictMailMessagesTx,
   reconcileMailConversationViewLinksTx,
   reconcileMailMessageViewLinksTx,
-  safeJsonParse,
   saveMailSafeHtmlTx,
   upsertMailConversationsTx,
   upsertMailMessagesTx,
@@ -98,7 +103,11 @@ import {
   type UpsertMailConversationsTxResult,
   type UpsertMailMessagesTxResult,
 } from './mail-sqlite';
-import type { MailWriteEpochTracker } from './mail-write-epoch';
+import {
+  mailConversationViewReconcileEpochKey,
+  mailMessageViewReconcileEpochKey,
+  type MailWriteEpochTracker,
+} from './mail-write-epoch';
 
 /** Default page size for Mail list fetches. */
 export const DEFAULT_MAIL_FETCH_LIST_LIMIT = 50;
@@ -216,6 +225,13 @@ export interface FetchMailConversationOptions extends MailFetchBaseOptions {
 
 export interface FetchMailConversationResult {
   readonly conversation: MailConversation | null;
+  /**
+   * When `includeTrash` was `false` and the normal request returned `404`,
+   * `fetchConversation` checks `?include_trash=true` before evicting. If the
+   * thread still exists exclusively in Trash/Spam, that payload is returned
+   * here while `conversation` stays `null` and `notFound` stays `true`.
+   */
+  readonly trashConversation?: MailConversation | null;
   readonly latestSeq: string | null;
   readonly fromCache: boolean;
   readonly notFound: boolean;
@@ -478,14 +494,6 @@ function toCacheWriteResult(
     ...(step.rejectedReason !== undefined ? { rejectedReason: step.rejectedReason } : {}),
     ...(step.location !== undefined ? { location: step.location } : {}),
   };
-}
-
-function mailConversationViewReconcileKey(viewId: string): string {
-  return `mail:reconcile:view:conv:${viewId}`;
-}
-
-function mailMessageViewReconcileKey(viewId: string): string {
-  return `mail:reconcile:view:msg:${viewId}`;
 }
 
 function mailViewDeletedEpochKey(viewId: string): string {
@@ -1032,8 +1040,8 @@ async function clearMailViewLinksOn404(
   expectedGeneration: number,
   options: MailFetchBaseOptions,
 ): Promise<void> {
-  const convKey = mailConversationViewReconcileKey(viewId);
-  const msgKey = mailMessageViewReconcileKey(viewId);
+  const convKey = mailConversationViewReconcileEpochKey(viewId);
+  const msgKey = mailMessageViewReconcileEpochKey(viewId);
   const deletedKey = mailViewDeletedEpochKey(viewId);
   const successKey = mailViewListSuccessKey(viewId);
 
@@ -1162,7 +1170,9 @@ async function runMailListPersistenceInScope(
   };
 
   if (input.mode === 'grouped') {
-    const viewReconcileKey = input.viewId ? mailConversationViewReconcileKey(input.viewId) : '';
+    const viewReconcileKey = input.viewId
+      ? mailConversationViewReconcileEpochKey(input.viewId)
+      : '';
     if (input.conversations.length > 0) {
       const bulkItems = buildConversationSummaryUpserts(
         input.conversations,
@@ -1295,7 +1305,7 @@ async function runMailListPersistenceInScope(
       }
     }
   } else {
-    const viewReconcileKey = input.viewId ? mailMessageViewReconcileKey(input.viewId) : '';
+    const viewReconcileKey = input.viewId ? mailMessageViewReconcileEpochKey(input.viewId) : '';
     if (input.messages.length > 0) {
       const bulkItems = buildMessageSummaryUpserts(
         input.messages,
@@ -2224,6 +2234,7 @@ export async function fetchMailConversation(
 
         return {
           conversation: null,
+          ...(trashConversation ? { trashConversation } : {}),
           latestSeq: effectiveLatestSeq,
           fromCache: false,
           notFound: true,
@@ -2339,6 +2350,7 @@ export async function fetchMailMessageDetail(
     if (!res.response.ok) {
       if (res.response.status === 404) {
         let cacheWrite = makeEmptyCacheWrite('none');
+        const nowIso = options.now ?? new Date().toISOString();
         if (!deps.writeEpoch.isMessageStale(cleanMessageId, writeToken)) {
           // Synchronously fence `'mail'` BEFORE awaiting atomic eviction so any
           // concurrent in-flight detail or safe-HTML save cannot resurrect it.
@@ -2350,65 +2362,84 @@ export async function fetchMailMessageDetail(
               const evictOutcome = await scope.runTransaction(
                 async (tx) => {
                   if (deps.writeEpoch.isMessageStale(cleanMessageId, fenceEpoch)) {
-                    return { skippedStale: true };
+                    return { skippedStale: true, recordThreadId: '' };
                   }
-                  const msgRow = await tx.getFirst<{ readonly thread_id: string }>(
-                    'SELECT thread_id FROM mail_cached_messages WHERE message_id = ?',
-                    [cleanMessageId],
-                  );
-                  const searchRow = msgRow
-                    ? null
-                    : await tx.getFirst<{ readonly thread_id: string }>(
-                        'SELECT thread_id FROM mail_search_items WHERE message_id = ?',
-                        [cleanMessageId],
-                      );
+                  const msgRow = await tx.getFirst<{
+                    readonly thread_id: string;
+                    readonly folder_id: string;
+                  }>('SELECT thread_id, folder_id FROM mail_cached_messages WHERE message_id = ?', [
+                    cleanMessageId,
+                  ]);
+                  const searchRow = await tx.getFirst<{
+                    readonly thread_id: string;
+                    readonly folder_id: string;
+                  }>('SELECT thread_id, folder_id FROM mail_search_items WHERE message_id = ?', [
+                    cleanMessageId,
+                  ]);
                   const parentThreadId = (msgRow?.thread_id ?? searchRow?.thread_id ?? '').trim();
+                  const deletedMessageFolderIds = dedupeMailIds([
+                    msgRow?.folder_id,
+                    searchRow?.folder_id,
+                  ]);
 
                   await evictMailMessagesTx(tx, deps.userId, [cleanMessageId], {
                     clearSearch: true,
                     clearRecents: true,
                   });
 
-                  // Prune the evicted message from `mail_cached_conversations.detail_json`
-                  // so offline conversation reads never return the deleted message.
+                  // Patch or evict the parent conversation using the shared cleanup helper
+                  // so stale views, message counts, folder links, and empty-thread eviction
+                  // match `mail-reconcile.ts`.
+                  let recordThreadId = '';
                   if (parentThreadId) {
-                    const convRow = await tx.getFirst<{ readonly detail_json: string | null }>(
-                      'SELECT detail_json FROM mail_cached_conversations WHERE thread_id = ?',
-                      [parentThreadId],
-                    );
-                    const parsedDetail = safeJsonParse<Record<string, unknown>>(
-                      convRow?.detail_json,
-                    );
-                    if (
-                      parsedDetail &&
-                      typeof parsedDetail === 'object' &&
-                      Array.isArray(parsedDetail.messages)
-                    ) {
-                      const beforeCount = parsedDetail.messages.length;
-                      const remaining = parsedDetail.messages.filter((entry) => {
-                        if (typeof entry === 'string') {
-                          return entry.trim() !== cleanMessageId;
-                        }
-                        if (entry && typeof entry === 'object' && 'id' in entry) {
-                          const entryId = (entry as { readonly id?: unknown }).id;
-                          return typeof entryId !== 'string' || entryId.trim() !== cleanMessageId;
-                        }
-                        return true;
-                      });
-                      if (remaining.length !== beforeCount) {
-                        const nextDetailJson =
-                          remaining.length > 0
-                            ? JSON.stringify({ ...parsedDetail, messages: remaining })
-                            : null;
-                        await tx.run(
-                          'UPDATE mail_cached_conversations SET detail_json = ? WHERE thread_id = ?',
-                          [nextDetailJson, parentThreadId],
+                    if (deps.writeEpoch.isThreadStale(parentThreadId, fenceEpoch)) {
+                      await patchStaleThreadDetailAfterMessageDeleteTx(
+                        tx,
+                        parentThreadId,
+                        cleanMessageId,
+                        nowIso,
+                      );
+                    } else {
+                      recordThreadId = parentThreadId;
+                      const remainingRow = await tx.getFirst<{ readonly count: number }>(
+                        'SELECT COUNT(*) AS count FROM mail_cached_messages WHERE thread_id = ?',
+                        [parentThreadId],
+                      );
+                      const remainingCachedMessagesCount = Number(remainingRow?.count ?? 0);
+
+                      const convRow = await tx.getFirst<CachedConversationPatchRow>(
+                        `SELECT thread_id, account_id, primary_folder_id, folder_ids_json,
+                                latest_at_ms, summary_json, detail_json
+                         FROM mail_cached_conversations
+                         WHERE thread_id = ?`,
+                        [parentThreadId],
+                      );
+
+                      if (convRow) {
+                        await patchOrDeleteParentConversationAfterMessageDeleteTx(
+                          tx,
+                          convRow,
+                          cleanMessageId,
+                          deletedMessageFolderIds,
+                          remainingCachedMessagesCount,
+                          nowIso,
                         );
+                      } else if (remainingCachedMessagesCount === 0) {
+                        const remainingSearchRow = await tx.getFirst<{ readonly count: number }>(
+                          'SELECT COUNT(*) AS count FROM mail_search_items WHERE thread_id = ?',
+                          [parentThreadId],
+                        );
+                        if (Number(remainingSearchRow?.count ?? 0) === 0) {
+                          await tx.run(
+                            `DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?`,
+                            [parentThreadId],
+                          );
+                        }
                       }
                     }
                   }
 
-                  return { skippedStale: false };
+                  return { skippedStale: false, recordThreadId };
                 },
                 { useFtsLane: true },
               );
@@ -2431,6 +2462,13 @@ export async function fetchMailMessageDetail(
               }
               deps.writeEpoch.recordMessageCommitted(cleanMessageId, fenceEpoch);
               deps.writeEpoch.recordSafeHtmlCommitted(cleanMessageId, fenceEpoch);
+              recordMailSearchItemsCommitted(deps.writeEpoch, [cleanMessageId], fenceEpoch);
+              if (evictOutcome.value.recordThreadId) {
+                deps.writeEpoch.recordThreadCommitted(
+                  evictOutcome.value.recordThreadId,
+                  fenceEpoch,
+                );
+              }
               return {
                 committed: true,
                 writtenCount: 0,

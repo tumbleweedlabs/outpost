@@ -545,9 +545,11 @@ export interface InstanceTransportPort {
     ctx: RuntimeVisiblePushWarmContext,
   ) => Promise<RuntimeVisiblePushWarmOutcome>;
   /**
-   * Reconciles local offline bulk-cache rows/tombstones on every live delta/SSE
-   * change (even when the App is active or quiet refresh is deferred). Returning
-   * `false` skips scheduling a follow-up inactive-tab quiet refresh.
+   * Optional per-change hook invoked on live delta/SSE changes (even when the
+   * App is active or quiet refresh is deferred). Local SQLite cache reconciliation
+   * runs once per delta batch via `stores.reconcileSyncChanges`; returning `false`
+   * here skips scheduling a follow-up inactive-tab quiet refresh (e.g. Drive
+   * `storage` / `trash_item` events).
    */
   readonly reconcilePillarCacheChange?: (
     ctx: RuntimePillarCacheReconcileContext,

@@ -297,6 +297,13 @@ function isSkipEmptyViewRole(role: string | undefined): boolean {
   return SKIP_EMPTY_VIEW_ROLES.has(role.trim().toLowerCase());
 }
 
+function isTrashOrSpamRole(role: string | undefined): boolean {
+  if (!role) {
+    return false;
+  }
+  return LOW_PRIORITY_ROLES.has(role.trim().toLowerCase());
+}
+
 function folderPriorityRank(folder: MailFolderResource): number {
   const role = (folder.role ?? '').trim().toLowerCase();
   const idx = FOLDER_PRIORITY_ORDER.indexOf(role);
@@ -562,11 +569,31 @@ export async function prefetchMailBackground(
   let prunedConversations = 0;
   let prunedMessages = 0;
   let sweptOrphanLegacyHtmlKeys = 0;
+  let latchedAborted = false;
 
   const isStaleGeneration = (): boolean => deps.core.cache.getRebuildGeneration() !== runGeneration;
-  const isAborted = (): boolean => Boolean(signal?.aborted) || deps.core.queue.isTearingDown();
+  const isAborted = (): boolean => {
+    if (latchedAborted) {
+      return true;
+    }
+    if (Boolean(signal?.aborted) || deps.core.queue.isTearingDown()) {
+      latchedAborted = true;
+      return true;
+    }
+    return false;
+  };
   const isDiskFull = (): boolean => diskFullGuard.isDiskFull();
   const shouldStop = (): boolean => isAborted() || isStaleGeneration() || isDiskFull();
+
+  const hasNormalFolderLink = (
+    record: MailCachedConversationRecord<MailConversationSummary, MailConversation> | null,
+  ): boolean => {
+    if (!record) {
+      return false;
+    }
+    const folderIds = dedupeMailIds([record.primaryFolderId, ...record.folderIds]);
+    return folderIds.some((fid) => !isTrashOrSpamRole(folderRoleById.get(fid)));
+  };
 
   const makeResult = (overrides?: {
     readonly stoppedOnDiskFull?: boolean;
@@ -596,11 +623,35 @@ export async function prefetchMailBackground(
     if (!options?.onStep) {
       return 'ok';
     }
+    let onAbort: (() => void) | undefined;
     try {
-      const res = await diskFullGuard.run(async () => {
+      const stepPromise = diskFullGuard.run(async () => {
         await options.onStep?.(event);
       });
-      if (!res.ok || isDiskFull()) {
+      if (!signal) {
+        const res = await stepPromise;
+        if (!res.ok || isDiskFull()) {
+          return 'disk_full';
+        }
+        return shouldStop() ? 'stopped' : 'ok';
+      }
+      const abortToken = Symbol('step-abort');
+      const abortPromise = new Promise<typeof abortToken>((resolve) => {
+        if (signal.aborted) {
+          resolve(abortToken);
+          return;
+        }
+        onAbort = () => resolve(abortToken);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      const raced = await Promise.race([stepPromise, abortPromise]);
+      if (raced === abortToken) {
+        // Prevent an unhandled rejection if the abandoned callback rejects later.
+        void stepPromise.catch(() => undefined);
+        latchedAborted = true;
+        return 'stopped';
+      }
+      if (!raced.ok || isDiskFull()) {
         return 'disk_full';
       }
       return shouldStop() ? 'stopped' : 'ok';
@@ -611,6 +662,10 @@ export async function prefetchMailBackground(
       deps.onBackgroundError?.(error);
       failedSteps.push(`onStep:${event.kind}`);
       return shouldStop() ? 'stopped' : 'ok';
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
     }
   };
 
@@ -902,6 +957,7 @@ export async function prefetchMailBackground(
       readonly forceRefresh?: boolean;
       readonly respectShortLimit?: boolean;
       readonly includeTrash?: boolean;
+      readonly fallbackToIncludeTrashOnNotFound?: boolean;
       readonly skipAuthoritativeEmptyViews?: boolean;
     },
   ): Promise<boolean> => {
@@ -984,15 +1040,31 @@ export async function prefetchMailBackground(
       if (shouldStop()) {
         return hadError;
       }
+
+      let conv: MailConversation | null = res.conversation;
+      let effectiveIncludeTrash = includeTrash;
       if (res.notFound) {
-        return false;
+        if (opts?.fallbackToIncludeTrashOnNotFound && !includeTrash && res.trashConversation) {
+          conv = res.trashConversation;
+          effectiveIncludeTrash = true;
+        } else {
+          return false;
+        }
       }
-      if (res.fromCache || !res.conversation || (res.status !== undefined && res.status >= 400)) {
+      if (
+        res.fromCache ||
+        !conv ||
+        (!res.notFound && res.status !== undefined && res.status >= 400)
+      ) {
         return true;
       }
 
-      const conv = res.conversation;
       const convMessages = conv.messages ?? [];
+      const normalMessages = effectiveIncludeTrash
+        ? convMessages.filter((m) => !isTrashOrSpamRole(folderRoleById.get(m.folder_id)))
+        : convMessages;
+      const isMixedNormalAndTrash = effectiveIncludeTrash && normalMessages.length > 0;
+
       // Authoritative full conversation replaces folder links so archived, moved,
       // or trashed threads immediately drop stale Inbox folder memberships.
       const convFolderIds = Array.from(
@@ -1007,67 +1079,103 @@ export async function prefetchMailBackground(
         (convFolderIds.length > 0 &&
           convFolderIds.every((fid) => isSkipEmptyViewRole(folderRoleById.get(fid))));
 
-      // Derive read/flag/latestAt strictly from the fresh `conv` (never writing stale
-      // page `summary` fields under the newer `convFenceToken` so concurrent live
-      // read/flag updates are never undone). When `summary` was already persisted on
-      // the page and carries a resurfaced `sort_at` newer than `conv`, omit `latestAt`
-      // so SQLite preserves `sort_at` ordering without clobbering newer timestamps.
-      const newestConvTs = findNewestConversationTimestamp(convMessages);
-      const summarySortMs = parseMailTimestampMs(summary?.sort_at);
-      const shouldOmitLatestAtForResurfacedSort =
-        summary !== null && summarySortMs > newestConvTs.ms;
-      const effectiveLatestAt = shouldOmitLatestAtForResurfacedSort
-        ? undefined
-        : newestConvTs.iso || undefined;
-      const effectiveLatestAtMs = shouldOmitLatestAtForResurfacedSort
-        ? undefined
-        : newestConvTs.ms > 0
-          ? newestConvTs.ms
-          : undefined;
+      // For a mixed normal + Trash/Spam thread fetched with `includeTrash: true`,
+      // never overwrite `mail_cached_conversations.detail_json` with trashed/spam
+      // messages: preserve existing normal detail (if already hydrated) or persist
+      // strictly the non-Trash/Spam messages, while still hydrating trashed message
+      // rows/safe HTML for offline Trash/Spam access.
+      let messagesToHydrate = convMessages;
+      if (isMixedNormalAndTrash && existing?.detail) {
+        if (
+          deps.core.fences.isIdFenced('mail', conv.id, convFenceToken) ||
+          deps.core.fences.isIdFenced('mail', conv.account_id, convFenceToken)
+        ) {
+          return hadError;
+        }
+        messagesToHydrate = convMessages.filter((m) =>
+          isTrashOrSpamRole(folderRoleById.get(m.folder_id)),
+        );
+      } else {
+        const convDetailToPersist: MailConversation = isMixedNormalAndTrash
+          ? { ...conv, messages: normalMessages }
+          : conv;
+        const detailMessagesForMeta = convDetailToPersist.messages ?? [];
+        const normalFolderIds = Array.from(
+          new Set(
+            detailMessagesForMeta
+              .map((m) => m.folder_id)
+              .filter((fid): fid is string => Boolean(fid && fid.trim())),
+          ),
+        );
 
-      const convViewIds = Array.isArray(conv.views)
-        ? conv.views
-        : hasMailViewSummaries && !effectiveSkipEmptyViews
-          ? []
-          : undefined;
+        // Derive read/flag/latestAt strictly from the fresh `conv` (never writing stale
+        // page `summary` fields under the newer `convFenceToken` so concurrent live
+        // read/flag updates are never undone). When `summary` was already persisted on
+        // the page and carries a resurfaced `sort_at` newer than `conv`, omit `latestAt`
+        // so SQLite preserves `sort_at` ordering without clobbering newer timestamps.
+        const newestConvTs = findNewestConversationTimestamp(detailMessagesForMeta);
+        const summarySortMs = parseMailTimestampMs(summary?.sort_at);
+        const shouldOmitLatestAtForResurfacedSort =
+          summary !== null && summarySortMs > newestConvTs.ms;
+        const effectiveLatestAt = shouldOmitLatestAtForResurfacedSort
+          ? undefined
+          : newestConvTs.iso || undefined;
+        const effectiveLatestAtMs = shouldOmitLatestAtForResurfacedSort
+          ? undefined
+          : newestConvTs.ms > 0
+            ? newestConvTs.ms
+            : undefined;
 
-      const convWrite = await deps.sqlite.upsertConversations(
-        [
+        const convViewIds = Array.isArray(conv.views)
+          ? conv.views
+          : hasMailViewSummaries && !effectiveSkipEmptyViews
+            ? []
+            : undefined;
+
+        const convWrite = await deps.sqlite.upsertConversations(
+          [
+            {
+              threadId: conv.id,
+              accountId: conv.account_id,
+              primaryFolderId: normalFolderIds[0] ?? convFolderIds[0] ?? '',
+              folderIds: convFolderIds,
+              mergeFolderIds: isMixedNormalAndTrash,
+              ...(convViewIds !== undefined ? { viewIds: convViewIds, mergeViewIds: false } : {}),
+              subject: conv.subject || '',
+              ...(effectiveLatestAt !== undefined ? { latestAt: effectiveLatestAt } : {}),
+              ...(effectiveLatestAtMs !== undefined ? { latestAtMs: effectiveLatestAtMs } : {}),
+              isRead:
+                detailMessagesForMeta.length > 0
+                  ? detailMessagesForMeta.every((m) => m.is_read)
+                  : undefined,
+              isFlagged:
+                detailMessagesForMeta.length > 0
+                  ? detailMessagesForMeta.some((m) => m.is_flagged)
+                  : undefined,
+              detail: convDetailToPersist,
+            },
+          ],
           {
-            threadId: conv.id,
-            accountId: conv.account_id,
-            primaryFolderId: convFolderIds[0] ?? '',
-            folderIds: convFolderIds,
-            mergeFolderIds: false,
-            ...(convViewIds !== undefined ? { viewIds: convViewIds, mergeViewIds: false } : {}),
-            subject: conv.subject || '',
-            ...(effectiveLatestAt !== undefined ? { latestAt: effectiveLatestAt } : {}),
-            ...(effectiveLatestAtMs !== undefined ? { latestAtMs: effectiveLatestAtMs } : {}),
-            isRead: convMessages.length > 0 ? convMessages.every((m) => m.is_read) : undefined,
-            isFlagged: convMessages.length > 0 ? convMessages.some((m) => m.is_flagged) : undefined,
-            detail: conv,
+            priority: 'background',
+            expectedGeneration: runGeneration,
+            signal,
+            diskFullGuard,
+            writeToken: convFenceToken,
+            now: nowIso,
           },
-        ],
-        {
-          priority: 'background',
-          expectedGeneration: runGeneration,
-          signal,
-          diskFullGuard,
-          writeToken: convFenceToken,
-          now: nowIso,
-        },
-      );
-      conversationsCached += convWrite.writtenCount;
-      if (!convWrite.ok || shouldStop()) {
-        return hadError;
+        );
+        conversationsCached += convWrite.writtenCount;
+        if (!convWrite.ok || shouldStop()) {
+          return hadError;
+        }
+
+        // Skip message hydration if the conversation itself was fenced or stale.
+        if (convWrite.skippedFencedCount > 0 || convWrite.skippedStaleCount > 0) {
+          return hadError;
+        }
       }
 
-      // Skip message hydration if the conversation itself was fenced or stale.
-      if (convWrite.skippedFencedCount > 0 || convWrite.skippedStaleCount > 0) {
-        return hadError;
-      }
-
-      const inWindowMessages = convMessages.filter((msg) => {
+      const inWindowMessages = messagesToHydrate.filter((msg) => {
         if (accountCutoffMs === null) {
           return true;
         }
@@ -1139,7 +1247,7 @@ export async function prefetchMailBackground(
       }
 
       if (!hadError) {
-        markThreadHydrated(threadId, includeTrash, respectShortLimit);
+        markThreadHydrated(threadId, effectiveIncludeTrash, respectShortLimit);
       }
     } catch (error) {
       if (isDiskFullError(error) || shouldStop()) {
@@ -1561,7 +1669,8 @@ export async function prefetchMailBackground(
       await hydrateConversationDetail(threadId, null, null, {
         forceRefresh: true,
         respectShortLimit: false,
-        includeTrash: true,
+        includeTrash: false,
+        fallbackToIncludeTrashOnNotFound: true,
       });
     }
 
@@ -1570,8 +1679,8 @@ export async function prefetchMailBackground(
     }
 
     // -------------------------------------------------------------------------
-    // Step 5 (pre-backfill): `full`-only per-account retention pruning +
-    // cross-account orphaned legacy `mail:html:*` sweep via `cache_values.updated_at`
+    // Step 4b: `full`-only per-account retention pruning + cross-account
+    // orphaned legacy `mail:html:*` sweep via `cache_values.updated_at`
     // -------------------------------------------------------------------------
     if (budget === 'full') {
       // Compute the minimum (oldest / longest-window) cutoff across ALL accounts so
@@ -1632,7 +1741,7 @@ export async function prefetchMailBackground(
     }
 
     // -------------------------------------------------------------------------
-    // Step 4b: Fair multi-account Inbox-first folder backfill
+    // Step 5: Fair multi-account Inbox-first folder backfill
     // -------------------------------------------------------------------------
     const foldersByAccount = new Map<string, MailFolderResource[]>();
     for (const folder of folders) {
@@ -1874,12 +1983,21 @@ export async function prefetchMailBackground(
               }
             }
 
-            const cacheInputs = inWindowItems.map((conv) =>
-              conversationToCacheInput(conv, folder.id, true, {
+            const cacheInputs = inWindowItems.map((conv): MailCachedConversationInput => {
+              const existing = existingByThreadId.get(conv.id) ?? null;
+              if (isTrashOrSpam && hasNormalFolderLink(existing)) {
+                return {
+                  threadId: conv.id,
+                  accountId: conv.account_id,
+                  folderIds: [folder.id],
+                  mergeFolderIds: true,
+                };
+              }
+              return conversationToCacheInput(conv, folder.id, true, {
                 hasMailViewSummaries,
                 skipAuthoritativeEmptyViews,
-              }),
-            );
+              });
+            });
             try {
               const writeRes = await deps.sqlite.upsertConversations(cacheInputs, {
                 priority: 'background',

@@ -130,6 +130,7 @@ interface PushWarmHarness {
   readonly ctx: StoreCoreTestContext;
   readonly reader: MailReader;
   readonly pushWarm: MailPushWarmOperations;
+  readonly backgroundErrors: unknown[];
   readonly close: () => Promise<void>;
 }
 
@@ -154,6 +155,7 @@ async function createPushWarmHarness(options: {
     ...(options.httpTransport !== undefined ? { httpTransport: options.httpTransport } : {}),
     getCapabilities: () => options.capabilities ?? [],
   });
+  const backgroundErrors: unknown[] = [];
   const pushWarm = createMailPushWarmOperations({
     core: ctx.core,
     apiClient: options.apiClient,
@@ -167,12 +169,16 @@ async function createPushWarmHarness(options: {
       mail_hidden_views: [],
       ...options.preferences,
     }),
+    onBackgroundError: (error) => {
+      backgroundErrors.push(error);
+    },
   });
 
   return {
     ctx,
     reader,
     pushWarm,
+    backgroundErrors,
     close: () => ctx.cleanup(),
   };
 }
@@ -1639,6 +1645,42 @@ describe('stores.mail warmFollowUpPush (#1787)', () => {
       });
       expect(oldRes.status).toBe('app_too_old');
       expect(appTooOldCalls).toEqual([{ minMobileProtocolRevision: 16 }]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('forwards non-abort push:reference catch errors to onBackgroundError in warmNewMailPush and warmFollowUpPush (Standards #13)', async () => {
+    const netErr = new Error('network unreachable');
+    const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    let mode: 'network' | 'abort' = 'network';
+
+    const apiClient = {
+      GET: jest.fn(async () => {
+        throw mode === 'network' ? netErr : abortErr;
+      }),
+    } as unknown as OutpostApiClient;
+
+    const harness = await createPushWarmHarness({ apiClient });
+    try {
+      const mailRes = await harness.pushWarm.warmNewMailPush({ reference: 'prf_net_mail' });
+      expect(mailRes.status).toBe('failed');
+      expect(mailRes.failedSteps).toEqual(['push:reference']);
+
+      const fuRes = await harness.pushWarm.warmFollowUpPush({ reference: 'prf_net_fu' });
+      expect(fuRes.status).toBe('failed');
+      expect(fuRes.failedSteps).toEqual(['push:reference']);
+
+      expect(harness.backgroundErrors).toEqual([netErr, netErr]);
+
+      mode = 'abort';
+      const abortController = new AbortController();
+      const mailAbortPromise = harness.pushWarm.warmNewMailPush({
+        reference: 'prf_abort_mail',
+        signal: abortController.signal,
+      });
+      await mailAbortPromise;
+      expect(harness.backgroundErrors).toEqual([netErr, netErr]);
     } finally {
       await harness.close();
     }

@@ -5,6 +5,11 @@ import type {
   StoreSyncReconcileDelegateResult,
 } from '../core/reconcile-coordinator';
 import type { StoreSyncChange } from '../core/types';
+import {
+  patchOrDeleteParentConversationAfterMessageDeleteTx,
+  patchStaleThreadDetailAfterMessageDeleteTx,
+  type CachedConversationPatchRow,
+} from './mail-conversation-patch';
 import { recordMailSearchItemsCommitted } from './mail-search-index';
 import {
   dedupeMailIds,
@@ -12,7 +17,6 @@ import {
   evictMailByFolderTx,
   evictMailByThreadTx,
   evictMailMessagesTx,
-  parseJsonStringArray,
   safeJsonParse,
 } from './mail-sqlite';
 import type { MailWriteEpochTracker } from './mail-write-epoch';
@@ -25,27 +29,6 @@ export interface MailSyncReconcileDelegateDeps {
   readonly writeEpoch: MailWriteEpochTracker;
   readonly now?: () => string;
 }
-
-type CachedConversationPatchRow = {
-  readonly thread_id: string;
-  readonly account_id: string;
-  readonly primary_folder_id: string;
-  readonly folder_ids_json: string;
-  readonly latest_at_ms: number;
-  readonly summary_json: string | null;
-  readonly detail_json: string | null;
-};
-
-type ParentConversationAfterMessageDeleteOutcome =
-  | {
-      readonly action: 'deleted';
-      readonly deletedConversations: number;
-      readonly recentItemsRemoved: number;
-    }
-  | {
-      readonly action: 'survived';
-      readonly patched: boolean;
-    };
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -84,18 +67,6 @@ function isMailAccountResourceType(resourceType: string, id: string): boolean {
   );
 }
 
-function extractMessageIdFromDetailEntry(entry: unknown): string | null {
-  if (typeof entry === 'string') {
-    const trimmed = entry.trim();
-    return trimmed || null;
-  }
-  if (isPlainRecord(entry) && typeof entry.id === 'string') {
-    const trimmed = entry.id.trim();
-    return trimmed || null;
-  }
-  return null;
-}
-
 function extractFolderIdFromDetailEntry(entry: unknown): string | null {
   if (isPlainRecord(entry) && typeof entry.folder_id === 'string') {
     const trimmed = entry.folder_id.trim();
@@ -113,294 +84,6 @@ function extractFiniteNumber(
   }
   const value = record[field];
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-async function deleteEmptyParentConversationTx(
-  tx: SqliteTransaction,
-  threadId: string,
-): Promise<{ readonly deletedConversations: number; readonly recentItemsRemoved: number }> {
-  const recentRes = await tx.run(
-    `DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?`,
-    [threadId],
-  );
-  await tx.run('DELETE FROM mail_cached_conversation_folders WHERE thread_id = ?', [threadId]);
-  await tx.run('DELETE FROM mail_cached_conversation_views WHERE thread_id = ?', [threadId]);
-  const convRes = await tx.run('DELETE FROM mail_cached_conversations WHERE thread_id = ?', [
-    threadId,
-  ]);
-  return {
-    deletedConversations: convRes.changes,
-    recentItemsRemoved: recentRes.changes,
-  };
-}
-
-function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-async function patchStaleThreadDetailAfterMessageDeleteTx(
-  tx: SqliteTransaction,
-  threadId: string,
-  deletedMessageId: string,
-  nowIso: string,
-): Promise<boolean> {
-  const row = await tx.getFirst<{ readonly detail_json: string | null }>(
-    'SELECT detail_json FROM mail_cached_conversations WHERE thread_id = ?',
-    [threadId],
-  );
-  if (!row?.detail_json) {
-    return false;
-  }
-  const parsedDetail = safeJsonParse<unknown>(row.detail_json);
-  if (!isPlainRecord(parsedDetail) || !Array.isArray(parsedDetail.messages)) {
-    return false;
-  }
-  const filteredMessages = parsedDetail.messages.filter(
-    (entry) => extractMessageIdFromDetailEntry(entry) !== deletedMessageId,
-  );
-  if (filteredMessages.length === parsedDetail.messages.length) {
-    return false;
-  }
-
-  const { views: _staleViews, ...detailWithoutStaleViews } = parsedDetail;
-  const nextDetail: Record<string, unknown> = {
-    ...detailWithoutStaleViews,
-    messages: filteredMessages,
-  };
-  const existingDetailCount = extractFiniteNumber(parsedDetail, 'message_count');
-  if (existingDetailCount !== null) {
-    nextDetail.message_count = Math.max(
-      filteredMessages.length,
-      Math.floor(existingDetailCount) - 1,
-    );
-  }
-
-  await tx.run(
-    `UPDATE mail_cached_conversations
-     SET detail_json = ?,
-         cached_at = ?
-     WHERE thread_id = ?`,
-    [JSON.stringify(nextDetail), nowIso, threadId],
-  );
-  return true;
-}
-
-async function patchOrDeleteParentConversationAfterMessageDeleteTx(
-  tx: SqliteTransaction,
-  convRow: CachedConversationPatchRow,
-  deletedMessageId: string,
-  deletedMessageFolderIds: readonly string[],
-  remainingCachedMessagesCount: number,
-  nowIso: string,
-): Promise<ParentConversationAfterMessageDeleteOutcome> {
-  const parsedDetail = safeJsonParse<unknown>(convRow.detail_json);
-  const parsedSummary = safeJsonParse<unknown>(convRow.summary_json);
-  const detailRecord = isPlainRecord(parsedDetail) ? parsedDetail : null;
-  const summaryRecord = isPlainRecord(parsedSummary) ? parsedSummary : null;
-  const detailMessages =
-    detailRecord && Array.isArray(detailRecord.messages) ? detailRecord.messages : null;
-
-  if (detailMessages !== null && detailRecord !== null) {
-    const removedDetailFolderIds: string[] = [];
-    const filteredMessages: unknown[] = [];
-    for (const entry of detailMessages) {
-      if (extractMessageIdFromDetailEntry(entry) === deletedMessageId) {
-        const fid = extractFolderIdFromDetailEntry(entry);
-        if (fid) {
-          removedDetailFolderIds.push(fid);
-        }
-      } else {
-        filteredMessages.push(entry);
-      }
-    }
-
-    if (remainingCachedMessagesCount === 0 && filteredMessages.length === 0) {
-      const deleted = await deleteEmptyParentConversationTx(tx, convRow.thread_id);
-      return {
-        action: 'deleted',
-        deletedConversations: deleted.deletedConversations,
-        recentItemsRemoved: deleted.recentItemsRemoved,
-      };
-    }
-
-    if (filteredMessages.length === detailMessages.length) {
-      return { action: 'survived', patched: false };
-    }
-
-    const minRemainingCount = Math.max(filteredMessages.length, remainingCachedMessagesCount);
-    const { views: _staleViews, ...detailWithoutStaleViews } = detailRecord;
-    const nextDetail: Record<string, unknown> = {
-      ...detailWithoutStaleViews,
-      messages: filteredMessages,
-    };
-    const existingDetailCount = extractFiniteNumber(detailRecord, 'message_count');
-    if (existingDetailCount !== null) {
-      nextDetail.message_count = Math.max(minRemainingCount, Math.floor(existingDetailCount) - 1);
-    }
-
-    let nextSummaryJson = convRow.summary_json;
-    const existingSummaryCount = extractFiniteNumber(summaryRecord, 'message_count');
-    if (summaryRecord && existingSummaryCount !== null) {
-      nextSummaryJson = JSON.stringify({
-        ...summaryRecord,
-        message_count: Math.max(minRemainingCount, Math.floor(existingSummaryCount) - 1),
-      });
-    }
-
-    const filteredDetailFolderIds = filteredMessages
-      .map((entry) => extractFolderIdFromDetailEntry(entry))
-      .filter((fid): fid is string => fid !== null);
-
-    let remainingCachedFolderIds: string[] = [];
-    if (remainingCachedMessagesCount > 0) {
-      const folderRows = await tx.getAll<{ readonly folder_id: string }>(
-        `SELECT DISTINCT folder_id
-         FROM mail_cached_messages
-         WHERE thread_id = ? AND folder_id <> ''
-         ORDER BY folder_id ASC`,
-        [convRow.thread_id],
-      );
-      remainingCachedFolderIds = folderRows.map((row) => row.folder_id);
-    }
-
-    // Start from the conversation's current folder links so a newer list-level move
-    // (e.g., Inbox -> Archive with stale detail_json) never reverts back to the old folder.
-    // Remove ONLY the deleted message's folder(s), and ONLY when no remaining message uses them.
-    const existingFolderIds = dedupeMailIds([
-      ...parseJsonStringArray(convRow.folder_ids_json),
-      convRow.primary_folder_id,
-    ]);
-    const deletedFolders = dedupeMailIds([...deletedMessageFolderIds, ...removedDetailFolderIds]);
-    const remainingFolderSet = new Set<string>([
-      ...filteredDetailFolderIds,
-      ...remainingCachedFolderIds,
-    ]);
-    const foldersToRemove = new Set<string>(
-      deletedFolders.filter((fid) => !remainingFolderSet.has(fid)),
-    );
-
-    let nextFolderIds = existingFolderIds.filter((fid) => !foldersToRemove.has(fid));
-    if (nextFolderIds.length === 0 && remainingCachedFolderIds.length > 0) {
-      nextFolderIds = dedupeMailIds(remainingCachedFolderIds);
-    }
-
-    const existingPrimary = convRow.primary_folder_id.trim();
-    const nextPrimaryFolderId =
-      existingPrimary.length > 0 && nextFolderIds.includes(existingPrimary)
-        ? existingPrimary
-        : (nextFolderIds[0] ?? '');
-
-    const foldersChanged =
-      !areStringArraysEqual(existingFolderIds, nextFolderIds) ||
-      nextPrimaryFolderId !== existingPrimary;
-
-    if (foldersChanged) {
-      await tx.run(
-        `UPDATE mail_cached_conversations
-         SET primary_folder_id = ?,
-             folder_ids_json = ?,
-             summary_json = ?,
-             detail_json = ?,
-             cached_at = ?
-         WHERE thread_id = ?`,
-        [
-          nextPrimaryFolderId,
-          JSON.stringify(nextFolderIds),
-          nextSummaryJson,
-          JSON.stringify(nextDetail),
-          nowIso,
-          convRow.thread_id,
-        ],
-      );
-
-      await tx.run('DELETE FROM mail_cached_conversation_folders WHERE thread_id = ?', [
-        convRow.thread_id,
-      ]);
-      for (const folderId of nextFolderIds) {
-        await tx.run(
-          `INSERT INTO mail_cached_conversation_folders (
-            thread_id,
-            folder_id,
-            account_id,
-            latest_at_ms
-          ) VALUES (?, ?, ?, ?)
-          ON CONFLICT(thread_id, folder_id) DO UPDATE SET
-            account_id = excluded.account_id,
-            latest_at_ms = excluded.latest_at_ms`,
-          [convRow.thread_id, folderId, convRow.account_id, convRow.latest_at_ms],
-        );
-      }
-    } else {
-      await tx.run(
-        `UPDATE mail_cached_conversations
-         SET summary_json = ?,
-             detail_json = ?,
-             cached_at = ?
-         WHERE thread_id = ?`,
-        [nextSummaryJson, JSON.stringify(nextDetail), nowIso, convRow.thread_id],
-      );
-    }
-
-    return { action: 'survived', patched: true };
-  }
-
-  // No `detail.messages` array: check summary (or detail) `message_count` minus this deleted ID.
-  const summaryCount = extractFiniteNumber(summaryRecord, 'message_count');
-  const detailCount = extractFiniteNumber(detailRecord, 'message_count');
-  const knownCount = summaryCount ?? detailCount;
-  const nextCount = knownCount !== null ? Math.floor(knownCount) - 1 : 0;
-
-  if (remainingCachedMessagesCount === 0 && nextCount <= 0) {
-    const deleted = await deleteEmptyParentConversationTx(tx, convRow.thread_id);
-    return {
-      action: 'deleted',
-      deletedConversations: deleted.deletedConversations,
-      recentItemsRemoved: deleted.recentItemsRemoved,
-    };
-  }
-
-  const effectiveCount = Math.max(remainingCachedMessagesCount, nextCount);
-  let patched = false;
-  let nextSummaryJson = convRow.summary_json;
-  let nextDetailJson = convRow.detail_json;
-
-  if (summaryRecord && summaryCount !== null) {
-    nextSummaryJson = JSON.stringify({
-      ...summaryRecord,
-      message_count: effectiveCount,
-    });
-    patched = true;
-  }
-  if (detailRecord && (detailCount !== null || 'views' in detailRecord)) {
-    const { views: _staleViews, ...detailWithoutStaleViews } = detailRecord;
-    const nextDetail: Record<string, unknown> = { ...detailWithoutStaleViews };
-    if (detailCount !== null) {
-      nextDetail.message_count = effectiveCount;
-    }
-    nextDetailJson = JSON.stringify(nextDetail);
-    patched = true;
-  }
-
-  if (patched) {
-    await tx.run(
-      `UPDATE mail_cached_conversations
-       SET summary_json = ?,
-           detail_json = ?,
-           cached_at = ?
-       WHERE thread_id = ?`,
-      [nextSummaryJson, nextDetailJson, nowIso, convRow.thread_id],
-    );
-  }
-
-  return { action: 'survived', patched };
 }
 
 async function patchSurvivingFolderConversationsTx(

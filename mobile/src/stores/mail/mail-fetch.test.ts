@@ -2686,5 +2686,156 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(partialRes.cacheWrite.skipReason).toBe('disk_full');
       expect(partialRes.cacheWrite.status).toBe('skipped');
     });
+
+    it('strips stale views, decrements message_count, evicts empty parent conversations, and blocks stale conversation fetches after message 404 (Standards #1)', async () => {
+      const h = await setup();
+
+      // 1. Multi-message thread: message 404 strips stale detail.views, decrements summary & detail
+      //    message_count, prunes unused folder link, and advances thread write epoch.
+      await h.writer.upsertConversations([
+        {
+          threadId: 'thr_m404_multi',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_in',
+          folderIds: ['mfl_in', 'mfl_sent'],
+          latestAt: '2026-04-12T10:00:00.000Z',
+          summary: makeConvSummary('thr_m404_multi', 'mac_1', '2026-04-12T10:00:00.000Z', {
+            message_count: 2,
+          }),
+          detail: {
+            ...makeConversation('thr_m404_multi', 'mac_1', [
+              makeConvMessage(
+                'msg_m404_gone',
+                'thr_m404_multi',
+                'mac_1',
+                'mfl_in',
+                '2026-04-12T10:00:00.000Z',
+              ),
+              makeConvMessage(
+                'msg_m404_stay',
+                'thr_m404_multi',
+                'mac_1',
+                'mfl_sent',
+                '2026-04-11T10:00:00.000Z',
+              ),
+            ]),
+            views: ['vip', 'notifications'],
+            message_count: 2,
+          } as MailConversation,
+        },
+      ]);
+      await h.writer.upsertMessages([
+        {
+          messageId: 'msg_m404_gone',
+          threadId: 'thr_m404_multi',
+          accountId: 'mac_1',
+          folderId: 'mfl_in',
+          dateIso: '2026-04-12T10:00:00.000Z',
+          detail: makeMessageDetail(
+            'msg_m404_gone',
+            'thr_m404_multi',
+            'mac_1',
+            'mfl_in',
+            '2026-04-12T10:00:00.000Z',
+          ),
+        },
+      ]);
+
+      const staleConvToken = h.env.core.fences.captureFetchToken();
+      h.setHandler(() => jsonResponse({ detail: 'Not Found' }, { status: 404 }));
+
+      const multi404 = await h.fetches.fetchMessageDetail({ messageId: 'msg_m404_gone' });
+      expect(multi404.notFound).toBe(true);
+
+      const patchedConv = await h.reader.readCachedConversation<
+        MailConversationSummary,
+        MailConversation & { readonly message_count?: number }
+      >('thr_m404_multi');
+      expect(patchedConv).not.toBeNull();
+      expect(patchedConv?.primaryFolderId).toBe('mfl_sent');
+      expect(patchedConv?.folderIds).toEqual(['mfl_sent']);
+      expect(patchedConv?.summary?.message_count).toBe(1);
+      expect(patchedConv?.detail?.views).toBeUndefined();
+      expect(patchedConv?.detail?.message_count).toBe(1);
+      expect(patchedConv?.detail?.messages?.map((m) => m.id)).toEqual(['msg_m404_stay']);
+
+      // Stale pre-404 conversation fetch MUST be rejected by the thread write epoch!
+      expect(h.writeEpoch.isThreadStale('thr_m404_multi', staleConvToken)).toBe(true);
+      h.setHandler(() =>
+        jsonResponse(
+          makeConversation('thr_m404_multi', 'mac_1', [
+            makeConvMessage(
+              'msg_m404_gone',
+              'thr_m404_multi',
+              'mac_1',
+              'mfl_in',
+              '2026-04-12T10:00:00.000Z',
+            ),
+            makeConvMessage(
+              'msg_m404_stay',
+              'thr_m404_multi',
+              'mac_1',
+              'mfl_sent',
+              '2026-04-11T10:00:00.000Z',
+            ),
+          ]),
+        ),
+      );
+      const staleFetchRes = await h.fetches.fetchConversation({
+        threadId: 'thr_m404_multi',
+        fenceToken: staleConvToken,
+      });
+      expect(staleFetchRes.cacheWrite.skippedStaleCount).toBe(1);
+      expect(
+        (await h.reader.readConversation('thr_m404_multi'))?.messages?.map((m) => m.id),
+      ).toEqual(['msg_m404_stay']);
+
+      // 2. Last-message 404 evicts the parent conversation row completely and records thread epoch.
+      await h.writer.upsertConversations([
+        {
+          threadId: 'thr_m404_last',
+          accountId: 'mac_1',
+          primaryFolderId: 'mfl_in',
+          folderIds: ['mfl_in'],
+          viewIds: ['vip'],
+          latestAt: '2026-04-12T10:00:00.000Z',
+          summary: makeConvSummary('thr_m404_last', 'mac_1', '2026-04-12T10:00:00.000Z', {
+            message_count: 1,
+          }),
+          detail: makeConversation('thr_m404_last', 'mac_1', [
+            makeConvMessage(
+              'msg_m404_only',
+              'thr_m404_last',
+              'mac_1',
+              'mfl_in',
+              '2026-04-12T10:00:00.000Z',
+            ),
+          ]),
+        },
+      ]);
+      await h.writer.upsertMessages([
+        {
+          messageId: 'msg_m404_only',
+          threadId: 'thr_m404_last',
+          accountId: 'mac_1',
+          folderId: 'mfl_in',
+          dateIso: '2026-04-12T10:00:00.000Z',
+          detail: makeMessageDetail(
+            'msg_m404_only',
+            'thr_m404_last',
+            'mac_1',
+            'mfl_in',
+            '2026-04-12T10:00:00.000Z',
+          ),
+        },
+      ]);
+
+      const staleLastToken = h.env.core.fences.captureFetchToken();
+      h.setHandler(() => jsonResponse({ detail: 'Not Found' }, { status: 404 }));
+      const last404 = await h.fetches.fetchMessageDetail({ messageId: 'msg_m404_only' });
+      expect(last404.notFound).toBe(true);
+      expect(await h.reader.readCachedConversation('thr_m404_last')).toBeNull();
+      expect(h.writeEpoch.isThreadStale('thr_m404_last', staleLastToken)).toBe(true);
+    });
   });
 });

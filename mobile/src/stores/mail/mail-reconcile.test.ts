@@ -2241,4 +2241,134 @@ describe('stores.mail Phase 1 sync reconciliation delegate (#1785)', () => {
     );
     expect(survivingMsg?.message_id).toBe('msg_g1');
   });
+
+  it('prunes deleted message folder links on list-only (no detail.messages) threads and strips stale detail.views when deleted message is absent from detail.messages (Spec A1)', async () => {
+    const { harness, writer, coordinator } = await setup();
+
+    // 1. List-only multi-folder thread (`detail_json = null`): deleting msg_lo_inbox should prune
+    //    `fld_inbox` from folder_ids_json, primary_folder_id, and mail_cached_conversation_folders.
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_list_only_multi',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_inbox',
+        folderIds: ['fld_inbox', 'fld_sent'],
+        subject: 'List-only multi-folder thread',
+        latestAt: '2026-12-20T10:10:00.000Z',
+        summary: {
+          id: 'thr_list_only_multi',
+          account_id: 'acc_1',
+          message_count: 2,
+          latest_message_id: 'msg_lo_inbox',
+        },
+      },
+    ]);
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_lo_inbox',
+        threadId: 'thr_list_only_multi',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: '2026-12-20T10:10:00.000Z',
+      },
+      {
+        messageId: 'msg_lo_sent',
+        threadId: 'thr_list_only_multi',
+        accountId: 'acc_1',
+        folderId: 'fld_sent',
+        dateIso: '2026-12-20T10:00:00.000Z',
+      },
+    ]);
+
+    // 2. Detail-present thread where deleted message ID is NOT in `detail.messages` (e.g. a newer
+    //    reply cached in `mail_cached_messages` after `detail_json` was written): still strip stale
+    //    `detail.views` and prune its unused folder link.
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_detail_missing_id',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_inbox',
+        folderIds: ['fld_inbox', 'fld_archive'],
+        subject: 'Stale detail missing deleted message ID',
+        latestAt: '2026-12-20T10:15:00.000Z',
+        detail: {
+          id: 'thr_detail_missing_id',
+          account_id: 'acc_1',
+          views: ['vip', 'notifications'],
+          messages: [{ id: 'msg_dm_old', folder_id: 'fld_archive' }],
+        },
+      },
+    ]);
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_dm_new_del',
+        threadId: 'thr_detail_missing_id',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: '2026-12-20T10:15:00.000Z',
+      },
+    ]);
+
+    const res = await coordinator.reconcileSyncChanges([
+      {
+        seq: 1,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_lo_inbox',
+        op: 'delete',
+      },
+      {
+        seq: 2,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_dm_new_del',
+        op: 'delete',
+      },
+    ]);
+
+    expect(res.ok).toBe(true);
+    expect(res.mailAffectedThreadIds).toEqual(
+      expect.arrayContaining(['thr_list_only_multi', 'thr_detail_missing_id']),
+    );
+
+    const listOnlyConv = await harness.cache.withDatabase((db) =>
+      db.getFirst<{
+        readonly primary_folder_id: string;
+        readonly folder_ids_json: string;
+        readonly summary_json: string | null;
+      }>(
+        'SELECT primary_folder_id, folder_ids_json, summary_json FROM mail_cached_conversations WHERE thread_id = ?',
+        ['thr_list_only_multi'],
+      ),
+    );
+    expect(listOnlyConv?.primary_folder_id).toBe('fld_sent');
+    expect(JSON.parse(listOnlyConv?.folder_ids_json ?? '[]')).toEqual(['fld_sent']);
+    expect(JSON.parse(listOnlyConv?.summary_json ?? '{}')).toMatchObject({ message_count: 1 });
+    const listOnlyLinks = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly folder_id: string }>(
+        'SELECT folder_id FROM mail_cached_conversation_folders WHERE thread_id = ?',
+        ['thr_list_only_multi'],
+      ),
+    );
+    expect(listOnlyLinks).toEqual([{ folder_id: 'fld_sent' }]);
+
+    const detailMissingConv = await harness.cache.withDatabase((db) =>
+      db.getFirst<{
+        readonly primary_folder_id: string;
+        readonly folder_ids_json: string;
+        readonly detail_json: string | null;
+      }>(
+        'SELECT primary_folder_id, folder_ids_json, detail_json FROM mail_cached_conversations WHERE thread_id = ?',
+        ['thr_detail_missing_id'],
+      ),
+    );
+    expect(detailMissingConv?.primary_folder_id).toBe('fld_archive');
+    expect(JSON.parse(detailMissingConv?.folder_ids_json ?? '[]')).toEqual(['fld_archive']);
+    const parsedDetailMissing = JSON.parse(detailMissingConv?.detail_json ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(parsedDetailMissing.views).toBeUndefined();
+    expect(parsedDetailMissing.messages).toEqual([{ id: 'msg_dm_old', folder_id: 'fld_archive' }]);
+  });
 });

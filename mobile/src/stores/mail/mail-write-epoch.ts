@@ -11,6 +11,21 @@ export const DEFAULT_MAIL_FOLDER_WRITE_EPOCH_MAX_ENTRIES = 512;
 export const DEFAULT_MAIL_ACCOUNT_WRITE_EPOCH_MAX_ENTRIES = 128;
 export const DEFAULT_MAIL_METADATA_WRITE_EPOCH_MAX_ENTRIES = 1_024;
 
+/** Shared metadata epoch key for folder-link reconciliation writes (`mail-sqlite` / `mail-fetch`). */
+export function mailFolderReconcileEpochKey(folderId: string): string {
+  return `mail:reconcile:folder:${folderId}`;
+}
+
+/** Shared metadata epoch key for grouped Mail View conversation-link reconciliation writes. */
+export function mailConversationViewReconcileEpochKey(viewId: string): string {
+  return `mail:reconcile:view:conv:${viewId}`;
+}
+
+/** Shared metadata epoch key for flat Mail View message-link reconciliation writes. */
+export function mailMessageViewReconcileEpochKey(viewId: string): string {
+  return `mail:reconcile:view:msg:${viewId}`;
+}
+
 export interface CreateMailWriteEpochTrackerOptions {
   readonly maxMessageEntries?: number;
   readonly maxSafeHtmlEntries?: number;
