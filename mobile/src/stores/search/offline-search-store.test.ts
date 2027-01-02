@@ -1802,7 +1802,7 @@ describe('OfflineSearchStore (stores.search)', () => {
             noteFolderId: 'nf_main',
             inNoteFolder: true,
             pinned: true,
-            tags: ['sailing/maintenance'],
+            tags: ['sailing/maintenance', 'marine/halyard'],
             headings: [{ level: 1, text: 'Bilge & Rigging' }],
             content: longBody,
             etag: '"n1"',
@@ -1834,6 +1834,14 @@ describe('OfflineSearchStore (stores.search)', () => {
         const riggingHits = await searchStore.searchNotes('rigging');
         expect(riggingHits.map((h) => h.noteId)).toEqual(['note_rigging', 'note_recipes']);
         expect(riggingHits[0]!.rank).toBeLessThan(riggingHits[1]!.rank);
+
+        // Free-text FTS5 query matches a tag-only token (`halyard` does not appear in title, path, headings, or body)
+        expect((await searchStore.searchNotes('halyard')).map((h) => h.noteId)).toEqual([
+          'note_rigging',
+        ]);
+        expect((await searchStore.searchUnified('halyard')).notes.map((h) => h.noteId)).toEqual([
+          'note_rigging',
+        ]);
 
         // Nested tag filter matches `sailing/maintenance` but NOT `sailingboat`, and truncates long leading snippet
         const taggedHits = await searchStore.searchNotes('', { tag: '#sailing' });

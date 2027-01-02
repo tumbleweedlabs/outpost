@@ -308,7 +308,8 @@ async function createMailPrefetchEnv(options?: {
   readonly onTransactionStart?: (txNumber: number) => void;
 }): Promise<MailPrefetchTestEnv> {
   let activeHandler: FetchHandler =
-    options?.fetchHandler ?? (() => jsonResponse({ items: [], has_more: false, next_cursor: null }));
+    options?.fetchHandler ??
+    (() => jsonResponse({ items: [], has_more: false, next_cursor: null }));
 
   const fetchImpl: typeof fetch = async (input, init) => {
     const rawUrl =
@@ -424,7 +425,10 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
         }
         if (url.pathname === '/api/v1/mail/vips') {
           return jsonResponse(
-            { items: [{ id: 'vip_1', email_address: 'boss@example.test' }], resolved_emails: ['boss@example.test'] },
+            {
+              items: [{ id: 'vip_1', email_address: 'boss@example.test' }],
+              resolved_emails: ['boss@example.test'],
+            },
             { seq: 106 },
           );
         }
@@ -512,9 +516,15 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       expect(env.getPreferencesSpy).toHaveBeenCalledTimes(1);
 
       // Flat Inbox & flat visible Mail Views were fetched; hidden `newsletters` was skipped!
-      expect(requestedPaths.some((p) => p.startsWith('/api/v1/mail/messages?view=all_inboxes'))).toBe(true);
-      expect(requestedPaths.some((p) => p.startsWith('/api/v1/mail/views/vip/messages'))).toBe(true);
-      expect(requestedPaths.some((p) => p.startsWith('/api/v1/mail/views/rule_finance/messages'))).toBe(true);
+      expect(
+        requestedPaths.some((p) => p.startsWith('/api/v1/mail/messages?view=all_inboxes')),
+      ).toBe(true);
+      expect(requestedPaths.some((p) => p.startsWith('/api/v1/mail/views/vip/messages'))).toBe(
+        true,
+      );
+      expect(
+        requestedPaths.some((p) => p.startsWith('/api/v1/mail/views/rule_finance/messages')),
+      ).toBe(true);
       expect(requestedPaths.some((p) => p.includes('/views/newsletters/'))).toBe(false);
 
       // Every metadata endpoint + Inbox + visible Mail Views emitted incremental onStep events with latestSeq.
@@ -550,7 +560,10 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       expect(await env.reader.readFolders()).toHaveLength(1);
       expect(await env.reader.readViews()).toHaveLength(3);
       expect(await env.reader.readFollowUpCounts()).toEqual({ due_count: 2, waiting_count: 3 });
-      expect(await env.reader.readSnoozeCounts()).toEqual({ conversation_count: 1, message_count: 4 });
+      expect(await env.reader.readSnoozeCounts()).toEqual({
+        conversation_count: 1,
+        message_count: 4,
+      });
       expect((await env.reader.readVips())?.resolved_emails).toEqual(['boss@example.test']);
       expect((await env.reader.readFollowUps())?.due_count).toBe(1);
       expect((await env.reader.readDraftsView())?.total_count).toBe(1);
@@ -599,8 +612,12 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       });
       expect(overrideRes.mailViewsPrefetched).toBe(1);
       expect(env.getPreferencesSpy).not.toHaveBeenCalled();
-      expect(requestedPaths.some((p) => p.startsWith('/api/v1/mail/conversations?view=all_inboxes'))).toBe(true);
-      expect(requestedPaths.some((p) => p.startsWith('/api/v1/mail/views/newsletters/conversations'))).toBe(true);
+      expect(
+        requestedPaths.some((p) => p.startsWith('/api/v1/mail/conversations?view=all_inboxes')),
+      ).toBe(true);
+      expect(
+        requestedPaths.some((p) => p.startsWith('/api/v1/mail/views/newsletters/conversations')),
+      ).toBe(true);
       expect(requestedPaths.some((p) => p.includes('/views/vip/'))).toBe(false);
     } finally {
       await env.cleanup();
@@ -617,7 +634,14 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
 
     const convDetails: Record<
       string,
-      { accountId: string; folderId: string; msgId: string; dateIso: string; unsafeHtml?: boolean; noHtml?: boolean }
+      {
+        accountId: string;
+        folderId: string;
+        msgId: string;
+        dateIso: string;
+        unsafeHtml?: boolean;
+        noHtml?: boolean;
+      }
     > = {
       thr_all_inbox: {
         accountId: 'acc_all',
@@ -807,8 +831,12 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
 
       // Safe HTML persisted for blocked responses; signed proxy HTML refused and counted;
       // 404 /html did not fail or evict msg_30d_sent.
-      expect((await env.reader.readSafeHtml('msg_all_inbox'))?.html).toContain('Safe msg_all_inbox');
-      expect((await env.reader.readSafeHtml('msg_30d_inbox'))?.html).toContain('Safe msg_30d_inbox');
+      expect((await env.reader.readSafeHtml('msg_all_inbox'))?.html).toContain(
+        'Safe msg_all_inbox',
+      );
+      expect((await env.reader.readSafeHtml('msg_30d_inbox'))?.html).toContain(
+        'Safe msg_30d_inbox',
+      );
       expect(await env.reader.readSafeHtml('msg_all_archive')).toBeNull();
       expect(res.skippedUnsafeHtmlCount).toBe(1);
       expect(res.safeHtmlCached).toBe(2);
@@ -843,28 +871,42 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           if (folderId === 'fld_inbox') {
             // Omitted `views` in Inbox with mail_view_summaries -> authoritative empty clear!
             return jsonResponse({
-              items: [makeConvSummary('thr_inbox', 'acc_1', recentIso, { latest_message_id: 'msg_inbox' })],
+              items: [
+                makeConvSummary('thr_inbox', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_inbox',
+                }),
+              ],
               has_more: false,
               next_cursor: null,
             });
           }
           if (folderId === 'fld_drafts') {
             return jsonResponse({
-              items: [makeConvSummary('thr_draft', 'acc_1', recentIso, { latest_message_id: 'msg_draft' })],
+              items: [
+                makeConvSummary('thr_draft', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_draft',
+                }),
+              ],
               has_more: false,
               next_cursor: null,
             });
           }
           if (folderId === 'fld_trash') {
             return jsonResponse({
-              items: [makeConvSummary('thr_trash', 'acc_1', recentIso, { latest_message_id: 'msg_trash' })],
+              items: [
+                makeConvSummary('thr_trash', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_trash',
+                }),
+              ],
               has_more: false,
               next_cursor: null,
             });
           }
           if (folderId === 'fld_spam') {
             return jsonResponse({
-              items: [makeConvSummary('thr_spam', 'acc_1', recentIso, { latest_message_id: 'msg_spam' })],
+              items: [
+                makeConvSummary('thr_spam', 'acc_1', recentIso, { latest_message_id: 'msg_spam' }),
+              ],
               has_more: false,
               next_cursor: null,
             });
@@ -907,16 +949,76 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
     try {
       // Pre-seed all 4 conversations & messages with `viewIds: ['vip']`.
       await env.sqlite.upsertConversations([
-        { threadId: 'thr_inbox', accountId: 'acc_1', primaryFolderId: 'fld_inbox', folderIds: ['fld_inbox'], viewIds: ['vip'], subject: 'Inbox', latestAt: recentIso },
-        { threadId: 'thr_draft', accountId: 'acc_1', primaryFolderId: 'fld_drafts', folderIds: ['fld_drafts'], viewIds: ['vip'], subject: 'Draft', latestAt: recentIso },
-        { threadId: 'thr_trash', accountId: 'acc_1', primaryFolderId: 'fld_trash', folderIds: ['fld_trash'], viewIds: ['vip'], subject: 'Trash', latestAt: recentIso },
-        { threadId: 'thr_spam', accountId: 'acc_1', primaryFolderId: 'fld_spam', folderIds: ['fld_spam'], viewIds: ['vip'], subject: 'Spam', latestAt: recentIso },
+        {
+          threadId: 'thr_inbox',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          viewIds: ['vip'],
+          subject: 'Inbox',
+          latestAt: recentIso,
+        },
+        {
+          threadId: 'thr_draft',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_drafts',
+          folderIds: ['fld_drafts'],
+          viewIds: ['vip'],
+          subject: 'Draft',
+          latestAt: recentIso,
+        },
+        {
+          threadId: 'thr_trash',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_trash',
+          folderIds: ['fld_trash'],
+          viewIds: ['vip'],
+          subject: 'Trash',
+          latestAt: recentIso,
+        },
+        {
+          threadId: 'thr_spam',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_spam',
+          folderIds: ['fld_spam'],
+          viewIds: ['vip'],
+          subject: 'Spam',
+          latestAt: recentIso,
+        },
       ]);
       await env.sqlite.upsertMessages([
-        { messageId: 'msg_inbox', threadId: 'thr_inbox', accountId: 'acc_1', folderId: 'fld_inbox', dateIso: recentIso, viewIds: ['vip'] },
-        { messageId: 'msg_draft', threadId: 'thr_draft', accountId: 'acc_1', folderId: 'fld_drafts', dateIso: recentIso, viewIds: ['vip'] },
-        { messageId: 'msg_trash', threadId: 'thr_trash', accountId: 'acc_1', folderId: 'fld_trash', dateIso: recentIso, viewIds: ['vip'] },
-        { messageId: 'msg_spam', threadId: 'thr_spam', accountId: 'acc_1', folderId: 'fld_spam', dateIso: recentIso, viewIds: ['vip'] },
+        {
+          messageId: 'msg_inbox',
+          threadId: 'thr_inbox',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: recentIso,
+          viewIds: ['vip'],
+        },
+        {
+          messageId: 'msg_draft',
+          threadId: 'thr_draft',
+          accountId: 'acc_1',
+          folderId: 'fld_drafts',
+          dateIso: recentIso,
+          viewIds: ['vip'],
+        },
+        {
+          messageId: 'msg_trash',
+          threadId: 'thr_trash',
+          accountId: 'acc_1',
+          folderId: 'fld_trash',
+          dateIso: recentIso,
+          viewIds: ['vip'],
+        },
+        {
+          messageId: 'msg_spam',
+          threadId: 'thr_spam',
+          accountId: 'acc_1',
+          folderId: 'fld_spam',
+          dateIso: recentIso,
+          viewIds: ['vip'],
+        },
       ]);
 
       const res = await env.prefetch.prefetchBackground({ budget: 'full', now: NOW });
@@ -1000,12 +1102,26 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           convDetailFetched.push(id);
           return jsonResponse(
             makeConversation(id, 'acc_1', [
-              makeConvMessage(`msg_${id.replace(/^thr_/, '')}_a`, id, 'acc_1', 'fld_inbox', recentIso, {
-                has_html: false,
-              }),
-              makeConvMessage(`msg_${id.replace(/^thr_/, '')}_b`, id, 'acc_1', 'fld_inbox', recentIso, {
-                has_html: false,
-              }),
+              makeConvMessage(
+                `msg_${id.replace(/^thr_/, '')}_a`,
+                id,
+                'acc_1',
+                'fld_inbox',
+                recentIso,
+                {
+                  has_html: false,
+                },
+              ),
+              makeConvMessage(
+                `msg_${id.replace(/^thr_/, '')}_b`,
+                id,
+                'acc_1',
+                'fld_inbox',
+                recentIso,
+                {
+                  has_html: false,
+                },
+              ),
             ]),
           );
         }
@@ -1029,7 +1145,10 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       expect(msgDetailFetched).toHaveLength(SHORT_BUDGET_NEWEST_MESSAGE_LIMIT);
 
       // All 20 summaries cached even though detail hydration stopped at 15/25!
-      const allCached = await env.reader.listCachedConversations({ folderId: 'fld_inbox', limit: 50 });
+      const allCached = await env.reader.listCachedConversations({
+        folderId: 'fld_inbox',
+        limit: 50,
+      });
       expect(allCached).toHaveLength(20);
       expect((await env.reader.readCachedConversation('thr_15'))?.detail).toBeTruthy();
       expect((await env.reader.readCachedConversation('thr_16'))?.detail).toBeNull();
@@ -1083,8 +1202,12 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
             await p1Gate.promise;
             return jsonResponse({
               items: [
-                makeConvSummary('thr_p1_deleted', 'acc_1', p1Iso, { latest_message_id: 'msg_p1_del' }),
-                makeConvSummary('thr_p1_keep', 'acc_1', p1Iso, { latest_message_id: 'msg_p1_keep' }),
+                makeConvSummary('thr_p1_deleted', 'acc_1', p1Iso, {
+                  latest_message_id: 'msg_p1_del',
+                }),
+                makeConvSummary('thr_p1_keep', 'acc_1', p1Iso, {
+                  latest_message_id: 'msg_p1_keep',
+                }),
               ],
               has_more: true,
               next_cursor: 'cur_p2',
@@ -1093,7 +1216,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           // Page 2 returns thr_p2_recreated which was fenced BEFORE Page 2 GET started.
           return jsonResponse({
             items: [
-              makeConvSummary('thr_p2_recreated', 'acc_1', p2Iso, { latest_message_id: 'msg_p2_rec' }),
+              makeConvSummary('thr_p2_recreated', 'acc_1', p2Iso, {
+                latest_message_id: 'msg_p2_rec',
+              }),
             ],
             has_more: false,
             next_cursor: null,
@@ -1233,14 +1358,18 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
             }
             if (cursor === 'cur_p2') {
               return jsonResponse({
-                items: [makeConvSummary('thr_p2', 'acc_1', day20Iso, { latest_message_id: 'msg_p2' })],
+                items: [
+                  makeConvSummary('thr_p2', 'acc_1', day20Iso, { latest_message_id: 'msg_p2' }),
+                ],
                 has_more: true,
                 next_cursor: 'cur_p3',
               });
             }
             if (cursor === 'cur_p3') {
               return jsonResponse({
-                items: [makeConvSummary('thr_p3', 'acc_1', day50Iso, { latest_message_id: 'msg_p3' })],
+                items: [
+                  makeConvSummary('thr_p3', 'acc_1', day50Iso, { latest_message_id: 'msg_p3' }),
+                ],
                 has_more: false,
                 next_cursor: null,
               });
@@ -1256,8 +1385,12 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           if (id === 'thr_reply') {
             return jsonResponse(
               makeConversation('thr_reply', 'acc_1', [
-                makeConvMessage('msg_r2', 'thr_reply', 'acc_1', 'fld_inbox', recentIso, { has_html: false }),
-                makeConvMessage('msg_r1', 'thr_reply', 'acc_1', 'fld_inbox', day20Iso, { has_html: false }),
+                makeConvMessage('msg_r2', 'thr_reply', 'acc_1', 'fld_inbox', recentIso, {
+                  has_html: false,
+                }),
+                makeConvMessage('msg_r1', 'thr_reply', 'acc_1', 'fld_inbox', day20Iso, {
+                  has_html: false,
+                }),
               ]),
             );
           }
@@ -1298,7 +1431,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
             message_count: 1,
           }),
           detail: makeConversation('thr_reply', 'acc_1', [
-            makeConvMessage('msg_r1', 'thr_reply', 'acc_1', 'fld_inbox', day20Iso, { has_html: false }),
+            makeConvMessage('msg_r1', 'thr_reply', 'acc_1', 'fld_inbox', day20Iso, {
+              has_html: false,
+            }),
           ]),
         },
       ]);
@@ -1390,16 +1525,61 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
     try {
       // Seed per-account out-of-window and in-window rows.
       await env.sqlite.upsertConversations([
-        { threadId: 'thr_30d_expired', accountId: 'acc_30d', primaryFolderId: 'fld_1', folderIds: ['fld_1'], subject: 'Expired 30d', latestAt: day45Iso },
-        { threadId: 'thr_all_keep', accountId: 'acc_all', primaryFolderId: 'fld_2', folderIds: ['fld_2'], subject: 'Keep 120d', latestAt: day120Iso },
-        { threadId: 'thr_all_expired', accountId: 'acc_all', primaryFolderId: 'fld_2', folderIds: ['fld_2'], subject: 'Expired 400d', latestAt: day400Iso },
+        {
+          threadId: 'thr_30d_expired',
+          accountId: 'acc_30d',
+          primaryFolderId: 'fld_1',
+          folderIds: ['fld_1'],
+          subject: 'Expired 30d',
+          latestAt: day45Iso,
+        },
+        {
+          threadId: 'thr_all_keep',
+          accountId: 'acc_all',
+          primaryFolderId: 'fld_2',
+          folderIds: ['fld_2'],
+          subject: 'Keep 120d',
+          latestAt: day120Iso,
+        },
+        {
+          threadId: 'thr_all_expired',
+          accountId: 'acc_all',
+          primaryFolderId: 'fld_2',
+          folderIds: ['fld_2'],
+          subject: 'Expired 400d',
+          latestAt: day400Iso,
+        },
       ]);
       await env.sqlite.upsertMessages([
-        { messageId: 'msg_30d_expired', threadId: 'thr_30d_expired', accountId: 'acc_30d', folderId: 'fld_1', dateIso: day45Iso },
-        { messageId: 'msg_all_keep', threadId: 'thr_all_keep', accountId: 'acc_all', folderId: 'fld_2', dateIso: day120Iso },
-        { messageId: 'msg_all_expired', threadId: 'thr_all_expired', accountId: 'acc_all', folderId: 'fld_2', dateIso: day400Iso },
+        {
+          messageId: 'msg_30d_expired',
+          threadId: 'thr_30d_expired',
+          accountId: 'acc_30d',
+          folderId: 'fld_1',
+          dateIso: day45Iso,
+        },
+        {
+          messageId: 'msg_all_keep',
+          threadId: 'thr_all_keep',
+          accountId: 'acc_all',
+          folderId: 'fld_2',
+          dateIso: day120Iso,
+        },
+        {
+          messageId: 'msg_all_expired',
+          threadId: 'thr_all_expired',
+          accountId: 'acc_all',
+          folderId: 'fld_2',
+          dateIso: day400Iso,
+        },
         // Indexed live message whose legacy HTML key happens to have an old updated_at (must NOT be swept as orphan).
-        { messageId: 'msg_indexed_live', threadId: 'thr_all_keep', accountId: 'acc_all', folderId: 'fld_2', dateIso: day5Iso },
+        {
+          messageId: 'msg_indexed_live',
+          threadId: 'thr_all_keep',
+          accountId: 'acc_all',
+          folderId: 'fld_2',
+          dateIso: day5Iso,
+        },
       ]);
 
       // Seed legacy `cache_values` `mail:html:*` rows directly with explicit `updated_at` timestamps:
@@ -1464,13 +1644,17 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
         if (url.pathname === '/api/v1/mail/conversations/thr_1') {
           return jsonResponse(
             makeConversation('thr_1', 'acc_1', [
-              makeConvMessage('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, { has_html: false }),
+              makeConvMessage('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, {
+                has_html: false,
+              }),
             ]),
           );
         }
         if (url.pathname === '/api/v1/mail/messages/msg_1') {
           return jsonResponse(
-            makeMessageDetail('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, { has_html: false }),
+            makeMessageDetail('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, {
+              has_html: false,
+            }),
           );
         }
         return jsonResponse({ items: [] });
@@ -1531,13 +1715,17 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
         if (url.pathname === '/api/v1/mail/conversations/thr_1') {
           return jsonResponse(
             makeConversation('thr_1', 'acc_1', [
-              makeConvMessage('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, { has_html: false }),
+              makeConvMessage('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, {
+                has_html: false,
+              }),
             ]),
           );
         }
         if (url.pathname === '/api/v1/mail/messages/msg_1') {
           return jsonResponse(
-            makeMessageDetail('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, { has_html: false }),
+            makeMessageDetail('msg_1', 'thr_1', 'acc_1', 'fld_inbox', recentIso, {
+              has_html: false,
+            }),
           );
         }
         return jsonResponse({ items: [] });
@@ -1572,9 +1760,14 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       // 4. Mid-chunk SQLITE_FULL during a multi-chunk folder conversation upsert (>50 items)
       //    stops cleanly mid-chunk without throwing or latching the session!
       const manySummaries = Array.from({ length: 65 }, (_, i) =>
-        makeConvSummary(`thr_chunk_${i + 1}`, 'acc_1', new Date(NOW - (i + 1) * 1000).toISOString(), {
-          latest_message_id: `msg_chunk_${i + 1}`,
-        }),
+        makeConvSummary(
+          `thr_chunk_${i + 1}`,
+          'acc_1',
+          new Date(NOW - (i + 1) * 1000).toISOString(),
+          {
+            latest_message_id: `msg_chunk_${i + 1}`,
+          },
+        ),
       );
       env.setFetchHandler((url) => {
         if (url.pathname === '/api/v1/mail/accounts') {
@@ -1714,9 +1907,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       expect(inboxSteps[1]).toMatchObject({ grouping: false, sort: 'newest', latestSeq: '203' });
 
       // Grouped VIP view reconciled stale thr_vip_stale away and kept thr_vip_live.
-      expect((await env.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toEqual([
-        'thr_vip_live',
-      ]);
+      expect(
+        (await env.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_vip_live']);
       // 404 on rule_deleted cleared its links cleanly without failing.
       expect(await env.reader.listCachedConversations({ viewId: 'rule_deleted' })).toEqual([]);
     } finally {
@@ -1924,7 +2117,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           if (!folderId) return jsonResponse({ items: [], has_more: false, next_cursor: null });
           if (!cursor) {
             return jsonResponse({
-              items: [makeConvSummary('thr_p1', 'acc_1', recentIso, { latest_message_id: 'msg_p1' })],
+              items: [
+                makeConvSummary('thr_p1', 'acc_1', recentIso, { latest_message_id: 'msg_p1' }),
+              ],
               has_more: true,
               next_cursor: 'cur_p2',
             });
@@ -1938,7 +2133,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           }
           if (cursor === 'cur_p3') {
             return jsonResponse({
-              items: [makeConvSummary('thr_p3', 'acc_1', olderIso, { latest_message_id: 'msg_p3' })],
+              items: [
+                makeConvSummary('thr_p3', 'acc_1', olderIso, { latest_message_id: 'msg_p3' }),
+              ],
               has_more: false,
               next_cursor: null,
             });
@@ -2020,7 +2217,11 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           if (!folderId) return jsonResponse({ items: [], has_more: false, next_cursor: null });
           if (!cursor) {
             return jsonResponse({
-              items: [makeConvSummary('thr_new_head_1', 'acc_1', recentIso, { latest_message_id: 'msg_nh1' })],
+              items: [
+                makeConvSummary('thr_new_head_1', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_nh1',
+                }),
+              ],
               has_more: true,
               next_cursor: 'cur_new_head_2',
             });
@@ -2032,14 +2233,22 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
               return jsonResponse({ items: [], has_more: true, next_cursor: 'cur_deep' });
             }
             return jsonResponse({
-              items: [makeConvSummary('thr_new_head_2', 'acc_1', recentIso, { latest_message_id: 'msg_nh2' })],
+              items: [
+                makeConvSummary('thr_new_head_2', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_nh2',
+                }),
+              ],
               has_more: true,
               next_cursor: 'cur_deep',
             });
           }
           if (cursor === 'cur_deep') {
             return jsonResponse({
-              items: [makeConvSummary('thr_deep_1', 'acc_1', olderIso, { latest_message_id: 'msg_deep_1' })],
+              items: [
+                makeConvSummary('thr_deep_1', 'acc_1', olderIso, {
+                  latest_message_id: 'msg_deep_1',
+                }),
+              ],
               has_more: false,
               next_cursor: null,
             });
@@ -2114,7 +2323,11 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
             return jsonResponse({ detail: 'invalid cursor format' }, { status: 400 });
           }
           return jsonResponse({
-            items: [makeConvSummary('thr_clean_rescan', 'acc_1', recentIso, { latest_message_id: 'msg_clean' })],
+            items: [
+              makeConvSummary('thr_clean_rescan', 'acc_1', recentIso, {
+                latest_message_id: 'msg_clean',
+              }),
+            ],
             has_more: false,
             next_cursor: null,
           });
@@ -2178,7 +2391,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           if (folderId === 'fld_1_inbox') {
             return jsonResponse({
               items: [
-                makeConvSummary('thr_mix', 'acc_1', recentIso, { latest_message_id: 'msg_mix_inbox' }),
+                makeConvSummary('thr_mix', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_mix_inbox',
+                }),
               ],
               has_more: false,
               next_cursor: null,
@@ -2187,7 +2402,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           if (folderId === 'fld_1_trash') {
             return jsonResponse({
               items: [
-                makeConvSummary('thr_mix', 'acc_1', recentIso, { latest_message_id: 'msg_mix_trash' }),
+                makeConvSummary('thr_mix', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_mix_trash',
+                }),
               ],
               has_more: false,
               next_cursor: null,
@@ -2196,7 +2413,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           if (folderId === 'fld_2_inbox') {
             return jsonResponse({
               items: [
-                makeConvSummary('thr_acc2_ok', 'acc_2', recentIso, { latest_message_id: 'msg_acc2_ok' }),
+                makeConvSummary('thr_acc2_ok', 'acc_2', recentIso, {
+                  latest_message_id: 'msg_acc2_ok',
+                }),
               ],
               has_more: false,
               next_cursor: null,
@@ -2211,11 +2430,17 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
             const includeTrash = url.searchParams.get('include_trash') === 'true';
             const msgs = includeTrash
               ? [
-                  makeConvMessage('msg_mix_inbox', 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, { has_html: false }),
-                  makeConvMessage('msg_mix_trash', 'thr_mix', 'acc_1', 'fld_1_trash', recentIso, { has_html: false }),
+                  makeConvMessage('msg_mix_inbox', 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, {
+                    has_html: false,
+                  }),
+                  makeConvMessage('msg_mix_trash', 'thr_mix', 'acc_1', 'fld_1_trash', recentIso, {
+                    has_html: false,
+                  }),
                 ]
               : [
-                  makeConvMessage('msg_mix_inbox', 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, { has_html: false }),
+                  makeConvMessage('msg_mix_inbox', 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, {
+                    has_html: false,
+                  }),
                 ];
             return jsonResponse(makeConversation('thr_mix', 'acc_1', msgs));
           }
@@ -2225,15 +2450,24 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
             }
             return jsonResponse(
               makeConversation('thr_target_trash', 'acc_1', [
-                makeConvMessage('msg_target_trash', 'thr_target_trash', 'acc_1', 'fld_1_trash', recentIso, {
-                  has_html: false,
-                }),
+                makeConvMessage(
+                  'msg_target_trash',
+                  'thr_target_trash',
+                  'acc_1',
+                  'fld_1_trash',
+                  recentIso,
+                  {
+                    has_html: false,
+                  },
+                ),
               ]),
             );
           }
           return jsonResponse(
             makeConversation(id, 'acc_2', [
-              makeConvMessage('msg_acc2_ok', id, 'acc_2', 'fld_2_inbox', recentIso, { has_html: false }),
+              makeConvMessage('msg_acc2_ok', id, 'acc_2', 'fld_2_inbox', recentIso, {
+                has_html: false,
+              }),
             ]),
           );
         }
@@ -2241,21 +2475,29 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           const id = url.pathname.split('/').pop()!;
           if (id === 'msg_target_trash') {
             return jsonResponse(
-              makeMessageDetail(id, 'thr_target_trash', 'acc_1', 'fld_1_trash', recentIso, { has_html: false }),
+              makeMessageDetail(id, 'thr_target_trash', 'acc_1', 'fld_1_trash', recentIso, {
+                has_html: false,
+              }),
             );
           }
           if (id === 'msg_mix_trash') {
             return jsonResponse(
-              makeMessageDetail(id, 'thr_mix', 'acc_1', 'fld_1_trash', recentIso, { has_html: false }),
+              makeMessageDetail(id, 'thr_mix', 'acc_1', 'fld_1_trash', recentIso, {
+                has_html: false,
+              }),
             );
           }
           if (id === 'msg_mix_inbox') {
             return jsonResponse(
-              makeMessageDetail(id, 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, { has_html: false }),
+              makeMessageDetail(id, 'thr_mix', 'acc_1', 'fld_1_inbox', recentIso, {
+                has_html: false,
+              }),
             );
           }
           return jsonResponse(
-            makeMessageDetail(id, 'thr_acc2_ok', 'acc_2', 'fld_2_inbox', recentIso, { has_html: false }),
+            makeMessageDetail(id, 'thr_acc2_ok', 'acc_2', 'fld_2_inbox', recentIso, {
+              has_html: false,
+            }),
           );
         }
         return jsonResponse({ items: [] });
@@ -2300,12 +2542,12 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       // Finding 5: thr_target_trash refreshed with include_trash=true and kept its 'vip' view!
       expect(convQueries).toContain('thr_target_trash?include_trash=true');
       expect((await env.reader.readCachedConversation('thr_target_trash'))?.detail).toBeTruthy();
-      expect((await env.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toContain(
-        'thr_target_trash',
-      );
-      expect((await env.reader.listCachedMessages({ viewId: 'vip' })).map((m) => m.messageId)).toContain(
-        'msg_target_trash',
-      );
+      expect(
+        (await env.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
+      ).toContain('thr_target_trash');
+      expect(
+        (await env.reader.listCachedMessages({ viewId: 'vip' })).map((m) => m.messageId),
+      ).toContain('msg_target_trash');
 
       // Finding 9: Mixed Inbox+Trash thread hydrated BOTH without and with include_trash=true!
       expect(convQueries).toContain('thr_mix');
@@ -2327,16 +2569,22 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
 
       // Finding 8: Multi-account short budget distributes 15 conversation slots round-robin!
       const acc1Summaries = Array.from({ length: 12 }, (_, i) =>
-        makeConvSummary(`thr_a1_${i + 1}`, 'acc_1', recentIso, { latest_message_id: `msg_a1_${i + 1}` }),
+        makeConvSummary(`thr_a1_${i + 1}`, 'acc_1', recentIso, {
+          latest_message_id: `msg_a1_${i + 1}`,
+        }),
       );
       const acc2Summaries = Array.from({ length: 12 }, (_, i) =>
-        makeConvSummary(`thr_a2_${i + 1}`, 'acc_2', recentIso, { latest_message_id: `msg_a2_${i + 1}` }),
+        makeConvSummary(`thr_a2_${i + 1}`, 'acc_2', recentIso, {
+          latest_message_id: `msg_a2_${i + 1}`,
+        }),
       );
       const shortHydratedOrder: string[] = [];
 
       env.setFetchHandler((url) => {
         if (url.pathname === '/api/v1/mail/accounts') {
-          return jsonResponse({ items: [makeAccount('acc_1', '90d'), makeAccount('acc_2', '90d')] });
+          return jsonResponse({
+            items: [makeAccount('acc_1', '90d'), makeAccount('acc_2', '90d')],
+          });
         }
         if (url.pathname === '/api/v1/mail/folders') {
           return jsonResponse({
@@ -2373,7 +2621,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           const thrId = id.replace(/^msg_/, 'thr_');
           const accId = id.startsWith('msg_a1_') ? 'acc_1' : 'acc_2';
           const fldId = accId === 'acc_1' ? 'fld_1_inbox' : 'fld_2_inbox';
-          return jsonResponse(makeMessageDetail(id, thrId, accId, fldId, recentIso, { has_html: false }));
+          return jsonResponse(
+            makeMessageDetail(id, thrId, accId, fldId, recentIso, { has_html: false }),
+          );
         }
         return jsonResponse({ items: [] });
       });
@@ -2401,7 +2651,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           if (!folderId) return jsonResponse({ items: [], has_more: false, next_cursor: null });
           if (!cursor) {
             return jsonResponse({
-              items: [makeConvSummary('thr_td_1', 'acc_1', recentIso, { latest_message_id: 'msg_td_1' })],
+              items: [
+                makeConvSummary('thr_td_1', 'acc_1', recentIso, { latest_message_id: 'msg_td_1' }),
+              ],
               has_more: true,
               next_cursor: 'cur_td_2',
             });
@@ -2409,7 +2661,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
           p2Entered.resolve();
           env.harness.teardownAbortController.abort();
           return jsonResponse({
-            items: [makeConvSummary('thr_td_2', 'acc_1', recentIso, { latest_message_id: 'msg_td_2' })],
+            items: [
+              makeConvSummary('thr_td_2', 'acc_1', recentIso, { latest_message_id: 'msg_td_2' }),
+            ],
             has_more: false,
             next_cursor: null,
           });
@@ -2417,13 +2671,17 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
         if (url.pathname === '/api/v1/mail/conversations/thr_td_1') {
           return jsonResponse(
             makeConversation('thr_td_1', 'acc_1', [
-              makeConvMessage('msg_td_1', 'thr_td_1', 'acc_1', 'fld_td', recentIso, { has_html: false }),
+              makeConvMessage('msg_td_1', 'thr_td_1', 'acc_1', 'fld_td', recentIso, {
+                has_html: false,
+              }),
             ]),
           );
         }
         if (url.pathname === '/api/v1/mail/messages/msg_td_1') {
           return jsonResponse(
-            makeMessageDetail('msg_td_1', 'thr_td_1', 'acc_1', 'fld_td', recentIso, { has_html: false }),
+            makeMessageDetail('msg_td_1', 'thr_td_1', 'acc_1', 'fld_td', recentIso, {
+              has_html: false,
+            }),
           );
         }
         return jsonResponse({ items: [] });

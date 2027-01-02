@@ -327,9 +327,7 @@ function parseMailItemLinkUri(trimmed: string): ResolvedMailPushTarget | null {
  * `/mail/messages/...`, or `/mail/threads/...`) into a Mail target, returning
  * `null` for non-Mail or malformed URLs.
  */
-export function parseMailPushUrl(
-  rawUrl: string | null | undefined,
-): ResolvedMailPushTarget | null {
+export function parseMailPushUrl(rawUrl: string | null | undefined): ResolvedMailPushTarget | null {
   if (typeof rawUrl !== 'string') {
     return null;
   }
@@ -357,9 +355,7 @@ export function parseMailPushUrl(
  * `mfu_*` follow-up without a concrete message/thread ID, or carries no valid
  * Mail target.
  */
-export function resolveMailPushTarget(
-  fields: MailPushTargetFields,
-): ResolvedMailPushTarget | null {
+export function resolveMailPushTarget(fields: MailPushTargetFields): ResolvedMailPushTarget | null {
   const rawUrl = fields.url?.trim() || '';
   const rawKind = (fields.targetKind ?? fields.target_kind)?.trim().toLowerCase() || '';
   const rawTargetId = (fields.targetId ?? fields.target_id)?.trim() || '';
@@ -380,8 +376,7 @@ export function resolveMailPushTarget(
 
   if (rawKind && isValidMailTargetId(rawTargetId)) {
     const accountId = urlTarget?.accountId ?? nonEmptyTrimmed(urlParams.get('account_id'));
-    const messageIdHeader =
-      urlTarget?.messageIdHeader ?? nonEmptyTrimmed(urlParams.get('mid'));
+    const messageIdHeader = urlTarget?.messageIdHeader ?? nonEmptyTrimmed(urlParams.get('mid'));
     const view = isFollowUpView ? 'follow_ups' : urlTarget?.view;
 
     switch (rawKind) {

@@ -1,8 +1,5 @@
 /** @jest-environment node */
-import {
-  DEFAULT_MAIL_SEARCH_RETENTION_CAP,
-  type MailSearchItemInput,
-} from '../../mail/domain';
+import { DEFAULT_MAIL_SEARCH_RETENTION_CAP, type MailSearchItemInput } from '../../mail/domain';
 import { serializeCacheFtsWrite } from '../../storage/cache-db';
 import { createDiskFullGuard } from '../../storage/disk-full';
 import {
@@ -12,10 +9,7 @@ import {
   type StoreCoreTestContext,
 } from '../core/test-harness';
 import { createOfflineSearchStore, type OfflineSearchStore } from '../search';
-import {
-  createMailSearchIndexer,
-  type MailSearchIndexer,
-} from './mail-search-index';
+import { createMailSearchIndexer, type MailSearchIndexer } from './mail-search-index';
 import { createMailSqliteWriter, type MailSqliteWriter } from './mail-sqlite';
 import { createMailWriteEpochTracker, type MailWriteEpochTracker } from './mail-write-epoch';
 

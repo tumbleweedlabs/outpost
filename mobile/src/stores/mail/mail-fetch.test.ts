@@ -454,7 +454,12 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       const followUpCountsData: MailFollowUpCounts = { due_count: 2, waiting_count: 3 };
       const snoozeCountsData: MailSnoozeCounts = { conversation_count: 1, message_count: 4 };
       const vipsData: MailVIPListResponse = {
-        items: [{ id: 'vip_1', email_address: 'boss@example.test' } as MailVIPListResponse['items'][number]],
+        items: [
+          {
+            id: 'vip_1',
+            email_address: 'boss@example.test',
+          } as MailVIPListResponse['items'][number],
+        ],
         resolved_emails: ['boss@example.test'],
       };
       const followUpsData: MailFollowUpListResponse = {
@@ -484,9 +489,15 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
         }
         switch (url.pathname) {
           case '/api/v1/mail/accounts':
-            return jsonResponse({ items: accountsData }, { headers: { [LATEST_SEQ_HEADER]: '101' } });
+            return jsonResponse(
+              { items: accountsData },
+              { headers: { [LATEST_SEQ_HEADER]: '101' } },
+            );
           case '/api/v1/mail/folders':
-            return jsonResponse({ items: foldersData }, { headers: { [LATEST_SEQ_HEADER]: '102' } });
+            return jsonResponse(
+              { items: foldersData },
+              { headers: { [LATEST_SEQ_HEADER]: '102' } },
+            );
           case '/api/v1/mail/views':
             return jsonResponse({ items: viewsData }, { headers: { [LATEST_SEQ_HEADER]: '103' } });
           case '/api/v1/mail/follow-ups/counts':
@@ -522,8 +533,16 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(rAccounts).toMatchObject({ data: accountsData, latestSeq: '101', fromCache: false });
       expect(rFolders).toMatchObject({ data: foldersData, latestSeq: '102', fromCache: false });
       expect(rViews).toMatchObject({ data: viewsData, latestSeq: '103', fromCache: false });
-      expect(rFuCounts).toMatchObject({ data: followUpCountsData, latestSeq: '104', fromCache: false });
-      expect(rSnzCounts).toMatchObject({ data: snoozeCountsData, latestSeq: '105', fromCache: false });
+      expect(rFuCounts).toMatchObject({
+        data: followUpCountsData,
+        latestSeq: '104',
+        fromCache: false,
+      });
+      expect(rSnzCounts).toMatchObject({
+        data: snoozeCountsData,
+        latestSeq: '105',
+        fromCache: false,
+      });
       expect(rVips).toMatchObject({ data: vipsData, latestSeq: '106', fromCache: false });
       expect(rFollowUps).toMatchObject({ data: followUpsData, latestSeq: '107', fromCache: false });
       expect(rDrafts).toMatchObject({ data: draftsViewData, latestSeq: '108', fromCache: false });
@@ -548,8 +567,16 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(offAccounts).toMatchObject({ data: accountsData, latestSeq: null, fromCache: true });
       expect(offFolders).toMatchObject({ data: foldersData, latestSeq: null, fromCache: true });
       expect(offViews).toMatchObject({ data: viewsData, latestSeq: null, fromCache: true });
-      expect(offFuCounts).toMatchObject({ data: followUpCountsData, latestSeq: null, fromCache: true });
-      expect(offSnzCounts).toMatchObject({ data: snoozeCountsData, latestSeq: null, fromCache: true });
+      expect(offFuCounts).toMatchObject({
+        data: followUpCountsData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(offSnzCounts).toMatchObject({
+        data: snoozeCountsData,
+        latestSeq: null,
+        fromCache: true,
+      });
       expect(offVips).toMatchObject({ data: vipsData, latestSeq: null, fromCache: true });
       expect(offFollowUps).toMatchObject({ data: followUpsData, latestSeq: null, fromCache: true });
       expect(offDrafts).toMatchObject({ data: draftsViewData, latestSeq: null, fromCache: true });
@@ -558,16 +585,56 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
 
       // Verify 5xx falls back to cached data across all 10 metadata endpoints.
       failWith503 = true;
-      expect(await h.fetches.fetchAccounts()).toMatchObject({ data: accountsData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchFolders()).toMatchObject({ data: foldersData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchViews()).toMatchObject({ data: viewsData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchFollowUpCounts()).toMatchObject({ data: followUpCountsData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchSnoozeCounts()).toMatchObject({ data: snoozeCountsData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchVips()).toMatchObject({ data: vipsData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchFollowUps()).toMatchObject({ data: followUpsData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchDraftsView()).toMatchObject({ data: draftsViewData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchScheduled()).toMatchObject({ data: scheduledData, latestSeq: null, fromCache: true });
-      expect(await h.fetches.fetchOutbox()).toMatchObject({ data: outboxData, latestSeq: null, fromCache: true });
+      expect(await h.fetches.fetchAccounts()).toMatchObject({
+        data: accountsData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchFolders()).toMatchObject({
+        data: foldersData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchViews()).toMatchObject({
+        data: viewsData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchFollowUpCounts()).toMatchObject({
+        data: followUpCountsData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchSnoozeCounts()).toMatchObject({
+        data: snoozeCountsData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchVips()).toMatchObject({
+        data: vipsData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchFollowUps()).toMatchObject({
+        data: followUpsData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchDraftsView()).toMatchObject({
+        data: draftsViewData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchScheduled()).toMatchObject({
+        data: scheduledData,
+        latestSeq: null,
+        fromCache: true,
+      });
+      expect(await h.fetches.fetchOutbox()).toMatchObject({
+        data: outboxData,
+        latestSeq: null,
+        fromCache: true,
+      });
     });
 
     it('reads legacy unboxed cache_values on offline fallback, throws on 401/426 and uncached 5xx, and contains disk-full errors', async () => {
@@ -828,9 +895,11 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
 
       // Verify FTS5 search index was hydrated for all 4 branches (empty folder_id preserved for Mail View).
       const ftsRows = await h.env.cache.withDatabase((db) =>
-        db.getAll<{ readonly message_id: string; readonly folder_id: string; readonly subject: string }>(
-          'SELECT message_id, folder_id, subject FROM mail_search_items ORDER BY message_id ASC',
-        ),
+        db.getAll<{
+          readonly message_id: string;
+          readonly folder_id: string;
+          readonly subject: string;
+        }>('SELECT message_id, folder_id, subject FROM mail_search_items ORDER BY message_id ASC'),
       );
       expect(ftsRows).toEqual([
         { message_id: 'msg_flat_1', folder_id: 'mfl_in', subject: 'Flat Invoice' },
@@ -934,7 +1003,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       ).rejects.toMatchObject({ name: 'MailRequestError', status: 404 });
       expect(await h.reader.readCachedConversation('thr_custom_only')).toBeNull();
       expect(await h.reader.readCachedMessage('msg_custom_1')).toBeNull();
-      expect(await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_custom_1'))).toBeNull();
+      expect(
+        await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_custom_1')),
+      ).toBeNull();
       expect(h.env.core.fences.isIdFenced('mail', 'mfl_custom', preFolderToken)).toBe(true);
 
       // Offline fallback reads directly from SQLite.
@@ -1038,14 +1109,17 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       const msgRes = await h.fetches.fetchMessageDetail({ messageId: 'msg_move_1' });
       expect(msgRes.latestSeq).toBe('302');
       expect(msgRes.message?.text_body).toBe('Plain body for msg_move_1');
-      expect((await h.reader.listCachedMessages({ viewId: 'newsletters' })).map((m) => m.messageId)).toEqual([
-        'msg_move_1',
-      ]);
+      expect(
+        (await h.reader.listCachedMessages({ viewId: 'newsletters' })).map((m) => m.messageId),
+      ).toEqual(['msg_move_1']);
 
       // Offline fallback returns cached detail without hitting network.
       const beforeOffline = h.fgRequests.length;
       const offConv = await h.fetches.fetchConversation({ threadId: 'thr_move', isOffline: true });
-      const offMsg = await h.fetches.fetchMessageDetail({ messageId: 'msg_move_1', isOffline: true });
+      const offMsg = await h.fetches.fetchMessageDetail({
+        messageId: 'msg_move_1',
+        isOffline: true,
+      });
       expect(h.fgRequests.length).toBe(beforeOffline);
       expect(offConv).toMatchObject({ fromCache: true, latestSeq: null });
       expect(offConv.conversation?.id).toBe('thr_move');
@@ -1075,8 +1149,20 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           folderIds: ['mfl_in'],
           latestAt: '2026-04-12T10:00:00.000Z',
           detail: makeConversation('thr_404', 'mac_1', [
-            makeConvMessage('msg_legacy_only', 'thr_404', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
-            makeConvMessage('msg_indexed', 'thr_404', 'mac_1', 'mfl_in', '2026-04-12T09:00:00.000Z'),
+            makeConvMessage(
+              'msg_legacy_only',
+              'thr_404',
+              'mac_1',
+              'mfl_in',
+              '2026-04-12T10:00:00.000Z',
+            ),
+            makeConvMessage(
+              'msg_indexed',
+              'thr_404',
+              'mac_1',
+              'mfl_in',
+              '2026-04-12T09:00:00.000Z',
+            ),
           ]),
         },
       ]);
@@ -1087,7 +1173,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           accountId: 'mac_1',
           folderId: 'mfl_in',
           dateIso: '2026-04-12T09:00:00.000Z',
-          detail: makeMessageDetail('msg_indexed', 'thr_404', 'mac_1', 'mfl_in', '2026-04-12T09:00:00.000Z'),
+          detail: makeMessageDetail(
+            'msg_indexed',
+            'thr_404',
+            'mac_1',
+            'mfl_in',
+            '2026-04-12T09:00:00.000Z',
+          ),
         },
       ]);
       await h.searchIndexer.upsertSearchItems([
@@ -1132,7 +1224,10 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       );
 
       h.setHandler(() =>
-        jsonResponse({ detail: 'Not Found' }, { status: 404, headers: { [LATEST_SEQ_HEADER]: '404' } }),
+        jsonResponse(
+          { detail: 'Not Found' },
+          { status: 404, headers: { [LATEST_SEQ_HEADER]: '404' } },
+        ),
       );
 
       const preToken = h.env.core.fences.captureFetchToken();
@@ -1148,7 +1243,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(await h.reader.readCachedConversation('thr_404')).toBeNull();
       expect(await h.reader.readCachedMessage('msg_indexed')).toBeNull();
       expect(await h.reader.readSafeHtml('msg_legacy_only')).toBeNull();
-      expect(await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_legacy_only'))).toBeNull();
+      expect(
+        await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_legacy_only')),
+      ).toBeNull();
       expect(await h.env.cache.getValue(mailHtmlCacheKey('default', 'msg_legacy_only'))).toBeNull();
       expect(h.env.core.fences.isIdFenced('mail', 'thr_404', preToken)).toBe(true);
 
@@ -1162,7 +1259,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       });
       expect(msgNotFoundCalled).toBe(true);
       expect(msg404).toMatchObject({ message: null, notFound: true, latestSeq: '404' });
-      expect(await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_single_404'))).toBeNull();
+      expect(
+        await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_single_404')),
+      ).toBeNull();
       expect(await h.env.cache.getValue(mailHtmlCacheKey('default', 'msg_single_404'))).toBeNull();
       expect(h.env.core.fences.isIdFenced('mail', 'msg_single_404', preToken)).toBe(true);
 
@@ -1189,7 +1288,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           accountId: 'mac_1',
           folderId: 'mfl_in',
           dateIso: '2026-04-13T10:00:00.000Z',
-          detail: makeMessageDetail('msg_html_1', 'thr_1', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+          detail: makeMessageDetail(
+            'msg_html_1',
+            'thr_1',
+            'mac_1',
+            'mfl_in',
+            '2026-04-13T10:00:00.000Z',
+          ),
         },
       ]);
 
@@ -1252,7 +1357,10 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       });
 
       // Pre-seed a complete cached safe-HTML copy to verify partial apiClient fallback NEVER overwrites it.
-      await h.writer.saveSafeHtml('msg_cid_fallback', makeSafeHtmlDoc('msg_cid_fallback', '<p>Complete cached</p>'));
+      await h.writer.saveSafeHtml(
+        'msg_cid_fallback',
+        makeSafeHtmlDoc('msg_cid_fallback', '<p>Complete cached</p>'),
+      );
 
       h.setHandler((url) => {
         if (url.pathname === '/api/v1/mail/messages/msg_cid_fallback/html') {
@@ -1289,7 +1397,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(h.fgRequests[0]!.url.searchParams.get('inline_cid')).toBeNull();
 
       // Existing complete cached HTML was NOT overwritten by the partial fallback.
-      expect((await h.reader.readSafeHtml('msg_cid_fallback'))?.html).toBe('<p>Complete cached</p>');
+      expect((await h.reader.readSafeHtml('msg_cid_fallback'))?.html).toBe(
+        '<p>Complete cached</p>',
+      );
 
       // apiClient fallback WITH inline_images.length === 0 DOES persist to legacy cache_values key.
       const clean = await h.fetches.fetchMessageHtml({
@@ -1313,7 +1423,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           accountId: 'mac_1',
           folderId: 'mfl_in',
           dateIso: '2026-04-13T10:00:00.000Z',
-          detail: makeMessageDetail('msg_remote_1', 'thr_r', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+          detail: makeMessageDetail(
+            'msg_remote_1',
+            'thr_r',
+            'mac_1',
+            'mfl_in',
+            '2026-04-13T10:00:00.000Z',
+          ),
         },
       ]);
 
@@ -1355,7 +1471,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(remoteRes.cacheWrite.status).toBe('none');
       expect(remoteRes.cacheWrite.committed).toBe(false);
       expect(await h.reader.readSafeHtml('msg_remote_1')).toBeNull();
-      expect(await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_remote_1'))).toBeNull();
+      expect(
+        await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_remote_1')),
+      ).toBeNull();
 
       // Even when loadRemote: false, if server returned remote_images_loaded: true (allowed sender), NEVER persist!
       const allowedSenderRes = await h.fetches.fetchMessageHtml({
@@ -1365,7 +1483,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(allowedSenderRes.html?.remoteImagesLoaded).toBe(true);
       expect(allowedSenderRes.cacheWrite.committed).toBe(false);
       expect(await h.reader.readSafeHtml('msg_remote_1')).toBeNull();
-      expect(await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_remote_1'))).toBeNull();
+      expect(
+        await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_remote_1')),
+      ).toBeNull();
 
       // 404 returns null without throwing and WITHOUT fencing/evicting the message.
       const preToken = h.env.core.fences.captureFetchToken();
@@ -1411,7 +1531,10 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       expect(writeResult.saved).toBe(true);
 
       releaseNetwork.resolve(
-        jsonResponse({ items: [makeAccount('mac_1')] }, { headers: { [LATEST_SEQ_HEADER]: '601' } }),
+        jsonResponse(
+          { items: [makeAccount('mac_1')] },
+          { headers: { [LATEST_SEQ_HEADER]: '601' } },
+        ),
       );
       const res = await pendingFetch;
       expect(res.data).toHaveLength(1);
@@ -1428,7 +1551,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           accountId: 'mac_1',
           folderId: 'mfl_in',
           dateIso: '2026-04-13T10:00:00.000Z',
-          detail: makeMessageDetail('msg_race_html', 'thr_race_html', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+          detail: makeMessageDetail(
+            'msg_race_html',
+            'thr_race_html',
+            'mac_1',
+            'mfl_in',
+            '2026-04-13T10:00:00.000Z',
+          ),
         },
       ]);
 
@@ -1469,7 +1598,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
 
       // Neither indexed safe_html_json nor legacy mail:html:* key was written!
       expect(await h.reader.readSafeHtml('msg_race_html')).toBeNull();
-      expect(await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_race_html'))).toBeNull();
+      expect(
+        await h.env.cache.getValue(mailHtmlCacheKey('usr_mail_fetch', 'msg_race_html')),
+      ).toBeNull();
     });
 
     it('handles a folder delete racing a multi-folder fetch (strips fenced folder, keeps surviving folder, skips single-folder rows, keeps folderless Mail View rows)', async () => {
@@ -1518,8 +1649,20 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       releaseConv.resolve(
         jsonResponse(
           makeConversation('thr_multi', 'mac_1', [
-            makeConvMessage('msg_in_deleted', 'thr_multi', 'mac_1', 'mfl_deleted', '2026-04-13T10:00:00.000Z'),
-            makeConvMessage('msg_in_inbox', 'thr_multi', 'mac_1', 'mfl_inbox', '2026-04-13T09:00:00.000Z'),
+            makeConvMessage(
+              'msg_in_deleted',
+              'thr_multi',
+              'mac_1',
+              'mfl_deleted',
+              '2026-04-13T10:00:00.000Z',
+            ),
+            makeConvMessage(
+              'msg_in_inbox',
+              'thr_multi',
+              'mac_1',
+              'mfl_inbox',
+              '2026-04-13T09:00:00.000Z',
+            ),
           ]),
         ),
       );
@@ -1623,7 +1766,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       releases.conv.resolve(
         jsonResponse(
           makeConversation('thr_gen', 'mac_1', [
-            makeConvMessage('msg_conv_stale', 'thr_gen', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+            makeConvMessage(
+              'msg_conv_stale',
+              'thr_gen',
+              'mac_1',
+              'mfl_in',
+              '2026-04-13T10:00:00.000Z',
+            ),
           ]),
         ),
       );
@@ -1687,9 +1836,16 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
             return releaseOldMsg.promise;
           }
           return jsonResponse(
-            makeMessageDetail('msg_order', 'thr_order', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z', {
-              text_body: 'NEWER BODY',
-            }),
+            makeMessageDetail(
+              'msg_order',
+              'thr_order',
+              'mac_1',
+              'mfl_in',
+              '2026-04-13T10:00:00.000Z',
+              {
+                text_body: 'NEWER BODY',
+              },
+            ),
           );
         }
         if (url.pathname === '/api/v1/mail/messages/msg_order/html') {
@@ -1719,9 +1875,16 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       await h.fetches.fetchMessageDetail({ messageId: 'msg_order' });
       releaseOldMsg.resolve(
         jsonResponse(
-          makeMessageDetail('msg_order', 'thr_order', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z', {
-            text_body: 'STALE OLD BODY',
-          }),
+          makeMessageDetail(
+            'msg_order',
+            'thr_order',
+            'mac_1',
+            'mfl_in',
+            '2026-04-13T10:00:00.000Z',
+            {
+              text_body: 'STALE OLD BODY',
+            },
+          ),
         ),
       );
       const oldMsgRes = await pOldMsg;
@@ -1732,7 +1895,10 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       // 3. Safe HTML out-of-order: start slow old HTML fetch (T1), run fast new HTML fetch (T2), then resolve T1.
       const pOldHtml = h.fetches.fetchMessageHtml({ messageId: 'msg_order', loadRemote: false });
       await oldHtmlEntered.promise;
-      const newHtmlRes = await h.fetches.fetchMessageHtml({ messageId: 'msg_order', loadRemote: false });
+      const newHtmlRes = await h.fetches.fetchMessageHtml({
+        messageId: 'msg_order',
+        loadRemote: false,
+      });
       expect(newHtmlRes.cacheWrite.committed).toBe(true);
       releaseOldHtml.resolve(
         jsonResponse(makeRawHtmlResource('msg_order', { html: '<p>STALE OLD HTML</p>' })),
@@ -1748,7 +1914,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       h.setHandler((url) => {
         if (url.pathname === '/api/v1/mail/messages/msg_pair') {
           return jsonResponse(
-            makeMessageDetail('msg_pair', 'thr_pair', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+            makeMessageDetail(
+              'msg_pair',
+              'thr_pair',
+              'mac_1',
+              'mfl_in',
+              '2026-04-13T10:00:00.000Z',
+            ),
           );
         }
         if (url.pathname === '/api/v1/mail/messages/msg_pair/html') {
@@ -1863,14 +2035,20 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       ]);
 
       h.setHandler((url) => {
-        if (url.pathname === '/api/v1/mail/conversations' && url.searchParams.get('folder_id') === 'mfl_trash') {
+        if (
+          url.pathname === '/api/v1/mail/conversations' &&
+          url.searchParams.get('folder_id') === 'mfl_trash'
+        ) {
           return jsonResponse({
             items: [makeConvSummary('thr_trash_view', 'mac_1', '2026-04-13T10:00:00.000Z')],
             has_more: false,
             next_cursor: null,
           });
         }
-        if (url.pathname === '/api/v1/mail/conversations' && url.searchParams.get('folder_id') === 'mfl_in') {
+        if (
+          url.pathname === '/api/v1/mail/conversations' &&
+          url.searchParams.get('folder_id') === 'mfl_in'
+        ) {
           return jsonResponse({
             items: [makeConvSummary('thr_in_view', 'mac_1', '2026-04-13T10:00:00.000Z')],
             has_more: false,
@@ -1886,9 +2064,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
         grouping: true,
         folders,
       });
-      expect((await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toContain(
-        'thr_trash_view',
-      );
+      expect(
+        (await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
+      ).toContain('thr_trash_view');
 
       // Inbox folder omits `views` with mail_view_summaries -> authoritatively clears 'vip' link.
       await h.fetches.fetchListPage({
@@ -1896,9 +2074,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
         grouping: true,
         folders,
       });
-      expect((await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toEqual([
-        'thr_trash_view',
-      ]);
+      expect(
+        (await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_trash_view']);
 
       // Network error falls back to cached conversation; AbortError ALWAYS throws even when cached.
       await h.writer.upsertConversations([
@@ -1920,13 +2098,18 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
 
       const abortController = new AbortController();
       abortController.abort();
-      h.setHandler(() => Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+      h.setHandler(() =>
+        Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+      );
       await expect(
         h.fetches.fetchConversation({ threadId: 'thr_net', signal: abortController.signal }),
       ).rejects.toMatchObject({ name: 'AbortError' });
 
       // Offline HTML reads cached safe HTML for loadRemote: false and returns null for loadRemote: true.
-      await h.writer.saveSafeHtml('msg_off_html', makeSafeHtmlDoc('msg_off_html', '<p>Offline safe</p>'));
+      await h.writer.saveSafeHtml(
+        'msg_off_html',
+        makeSafeHtmlDoc('msg_off_html', '<p>Offline safe</p>'),
+      );
       const offSafe = await h.fetches.fetchMessageHtml({
         messageId: 'msg_off_html',
         loadRemote: false,
@@ -1977,7 +2160,15 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
             makeConversation(
               'thr_epoch',
               'mac_1',
-              [makeConvMessage('msg_ep', 'thr_epoch', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z')],
+              [
+                makeConvMessage(
+                  'msg_ep',
+                  'thr_epoch',
+                  'mac_1',
+                  'mfl_in',
+                  '2026-04-13T10:00:00.000Z',
+                ),
+              ],
               { subject: 'Newest Subject' },
             ),
           );
@@ -2033,7 +2224,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
         if (url.pathname === '/api/v1/mail/views/vip/messages') {
           return jsonResponse({
             items: [
-              makeMessageSummary('msg_live', 'thr_live', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+              makeMessageSummary(
+                'msg_live',
+                'thr_live',
+                'mac_1',
+                'mfl_in',
+                '2026-04-13T10:00:00.000Z',
+              ),
             ],
             has_more: false,
             next_cursor: null,
@@ -2091,12 +2288,12 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
         fenceToken: oldPage1Token,
       });
 
-      expect((await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toEqual([
-        'thr_live',
-      ]);
-      expect((await h.reader.listCachedMessages({ viewId: 'vip' })).map((m) => m.messageId)).toEqual([
-        'msg_live',
-      ]);
+      expect(
+        (await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_live']);
+      expect(
+        (await h.reader.listCachedMessages({ viewId: 'vip' })).map((m) => m.messageId),
+      ).toEqual(['msg_live']);
 
       // Older page 2+ (with cursor) STILL links deeper items after a page-1 refresh (not a 404 delete).
       h.setHandler((url) => {
@@ -2115,10 +2312,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
         cursor: 'srv_page_2',
         fenceToken: oldPage2Token,
       });
-      expect((await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId)).toEqual([
-        'thr_live',
-        'thr_page2_deep',
-      ]);
+      expect(
+        (await h.reader.listCachedConversations({ viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_live', 'thr_page2_deep']);
 
       // Confirmed view 404 in grouped mode clears BOTH conversation AND message links (L4),
       // even for items with newer unrelated writes, AND blocks an older page 2+ from re-linking!
@@ -2191,7 +2387,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           folderIds: ['mfl_in'],
           latestAt: '2026-04-12T10:00:00.000Z',
           detail: makeConversation('thr_trash_only', 'mac_1', [
-            makeConvMessage('msg_trashed', 'thr_trash_only', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
+            makeConvMessage(
+              'msg_trashed',
+              'thr_trash_only',
+              'mac_1',
+              'mfl_in',
+              '2026-04-12T10:00:00.000Z',
+            ),
           ]),
         },
       ]);
@@ -2236,7 +2438,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           folderIds: ['mfl_in'],
           latestAt: '2026-04-12T10:00:00.000Z',
           detail: makeConversation('thr_throw_cb', 'mac_1', [
-            makeConvMessage('msg_throw_cb', 'thr_throw_cb', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
+            makeConvMessage(
+              'msg_throw_cb',
+              'thr_throw_cb',
+              'mac_1',
+              'mfl_in',
+              '2026-04-12T10:00:00.000Z',
+            ),
           ]),
         },
       ]);
@@ -2273,7 +2481,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           accountId: 'mac_1',
           folderId: 'mfl_in',
           dateIso: '2026-04-12T10:00:00.000Z',
-          detail: makeMessageDetail('msg_l3_gone', 'thr_l3', 'mac_1', 'mfl_in', '2026-04-12T10:00:00.000Z'),
+          detail: makeMessageDetail(
+            'msg_l3_gone',
+            'thr_l3',
+            'mac_1',
+            'mfl_in',
+            '2026-04-12T10:00:00.000Z',
+          ),
         },
       ]);
       const msgL3Res = await h.fetches.fetchMessageDetail({ messageId: 'msg_l3_gone' });
@@ -2296,7 +2510,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       h.setHandler(() =>
         jsonResponse(
           makeConversation('thr_merged_target', 'mac_1', [
-            makeConvMessage('msg_merged', 'thr_merged_target', 'mac_1', 'mfl_in', '2026-04-13T10:00:00.000Z'),
+            makeConvMessage(
+              'msg_merged',
+              'thr_merged_target',
+              'mac_1',
+              'mfl_in',
+              '2026-04-13T10:00:00.000Z',
+            ),
           ]),
         ),
       );
@@ -2316,7 +2536,13 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
           accountId: 'mac_1',
           folderId: 'mfl_m4_gone',
           dateIso: '2026-04-13T10:00:00.000Z',
-          detail: makeMessageDetail('msg_m4_no_parents', 'thr_m4', 'mac_1', 'mfl_m4_gone', '2026-04-13T10:00:00.000Z'),
+          detail: makeMessageDetail(
+            'msg_m4_no_parents',
+            'thr_m4',
+            'mac_1',
+            'mfl_m4_gone',
+            '2026-04-13T10:00:00.000Z',
+          ),
         },
       ]);
       const m4Entered = createDeferred<void>();
@@ -2365,7 +2591,10 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
             makeRawHtmlResource('msg_m5_perm404', {
               html: '<p><img src="/api/v1/mail/messages/msg_m5_perm404/inline?cid=missing"></p>',
               inline_images: [
-                { content_id: 'missing', url: '/api/v1/mail/messages/msg_m5_perm404/inline?cid=missing' },
+                {
+                  content_id: 'missing',
+                  url: '/api/v1/mail/messages/msg_m5_perm404/inline?cid=missing',
+                },
               ],
             }),
           );
@@ -2388,7 +2617,9 @@ describe('stores.mail Instance fetch-and-cache operations & ADR-0034 safe-HTML f
       });
       expect(transientRes.hasUnresolvedInlineImages).toBe(true);
       expect(transientRes.cacheWrite.committed).toBe(false);
-      expect((await h.reader.readSafeHtml('msg_m5_transient'))?.html).toBe('<p>Complete cached M5</p>');
+      expect((await h.reader.readSafeHtml('msg_m5_transient'))?.html).toBe(
+        '<p>Complete cached M5</p>',
+      );
 
       const permSkipRes = await h.fetches.fetchMessageHtml({
         messageId: 'msg_m5_perm404',

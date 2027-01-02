@@ -9,7 +9,7 @@ import { Text } from 'react-native';
 
 import { AuthorizedImage, clearAuthorizedImageCache } from '@/core';
 import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
-import { MAIL_QUERY_KEYS } from '@/screens/email/mail-queries';
+import { MAIL_QUERY_KEYS } from '@/mail/domain';
 import { SEARCH_QUERY_KEYS } from '@/screens/search/search-query';
 import {
   createDiskFullGuard,

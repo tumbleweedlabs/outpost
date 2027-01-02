@@ -14,7 +14,10 @@ import {
 } from './mail-sqlite';
 import { createMailWriteEpochTracker, type MailWriteEpochTracker } from './mail-write-epoch';
 
-function makeSafeHtml(messageId: string, html = `<p>Safe body ${messageId}</p>`): CachedSafeMailHtmlDocument {
+function makeSafeHtml(
+  messageId: string,
+  html = `<p>Safe body ${messageId}</p>`,
+): CachedSafeMailHtmlDocument {
   return {
     messageId,
     html,
@@ -338,15 +341,25 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
 
     // Seed legacy keys without any `mail_cached_messages` rows for several scenarios:
     // A. Direct message eviction (`evictMessages`)
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_orphan_direct'), makeSafeHtml('msg_orphan_direct'));
-    await harness.cache.setValue(mailHtmlCacheKey('default', 'msg_orphan_direct'), makeSafeHtml('msg_orphan_direct'));
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_orphan_direct'),
+      makeSafeHtml('msg_orphan_direct'),
+    );
+    await harness.cache.setValue(
+      mailHtmlCacheKey('default', 'msg_orphan_direct'),
+      makeSafeHtml('msg_orphan_direct'),
+    );
 
     const msgEvict = await writer.evictMessages(['msg_orphan_direct']);
     expect(msgEvict.ok).toBe(true);
     expect(msgEvict.deletedMessages).toBe(0);
     expect(msgEvict.deletedLegacyHtmlKeys).toBe(2);
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_orphan_direct'))).toBeNull();
-    expect(await harness.cache.getValue(mailHtmlCacheKey('default', 'msg_orphan_direct'))).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_orphan_direct')),
+    ).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('default', 'msg_orphan_direct')),
+    ).toBeNull();
 
     // B. Thread eviction (`evictByThread`) collecting from `mail_search_items` AND `detail.messages` (no bulk message rows)
     await writer.upsertConversations([
@@ -384,7 +397,12 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
         ['mail:thr_orphan', 'thr_orphan', '2026-12-20T10:00:00.000Z'],
       );
     });
-    for (const id of ['msg_from_detail_obj', 'msg_from_detail_str', 'msg_from_summary', 'msg_from_search']) {
+    for (const id of [
+      'msg_from_detail_obj',
+      'msg_from_detail_str',
+      'msg_from_summary',
+      'msg_from_search',
+    ]) {
       await harness.cache.setValue(mailHtmlCacheKey('usr_alice', id), makeSafeHtml(id));
     }
 
@@ -394,7 +412,12 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     expect(threadEvict.searchDeleted).toBe(1);
     expect(threadEvict.recentItemsRemoved).toBe(1);
     expect(threadEvict.deletedLegacyHtmlKeys).toBe(4);
-    for (const id of ['msg_from_detail_obj', 'msg_from_detail_str', 'msg_from_summary', 'msg_from_search']) {
+    for (const id of [
+      'msg_from_detail_obj',
+      'msg_from_detail_str',
+      'msg_from_summary',
+      'msg_from_search',
+    ]) {
       expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', id))).toBeNull();
     }
 
@@ -408,12 +431,17 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
         detail: { id: 'thr_conv_only', messages: [{ id: 'msg_conv_detail' }] },
       },
     ]);
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_conv_detail'), makeSafeHtml('msg_conv_detail'));
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_conv_detail'),
+      makeSafeHtml('msg_conv_detail'),
+    );
     const convEvict = await writer.evictConversations(['thr_conv_only']);
     expect(convEvict.ok).toBe(true);
     expect(convEvict.deletedConversations).toBe(1);
     expect(convEvict.deletedLegacyHtmlKeys).toBe(1);
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_conv_detail'))).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_conv_detail')),
+    ).toBeNull();
 
     // D. `evictByAccount` collects across all three sources and fences only accountId
     await writer.upsertConversations([
@@ -442,8 +470,14 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
         ],
       );
     });
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_acc_detail'), makeSafeHtml('msg_acc_detail'));
-    await harness.cache.setValue(mailHtmlCacheKey('default', 'msg_acc_search'), makeSafeHtml('msg_acc_search'));
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_acc_detail'),
+      makeSafeHtml('msg_acc_detail'),
+    );
+    await harness.cache.setValue(
+      mailHtmlCacheKey('default', 'msg_acc_search'),
+      makeSafeHtml('msg_acc_search'),
+    );
 
     const accEvict = await writer.evictByAccount('acc_wipe', { fence: true });
     expect(accEvict.ok).toBe(true);
@@ -452,7 +486,9 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     expect(accEvict.deletedLegacyHtmlKeys).toBe(2);
     // Only the account ID was fenced (no per-message fence explosion).
     expect(harness.core.fences.sizeForApp('mail')).toBe(1);
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_acc_detail'))).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_acc_detail')),
+    ).toBeNull();
     expect(await harness.cache.getValue(mailHtmlCacheKey('default', 'msg_acc_search'))).toBeNull();
   });
 
@@ -588,10 +624,17 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     const htmlRace = await writer.saveSafeHtml(
       'msg_in_deleted_folder',
       makeSafeHtml('msg_in_deleted_folder'),
-      { writeToken: racingToken, folderId: 'fld_deleted', threadId: 'thr_race_multi', accountId: 'acc_1' },
+      {
+        writeToken: racingToken,
+        folderId: 'fld_deleted',
+        threadId: 'thr_race_multi',
+        accountId: 'acc_1',
+      },
     );
     expect(htmlRace).toMatchObject({ ok: true, saved: false, rejectedReason: 'fenced' });
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_in_deleted_folder'))).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_in_deleted_folder')),
+    ).toBeNull();
   });
 
   // ---------------------------------------------------------------------------
@@ -751,7 +794,12 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     // `reconcileFolderLinks` uses inclusive `>=`: removes `thr_exact_boundary` AND `thr_newer_multi`
     // from `fld_inbox`, preserves `thr_older`, NEVER deletes `mail_cached_conversations` itself.
     const folderRec = await writer.reconcileFolderLinks('fld_inbox', [], { minLatestAtMs: t2 });
-    expect(folderRec).toMatchObject({ ok: true, removedLinks: 2, skippedFenced: false, skippedStale: false });
+    expect(folderRec).toMatchObject({
+      ok: true,
+      removedLinks: 2,
+      skippedFenced: false,
+      skippedStale: false,
+    });
 
     const inboxLinks = await harness.cache.withDatabase((db) =>
       db.getAll<{ readonly thread_id: string }>(
@@ -768,17 +816,25 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
         readonly thread_id: string;
         readonly primary_folder_id: string;
         readonly folder_ids_json: string;
-      }>('SELECT thread_id, primary_folder_id, folder_ids_json FROM mail_cached_conversations ORDER BY thread_id ASC'),
+      }>(
+        'SELECT thread_id, primary_folder_id, folder_ids_json FROM mail_cached_conversations ORDER BY thread_id ASC',
+      ),
     );
     expect(convRows).toEqual([
       { thread_id: 'thr_exact_boundary', primary_folder_id: '', folder_ids_json: '[]' },
-      { thread_id: 'thr_newer_multi', primary_folder_id: 'fld_archive', folder_ids_json: '["fld_archive"]' },
+      {
+        thread_id: 'thr_newer_multi',
+        primary_folder_id: 'fld_archive',
+        folder_ids_json: '["fld_archive"]',
+      },
       { thread_id: 'thr_older', primary_folder_id: 'fld_inbox', folder_ids_json: '["fld_inbox"]' },
     ]);
 
     // `reconcileConversationViewLinks` uses strict `>`: keeps `thr_exact_boundary` (=== t2) and `thr_older` (< t2),
     // removes ONLY `thr_newer_multi` (> t2).
-    const convViewRec = await writer.reconcileConversationViewLinks('vip', [], { minLatestAtMs: t2 });
+    const convViewRec = await writer.reconcileConversationViewLinks('vip', [], {
+      minLatestAtMs: t2,
+    });
     expect(convViewRec).toMatchObject({ ok: true, removedLinks: 1 });
     const remainingConvViews = await harness.cache.withDatabase((db) =>
       db.getAll<{ readonly thread_id: string }>(
@@ -791,9 +847,30 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     // `reconcileMessageViewLinks` also uses strict `>`: keeps `msg_exact` (=== t2) and `msg_older` (< t2),
     // removes ONLY `msg_newer` (> t2).
     await writer.upsertMessages([
-      { messageId: 'msg_older', threadId: 'thr_older', accountId: 'acc_1', folderId: 'fld_inbox', dateMs: t1, viewIds: ['vip'] },
-      { messageId: 'msg_exact', threadId: 'thr_exact_boundary', accountId: 'acc_1', folderId: 'fld_inbox', dateMs: t2, viewIds: ['vip'] },
-      { messageId: 'msg_newer', threadId: 'thr_newer_multi', accountId: 'acc_1', folderId: 'fld_archive', dateMs: t3, viewIds: ['vip'] },
+      {
+        messageId: 'msg_older',
+        threadId: 'thr_older',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateMs: t1,
+        viewIds: ['vip'],
+      },
+      {
+        messageId: 'msg_exact',
+        threadId: 'thr_exact_boundary',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateMs: t2,
+        viewIds: ['vip'],
+      },
+      {
+        messageId: 'msg_newer',
+        threadId: 'thr_newer_multi',
+        accountId: 'acc_1',
+        folderId: 'fld_archive',
+        dateMs: t3,
+        viewIds: ['vip'],
+      },
     ]);
     const msgViewRec = await writer.reconcileMessageViewLinks('vip', [], { minDateMs: t2 });
     expect(msgViewRec).toMatchObject({ ok: true, removedLinks: 1 });
@@ -817,7 +894,10 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
         folderIds: ['fld_target'],
         latestAt: '2026-12-20T10:00:00.000Z',
         viewIds: ['vip'],
-        detail: { id: 'thr_single', messages: [{ id: 'msg_single_orphan', folder_id: 'fld_target' }] },
+        detail: {
+          id: 'thr_single',
+          messages: [{ id: 'msg_single_orphan', folder_id: 'fld_target' }],
+        },
       },
       {
         threadId: 'thr_multi',
@@ -853,9 +933,18 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
         viewIds: ['vip'],
       },
     ]);
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_single_orphan'), makeSafeHtml('msg_single_orphan'));
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_multi_target_orphan'), makeSafeHtml('msg_multi_target_orphan'));
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_multi_keep_orphan'), makeSafeHtml('msg_multi_keep_orphan'));
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_single_orphan'),
+      makeSafeHtml('msg_single_orphan'),
+    );
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_multi_target_orphan'),
+      makeSafeHtml('msg_multi_target_orphan'),
+    );
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_multi_keep_orphan'),
+      makeSafeHtml('msg_multi_keep_orphan'),
+    );
 
     const res = await writer.evictByFolder('fld_target');
     expect(res).toMatchObject({
@@ -869,20 +958,26 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     });
 
     const convs = await harness.cache.withDatabase((db) =>
-      db.getAll<{ readonly thread_id: string; readonly primary_folder_id: string; readonly folder_ids_json: string }>(
-        'SELECT thread_id, primary_folder_id, folder_ids_json FROM mail_cached_conversations',
-      ),
+      db.getAll<{
+        readonly thread_id: string;
+        readonly primary_folder_id: string;
+        readonly folder_ids_json: string;
+      }>('SELECT thread_id, primary_folder_id, folder_ids_json FROM mail_cached_conversations'),
     );
     expect(convs).toEqual([
       { thread_id: 'thr_multi', primary_folder_id: 'fld_keep', folder_ids_json: '["fld_keep"]' },
     ]);
 
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_single_orphan'))).toBeNull();
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_multi_target_orphan'))).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_single_orphan')),
+    ).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_multi_target_orphan')),
+    ).toBeNull();
     // Surviving folder's orphan legacy HTML is untouched!
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_multi_keep_orphan'))).toEqual(
-      makeSafeHtml('msg_multi_keep_orphan'),
-    );
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_multi_keep_orphan')),
+    ).toEqual(makeSafeHtml('msg_multi_keep_orphan'));
   });
 
   // ---------------------------------------------------------------------------
@@ -926,10 +1021,35 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       },
     ]);
     await writer.upsertMessages([
-      { messageId: 'msg_zero_ts', threadId: 'thr_zero_ts', accountId: 'acc_1', folderId: 'fld_inbox', dateMs: 0 },
-      { messageId: 'msg_old', threadId: 'thr_old', accountId: 'acc_1', folderId: 'fld_inbox', dateMs: oldMs, viewIds: ['vip'] },
-      { messageId: 'msg_exact_cutoff', threadId: 'thr_exact_cutoff', accountId: 'acc_1', folderId: 'fld_inbox', dateMs: cutoffMs },
-      { messageId: 'msg_recent', threadId: 'thr_recent', accountId: 'acc_1', folderId: 'fld_inbox', dateMs: recentMs },
+      {
+        messageId: 'msg_zero_ts',
+        threadId: 'thr_zero_ts',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateMs: 0,
+      },
+      {
+        messageId: 'msg_old',
+        threadId: 'thr_old',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateMs: oldMs,
+        viewIds: ['vip'],
+      },
+      {
+        messageId: 'msg_exact_cutoff',
+        threadId: 'thr_exact_cutoff',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateMs: cutoffMs,
+      },
+      {
+        messageId: 'msg_recent',
+        threadId: 'thr_recent',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateMs: recentMs,
+      },
     ]);
 
     // Seed legacy cache_values rows for `full`-prune orphan sweep testing:
@@ -1006,12 +1126,36 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       'msg_zero_ts',
     ]);
 
+    // View join-table rows for pruned conversations/messages cascade cleanly without orphans.
+    const remainingConvViews = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly thread_id: string }>(
+        'SELECT thread_id FROM mail_cached_conversation_views ORDER BY thread_id ASC',
+      ),
+    );
+    expect(remainingConvViews.map((r) => r.thread_id)).toEqual(['thr_zero_ts']);
+    const remainingMsgViews = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly message_id: string }>(
+        'SELECT message_id FROM mail_cached_message_views ORDER BY message_id ASC',
+      ),
+    );
+    expect(remainingMsgViews).toEqual([]);
+
     // Orphan legacy HTML sweep assertions:
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_old_detail_only'))).toBeNull();
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_unlinked_old_orphan'))).toBeNull();
-    expect(await harness.cache.getValue(mailHtmlCacheKey('default', 'msg_default_old_orphan'))).toBeNull();
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_unlinked_recent_orphan'))).not.toBeNull();
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_recent'))).not.toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_old_detail_only')),
+    ).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_unlinked_old_orphan')),
+    ).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('default', 'msg_default_old_orphan')),
+    ).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_unlinked_recent_orphan')),
+    ).not.toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_recent')),
+    ).not.toBeNull();
     expect(await harness.cache.getValue(MAIL_CACHED_ACCOUNTS_KEY)).not.toBeNull();
 
     // Pruned IDs were NEVER fenced (and never blocked by writeEpoch), so older mail
@@ -1029,7 +1173,12 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       ],
       { writeToken: prePruneToken },
     );
-    expect(reload).toMatchObject({ ok: true, writtenCount: 1, skippedFencedCount: 0, skippedStaleCount: 0 });
+    expect(reload).toMatchObject({
+      ok: true,
+      writtenCount: 1,
+      skippedFencedCount: 0,
+      skippedStaleCount: 0,
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -1055,7 +1204,11 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       ],
       { expectedGeneration: staleGen, writeToken: token },
     );
-    expect(convRes).toMatchObject({ ok: false, writtenCount: 0, stoppedReason: 'stale_generation' });
+    expect(convRes).toMatchObject({
+      ok: false,
+      writtenCount: 0,
+      stoppedReason: 'stale_generation',
+    });
 
     const msgRes = await writer.upsertMessages(
       [
@@ -1086,7 +1239,9 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       metadata: 0,
     });
     const convCount = await harness.cache.withDatabase((db) =>
-      db.getFirst<{ readonly count: number }>('SELECT COUNT(*) AS count FROM mail_cached_conversations'),
+      db.getFirst<{ readonly count: number }>(
+        'SELECT COUNT(*) AS count FROM mail_cached_conversations',
+      ),
     );
     expect(convCount?.count).toBe(0);
   });
@@ -1147,14 +1302,22 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     const tOlderHtml = harness.core.fences.captureFetchToken();
     const tNewerHtml = harness.core.fences.captureFetchToken();
     expect(
-      await writer.saveSafeHtml('msg_parallel_b', makeSafeHtml('msg_parallel_b', '<p>Newer B</p>'), {
-        writeToken: tNewerHtml,
-      }),
+      await writer.saveSafeHtml(
+        'msg_parallel_b',
+        makeSafeHtml('msg_parallel_b', '<p>Newer B</p>'),
+        {
+          writeToken: tNewerHtml,
+        },
+      ),
     ).toMatchObject({ ok: true, saved: true, location: 'indexed' });
     expect(
-      await writer.saveSafeHtml('msg_parallel_b', makeSafeHtml('msg_parallel_b', '<p>Stale B</p>'), {
-        writeToken: tOlderHtml,
-      }),
+      await writer.saveSafeHtml(
+        'msg_parallel_b',
+        makeSafeHtml('msg_parallel_b', '<p>Stale B</p>'),
+        {
+          writeToken: tOlderHtml,
+        },
+      ),
     ).toMatchObject({ ok: true, saved: false, rejectedReason: 'stale_epoch' });
 
     const rowB = await harness.cache.withDatabase((db) =>
@@ -1238,7 +1401,10 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     expect(statelessFail).toMatchObject({ ok: false, saved: false, stoppedReason: 'disk_full' });
     expect(harness.diskFullErrors.length).toBeGreaterThanOrEqual(1);
 
-    const statelessRecover = await writer.saveSafeHtml('msg_stateless', makeSafeHtml('msg_stateless'));
+    const statelessRecover = await writer.saveSafeHtml(
+      'msg_stateless',
+      makeSafeHtml('msg_stateless'),
+    );
     expect(statelessRecover).toMatchObject({ ok: true, saved: true, location: 'legacy' });
 
     // Resetting the per-run guard allows the remaining chunks to commit cleanly.
@@ -1254,7 +1420,9 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       stoppedReason: null,
     });
     const totalCount = await harness.cache.withDatabase((db) =>
-      db.getFirst<{ readonly count: number }>('SELECT COUNT(*) AS count FROM mail_cached_conversations'),
+      db.getFirst<{ readonly count: number }>(
+        'SELECT COUNT(*) AS count FROM mail_cached_conversations',
+      ),
     );
     expect(totalCount?.count).toBe(6);
   });
@@ -1467,8 +1635,14 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
         ],
       );
     });
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_in_target'), makeSafeHtml('msg_in_target'));
-    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_in_keep'), makeSafeHtml('msg_in_keep'));
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_in_target'),
+      makeSafeHtml('msg_in_target'),
+    );
+    await harness.cache.setValue(
+      mailHtmlCacheKey('usr_alice', 'msg_in_keep'),
+      makeSafeHtml('msg_in_keep'),
+    );
 
     const res = await writer.evictByFolder('fld_target');
     expect(res.ok).toBe(true);
@@ -1604,7 +1778,9 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       saved: false,
       rejectedReason: 'stale_epoch',
     });
-    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_orphan_race'))).toBeNull();
+    expect(
+      await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_orphan_race')),
+    ).toBeNull();
 
     // 2. Partial-update preservation on `upsertMessages` + `mergeViewIds: true` timestamp sync.
     const tOldIso = '2026-12-20T10:00:00.000Z';

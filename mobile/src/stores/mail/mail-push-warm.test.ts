@@ -310,7 +310,10 @@ describe('stores.mail warmNewMailPush (#1787)', () => {
         if (route === '/api/v1/mail/messages/{id}/html') {
           return {
             response: jsonResponse({}, { seq: 104 }),
-            data: makeSafeHtmlPayload('msg_push_1', '<p>Flight leaves at <strong>9am</strong>.</p>'),
+            data: makeSafeHtmlPayload(
+              'msg_push_1',
+              '<p>Flight leaves at <strong>9am</strong>.</p>',
+            ),
           };
         }
         if (route === '/api/v1/mail/conversations/{id}') {

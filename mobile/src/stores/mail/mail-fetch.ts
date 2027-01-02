@@ -1241,7 +1241,11 @@ async function runMailListPersistenceInScope(
           const committed = pendingSearch;
           pendingSearch = null;
           if (committed && committed.committedMessageIds.length > 0) {
-            recordMailSearchItemsCommitted(deps.writeEpoch, committed.committedMessageIds, writeToken);
+            recordMailSearchItemsCommitted(
+              deps.writeEpoch,
+              committed.committedMessageIds,
+              writeToken,
+            );
           }
         },
       });
@@ -1371,7 +1375,11 @@ async function runMailListPersistenceInScope(
           const committed = pendingSearch;
           pendingSearch = null;
           if (committed && committed.committedMessageIds.length > 0) {
-            recordMailSearchItemsCommitted(deps.writeEpoch, committed.committedMessageIds, writeToken);
+            recordMailSearchItemsCommitted(
+              deps.writeEpoch,
+              committed.committedMessageIds,
+              writeToken,
+            );
           }
         },
       });
@@ -1511,7 +1519,13 @@ export async function fetchMailListPage(
 
         if (!res.response.ok || !res.data) {
           if (res.response.status === 404) {
-            await clearMailViewLinksOn404(deps, selection.id, writeToken, expectedGeneration, options);
+            await clearMailViewLinksOn404(
+              deps,
+              selection.id,
+              writeToken,
+              expectedGeneration,
+              options,
+            );
           } else if (res.response.status >= 500) {
             const cachedPage = await readOfflineFallback().catch(() => null);
             if (cachedPage && cachedPage.items.length > 0) {
@@ -1592,7 +1606,13 @@ export async function fetchMailListPage(
 
       if (!res.response.ok || !res.data) {
         if (res.response.status === 404) {
-          await clearMailViewLinksOn404(deps, selection.id, writeToken, expectedGeneration, options);
+          await clearMailViewLinksOn404(
+            deps,
+            selection.id,
+            writeToken,
+            expectedGeneration,
+            options,
+          );
         } else if (res.response.status >= 500) {
           const cachedPage = await readOfflineFallback().catch(() => null);
           if (cachedPage && cachedPage.items.length > 0) {
@@ -1860,9 +1880,7 @@ async function persistMailConversationInStore(
   const convMsgs = conv.messages ?? [];
   const folderIds = Array.from(
     new Set(
-      convMsgs
-        .map((m) => m.folder_id)
-        .filter((fid): fid is string => Boolean(fid && fid.trim())),
+      convMsgs.map((m) => m.folder_id).filter((fid): fid is string => Boolean(fid && fid.trim())),
     ),
   );
   const newestMsg = convMsgs[0];
@@ -1890,11 +1908,7 @@ async function persistMailConversationInStore(
   };
 
   const msgInputs: MailCachedMessageInput[] = convMsgs.map((msg) => {
-    const msgViewIds = Array.isArray(msg.views)
-      ? msg.views
-      : hasMailViewSummaries
-        ? []
-        : undefined;
+    const msgViewIds = Array.isArray(msg.views) ? msg.views : hasMailViewSummaries ? [] : undefined;
     return {
       messageId: msg.id,
       threadId: msg.thread_id || targetThreadId,
@@ -1931,7 +1945,9 @@ async function persistMailConversationInStore(
           await tx.run('DELETE FROM mail_cached_conversation_views WHERE thread_id = ?', [
             cleanThreadId,
           ]);
-          await tx.run('DELETE FROM mail_cached_conversations WHERE thread_id = ?', [cleanThreadId]);
+          await tx.run('DELETE FROM mail_cached_conversations WHERE thread_id = ?', [
+            cleanThreadId,
+          ]);
           await tx.run("DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?", [
             cleanThreadId,
           ]);
@@ -2119,12 +2135,17 @@ export async function fetchMailConversation(
 
         let cacheWrite = makeEmptyCacheWrite('none');
         if (trashConversation && options.persist !== false) {
-          cacheWrite = await persistMailConversationInStore(deps, trashConversation, cleanThreadId, {
-            writeToken,
-            expectedGeneration,
-            hasMailViewSummaries,
-            options,
-          });
+          cacheWrite = await persistMailConversationInStore(
+            deps,
+            trashConversation,
+            cleanThreadId,
+            {
+              writeToken,
+              expectedGeneration,
+              hasMailViewSummaries,
+              options,
+            },
+          );
         } else if (
           confirmedPermanentlyDeleted &&
           !deps.writeEpoch.isThreadStale(cleanThreadId, writeToken)
@@ -2437,7 +2458,9 @@ export async function fetchMailMessageDetail(
       }
 
       if (res.response.status >= 500) {
-        const cached = await readMailMessageDetail(deps.core.cache, cleanMessageId).catch(() => null);
+        const cached = await readMailMessageDetail(deps.core.cache, cleanMessageId).catch(
+          () => null,
+        );
         return {
           message: cached,
           latestSeq: null,
@@ -2676,11 +2699,7 @@ export async function fetchMailMessageHtml(
 
       const observingFetch: typeof fetch = async (input, init) => {
         const rawUrl =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : input.url;
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         const isHtmlEndpoint = isMessageHtmlEndpointUrl(rawUrl, cleanMessageId);
         let response: Response;
         try {
@@ -2792,10 +2811,7 @@ export async function fetchMailMessageHtml(
     }
 
     if (!res.response.ok || !res.data) {
-      throw await toMailRequestError(
-        res,
-        `Failed to fetch message HTML (${res.response.status}).`,
-      );
+      throw await toMailRequestError(res, `Failed to fetch message HTML (${res.response.status}).`);
     }
 
     const rawDoc = res.data as unknown as MailMessageHtmlResource;

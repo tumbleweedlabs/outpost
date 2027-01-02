@@ -177,7 +177,10 @@ async function patchStaleThreadDetailAfterMessageDeleteTx(
   };
   const existingDetailCount = extractFiniteNumber(parsedDetail, 'message_count');
   if (existingDetailCount !== null) {
-    nextDetail.message_count = Math.max(filteredMessages.length, Math.floor(existingDetailCount) - 1);
+    nextDetail.message_count = Math.max(
+      filteredMessages.length,
+      Math.floor(existingDetailCount) - 1,
+    );
   }
 
   await tx.run(
@@ -438,7 +441,10 @@ async function patchSurvivingFolderConversationsTx(
 
     let nextSummaryJson = row.summary_json;
     const parsedSummary = safeJsonParse<unknown>(row.summary_json);
-    if (isPlainRecord(parsedSummary) && extractFiniteNumber(parsedSummary, 'message_count') !== null) {
+    if (
+      isPlainRecord(parsedSummary) &&
+      extractFiniteNumber(parsedSummary, 'message_count') !== null
+    ) {
       nextSummaryJson = JSON.stringify({
         ...parsedSummary,
         message_count: filteredMessages.length,
@@ -767,12 +773,7 @@ export async function reconcileMailSyncChangeInTx(
     });
 
     if (evicted.survivingThreadIds.length > 0) {
-      await patchSurvivingFolderConversationsTx(
-        tx,
-        evicted.survivingThreadIds,
-        resourceId,
-        nowIso,
-      );
+      await patchSurvivingFolderConversationsTx(tx, evicted.survivingThreadIds, resourceId, nowIso);
     }
 
     const survivingSet = new Set<string>(evicted.survivingThreadIds);

@@ -366,9 +366,7 @@ async function resolveMailPreferences(
       : null;
     try {
       const prefsPromise = deps.getPreferences().catch(() => null);
-      prefs = abortPromise
-        ? await Promise.race([prefsPromise, abortPromise])
-        : await prefsPromise;
+      prefs = abortPromise ? await Promise.race([prefsPromise, abortPromise]) : await prefsPromise;
     } finally {
       if (signal && onAbort) {
         signal.removeEventListener('abort', onAbort);
@@ -474,7 +472,10 @@ function isConversationCacheUpToDate(
     return false;
   }
   if (detailMsgs.length > 0) {
-    if (typeof summary.is_read === 'boolean' && summary.is_read !== detailMsgs.every((m) => m.is_read)) {
+    if (
+      typeof summary.is_read === 'boolean' &&
+      summary.is_read !== detailMsgs.every((m) => m.is_read)
+    ) {
       return false;
     }
     if (
@@ -487,9 +488,10 @@ function isConversationCacheUpToDate(
   return true;
 }
 
-function findNewestConversationTimestamp(
-  messages: readonly MailConversationMessage[],
-): { readonly iso: string; readonly ms: number } {
+function findNewestConversationTimestamp(messages: readonly MailConversationMessage[]): {
+  readonly iso: string;
+  readonly ms: number;
+} {
   let bestIso = '';
   let bestMs = 0;
   for (const msg of messages) {
@@ -701,8 +703,8 @@ export async function prefetchMailBackground(
     const etagChanged = Boolean(knownEtag && existingEtag && knownEtag !== existingEtag);
     const flagsChanged = Boolean(
       existing?.detail &&
-        ((knownMeta.isRead !== undefined && existing.detail.is_read !== knownMeta.isRead) ||
-          (knownMeta.isFlagged !== undefined && existing.detail.is_flagged !== knownMeta.isFlagged)),
+      ((knownMeta.isRead !== undefined && existing.detail.is_read !== knownMeta.isRead) ||
+        (knownMeta.isFlagged !== undefined && existing.detail.is_flagged !== knownMeta.isFlagged)),
     );
     const needsDetail =
       Boolean(knownMeta.forceRefresh) || !existing?.detail || etagChanged || flagsChanged;
@@ -1042,8 +1044,7 @@ export async function prefetchMailBackground(
             ...(effectiveLatestAt !== undefined ? { latestAt: effectiveLatestAt } : {}),
             ...(effectiveLatestAtMs !== undefined ? { latestAtMs: effectiveLatestAtMs } : {}),
             isRead: convMessages.length > 0 ? convMessages.every((m) => m.is_read) : undefined,
-            isFlagged:
-              convMessages.length > 0 ? convMessages.some((m) => m.is_flagged) : undefined,
+            isFlagged: convMessages.length > 0 ? convMessages.some((m) => m.is_flagged) : undefined,
             detail: conv,
           },
         ],
@@ -2260,10 +2261,7 @@ export async function prefetchMailBackground(
         }
         remaining = false;
         for (let q = 0; q < shortHydrationQueues.length; q += 1) {
-          if (
-            shouldStop() ||
-            shortHydratedThreadsCount >= SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT
-          ) {
+          if (shouldStop() || shortHydratedThreadsCount >= SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT) {
             break;
           }
           const queue = shortHydrationQueues[q]!;
