@@ -103,6 +103,12 @@ export interface StoreSyncReconcileDelegateResult {
   readonly recentItemsRemoved?: number;
   /** Multi-message Mail threads that still have remaining messages and should be refetched. */
   readonly mailAffectedThreadIds?: readonly string[];
+  /**
+   * Mail threads completely evicted during this change (e.g. final message delete,
+   * folder delete, or account delete), subtracted from the batch's final
+   * `mailAffectedThreadIds` across chunks.
+   */
+  readonly mailEvictedThreadIds?: readonly string[];
 }
 
 /**
@@ -287,6 +293,7 @@ interface ChunkTotals {
   driveEvicted: number;
   recentItemsRemoved: number;
   readonly mailAffectedThreadIds: string[];
+  readonly mailEvictedThreadIds: string[];
 }
 
 function createEmptyChunkTotals(): ChunkTotals {
@@ -299,6 +306,7 @@ function createEmptyChunkTotals(): ChunkTotals {
     driveEvicted: 0,
     recentItemsRemoved: 0,
     mailAffectedThreadIds: [],
+    mailEvictedThreadIds: [],
   };
 }
 
@@ -1361,10 +1369,18 @@ function buildReconcileResult(params: {
   readonly deletedMailThreadIds?: ReadonlySet<string>;
 }): ReconcileSyncChangesResult {
   const dedupedAffected = dedupeNonEmptyStrings(params.totals.mailAffectedThreadIds);
-  const mailAffectedThreadIds =
-    params.deletedMailThreadIds && params.deletedMailThreadIds.size > 0
-      ? dedupedAffected.filter((threadId) => !params.deletedMailThreadIds!.has(threadId))
-      : dedupedAffected;
+  let mailAffectedThreadIds = dedupedAffected;
+  if (
+    dedupedAffected.length > 0 &&
+    ((params.deletedMailThreadIds && params.deletedMailThreadIds.size > 0) ||
+      params.totals.mailEvictedThreadIds.length > 0)
+  ) {
+    const excluded = new Set<string>(params.deletedMailThreadIds ?? []);
+    for (const threadId of dedupeNonEmptyStrings(params.totals.mailEvictedThreadIds)) {
+      excluded.add(threadId);
+    }
+    mailAffectedThreadIds = dedupedAffected.filter((threadId) => !excluded.has(threadId));
+  }
   return {
     ok: params.ok,
     skipped: params.skipped,
@@ -1437,6 +1453,7 @@ function addDelegateResultToChunkTotals(
   pillar: StoreAppId,
   totals: ChunkTotals,
   res: StoreSyncReconcileDelegateResult | void,
+  hasLaterLiveUpsert?: (app: StoreAppId, entityId: string) => boolean,
 ): void {
   if (!res) {
     return;
@@ -1462,6 +1479,14 @@ function addDelegateResultToChunkTotals(
   if (res.mailAffectedThreadIds && res.mailAffectedThreadIds.length > 0) {
     for (const threadId of res.mailAffectedThreadIds) {
       totals.mailAffectedThreadIds.push(threadId);
+    }
+  }
+  if (res.mailEvictedThreadIds && res.mailEvictedThreadIds.length > 0) {
+    for (const rawThreadId of res.mailEvictedThreadIds) {
+      const threadId = rawThreadId.trim();
+      if (threadId && !hasLaterLiveUpsert?.('mail', threadId)) {
+        totals.mailEvictedThreadIds.push(threadId);
+      }
     }
   }
 }
@@ -2186,7 +2211,12 @@ export function createSyncReconcileCoordinator(
                     onChunkCommitted: registerChunkCommitted,
                   };
                   const delegateRes = await storeDelegate(change, delegateContext);
-                  addDelegateResultToChunkTotals(pillar, chunkTotals, delegateRes);
+                  addDelegateResultToChunkTotals(
+                    pillar,
+                    chunkTotals,
+                    delegateRes,
+                    hasLaterLiveUpsert,
+                  );
                 } else {
                   await applyBuiltInChangeInTx(
                     tx,
@@ -2269,6 +2299,9 @@ export function createSyncReconcileCoordinator(
           totals.recentItemsRemoved += delta.recentItemsRemoved;
           for (const threadId of delta.mailAffectedThreadIds) {
             totals.mailAffectedThreadIds.push(threadId);
+          }
+          for (const threadId of delta.mailEvictedThreadIds) {
+            totals.mailEvictedThreadIds.push(threadId);
           }
         }
 
