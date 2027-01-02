@@ -48,7 +48,10 @@ import {
   clearRebuildableCache,
   formatStorageBytes,
 } from '../../src/screens/settings/storage-service';
-import { DEFAULT_APP_PREFERENCES } from '../../src/core/runtime/app-stores';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
 import {
   attachQueryCachePersistence,
   createDiskFullGuard,
@@ -572,6 +575,7 @@ describe('Mobile settings, full wipe, and crash recovery against live TLS Outpos
         signOut: async () => undefined,
       };
 
+      const storeTeardowns = new Set<SessionTeardownCallback>();
       const stores = createMobileAppStores({
         scope: {
           instanceUrl: server.baseUrl,
@@ -590,7 +594,12 @@ describe('Mobile settings, full wipe, and crash recovery against live TLS Outpos
         },
         createDiskFullGuard: (opts) => createDiskFullGuard(opts),
         getPreferences: async () => DEFAULT_APP_PREFERENCES,
-        registerSessionTeardown: () => () => undefined,
+        registerSessionTeardown: (fn) => {
+          storeTeardowns.add(fn);
+          return () => {
+            storeTeardowns.delete(fn);
+          };
+        },
       });
 
       const engine = createMobileSyncEngine({
@@ -715,6 +724,9 @@ describe('Mobile settings, full wipe, and crash recovery against live TLS Outpos
         assert.equal(lifecycleState, 'foreground');
       } finally {
         engine.stop();
+        for (const teardown of [...storeTeardowns]) {
+          await Promise.resolve(teardown()).catch(() => undefined);
+        }
         await storage.close();
       }
     } finally {

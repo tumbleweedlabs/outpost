@@ -489,7 +489,9 @@ export interface CreateMailCacheInvalidationRegistryOptions {
    * Inside `invalidateQueriesForChanges`, `stores.reconcileSyncChanges` runs
    * once for the batch and delivers `mailAffectedThreadIds` via the batch
    * consumer before quiet Mail refresh runs. Direct calls to the `mail`
-   * invalidator outside a batch reconcile through `stores` as well.
+   * invalidator outside an active batch run best-effort reconciliation through
+   * `stores` (only when no batch is open, without surfacing `ok`/`skipped`
+   * status—never use direct handler calls to gate sync cursor advancement).
    */
   readonly stores: SyncReconcileStores;
   /**
@@ -523,8 +525,9 @@ function defaultIsMailTabActive(): boolean {
  * Builds a Mail `SyncPillarInvalidationRegistry` that:
  * 1. Preserves default `['mail']` query invalidation,
  * 2. Receives `mailAffectedThreadIds` from `stores.reconcileSyncChanges` into
- *    `pendingThreadIds` before quiet Mail refresh runs (reconciling through
- *    `stores` directly if the `mail` handler is ever invoked outside a batch), and
+ *    `pendingThreadIds` before quiet Mail refresh runs (falling back to
+ *    best-effort `stores` reconciliation only when the `mail` handler is
+ *    invoked directly with no batch open; never used to advance a sync cursor), and
  * 3. Coalesces Mail deltas arriving while Mail is inactive into at most one active
  *    plus one pending quiet refresh of folders, counts, Inbox, and changed threads/messages (#1322).
  */
@@ -667,9 +670,6 @@ export function createMailCacheInvalidationRegistry(
     pendingRefresh = true;
 
     if (pendingStoreReconcileBatches > 0) {
-      if (pendingReconcileCount === 0 && pendingRefresh && !disposed) {
-        scheduleFlush();
-      }
       return;
     }
 

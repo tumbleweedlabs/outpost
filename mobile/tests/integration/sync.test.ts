@@ -15,7 +15,10 @@ import type {
   RefreshTokenResult,
   TerminalWipeEvent,
 } from '../../src/core/contracts';
-import { DEFAULT_APP_PREFERENCES } from '../../src/core/runtime/app-stores';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
 import { createDiskFullGuard, openMobileStorage, type CacheStore } from '../../src/storage';
 import {
   createNodeSqliteDriver,
@@ -45,7 +48,8 @@ function createStoresForTest(
     },
     fetch: fetchImpl,
   });
-  return createMobileAppStores({
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
     scope: {
       instanceUrl,
       familyId: authSession.state.status === 'signed_in' ? authSession.state.familyId : 'fam_test',
@@ -63,8 +67,22 @@ function createStoresForTest(
     },
     createDiskFullGuard: (opts) => createDiskFullGuard(opts),
     getPreferences: async () => DEFAULT_APP_PREFERENCES,
-    registerSessionTeardown: () => () => undefined,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
   });
+  return {
+    stores,
+    dispose: async () => {
+      for (const fn of [...teardowns]) {
+        await Promise.resolve(fn()).catch(() => undefined);
+      }
+      teardowns.clear();
+    },
+  };
 }
 
 function createManualClock(initialMs = Date.parse('2026-12-19T00:00:00.000Z')) {
@@ -282,10 +300,16 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
         return fetch(input, init);
       };
 
+      const { stores, dispose: disposeStores } = createStoresForTest(
+        server.baseUrl,
+        storage.cache,
+        authStore,
+        observedFetch,
+      );
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
-        stores: createStoresForTest(server.baseUrl, storage.cache, authStore, observedFetch),
+        stores,
         onRebuildCache: () => storage.rebuildCache(),
         queryClient,
         authSession: authStore,
@@ -361,6 +385,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
         assert.equal((await storage.cache.getSyncCursor())?.lastSeq, resumed.cursor);
       } finally {
         engine.stop();
+        await disposeStores();
         await storage.close();
       }
     } finally {
@@ -456,10 +481,16 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       };
 
       const lifecycle = createFakeForegroundSource('foreground');
+      const { stores, dispose: disposeStores } = createStoresForTest(
+        server.baseUrl,
+        storage.cache,
+        authStore,
+        observedFetch,
+      );
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
-        stores: createStoresForTest(server.baseUrl, storage.cache, authStore, observedFetch),
+        stores,
         onRebuildCache: () => storage.rebuildCache(),
         queryClient,
         authSession: authStore,
@@ -492,6 +523,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
         assert.deepEqual(observedStatuses, [410, 200]);
       } finally {
         engine.stop();
+        await disposeStores();
         await storage.close();
       }
     } finally {
@@ -595,10 +627,16 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       };
 
       const lifecycle = createFakeForegroundSource('foreground');
+      const { stores, dispose: disposeStores } = createStoresForTest(
+        server.baseUrl,
+        storage.cache,
+        authStore,
+        observedFetch,
+      );
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
-        stores: createStoresForTest(server.baseUrl, storage.cache, authStore, observedFetch),
+        stores,
         queryClient,
         authSession: authStore,
         foregroundLifecycle: lifecycle.source,
@@ -641,6 +679,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
         assert.equal(await storage.durable.countPendingChanges(), 1);
       } finally {
         engine.stop();
+        await disposeStores();
         await storage.close();
       }
     } finally {
@@ -677,10 +716,15 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       });
 
       const lifecycle = createFakeForegroundSource('foreground');
+      const { stores, dispose: disposeStores } = createStoresForTest(
+        server.baseUrl,
+        storage.cache,
+        authStore,
+      );
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
-        stores: createStoresForTest(server.baseUrl, storage.cache, authStore),
+        stores,
         queryClient,
         authSession: authStore,
         foregroundLifecycle: lifecycle.source,
@@ -714,6 +758,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
         assert.equal(engine.getSnapshot().sseState, 'revoked');
       } finally {
         engine.stop();
+        await disposeStores();
         await storage.close();
       }
     } finally {
@@ -765,10 +810,16 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
         return fetch(input, init);
       };
 
+      const { stores, dispose: disposeStores } = createStoresForTest(
+        server.baseUrl,
+        storage.cache,
+        authStore,
+        gatedFetch,
+      );
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
-        stores: createStoresForTest(server.baseUrl, storage.cache, authStore, gatedFetch),
+        stores,
         queryClient,
         authSession: authStore,
         foregroundLifecycle: lifecycle.source,
@@ -846,6 +897,7 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
         assert.equal(queryClient.getQueryState(['me', 'preferences'])?.isInvalidated, true);
       } finally {
         engine.stop();
+        await disposeStores();
         await storage.close();
       }
     } finally {

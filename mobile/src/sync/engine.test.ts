@@ -10,7 +10,7 @@ import type {
   ForegroundLifecycleSource,
   TerminalWipeEvent,
 } from '../core/contracts';
-import { DEFAULT_APP_PREFERENCES } from '../core/runtime/app-stores';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '../core/runtime/app-stores';
 import { createDiskFullGuard, openMobileStorage, type MobileStorage } from '../storage';
 import {
   createNodeSqliteDriver,
@@ -192,6 +192,19 @@ function waitForSnapshot(
   });
 }
 
+const storeTeardownsByCache = new WeakMap<MobileStorage['cache'], Set<SessionTeardownCallback>>();
+
+async function drainStoreTeardowns(cacheStore: MobileStorage['cache']): Promise<void> {
+  const callbacks = storeTeardownsByCache.get(cacheStore);
+  if (!callbacks) {
+    return;
+  }
+  storeTeardownsByCache.delete(cacheStore);
+  for (const fn of [...callbacks]) {
+    await Promise.resolve(fn()).catch(() => undefined);
+  }
+}
+
 function createTempStorage() {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'outpost-sync-engine-'));
   const driver = createNodeSqliteDriver();
@@ -203,13 +216,22 @@ function createTempStorage() {
   };
 
   return {
-    open: (): Promise<MobileStorage> =>
-      openMobileStorage({
+    open: async (): Promise<MobileStorage> => {
+      const storage = await openMobileStorage({
         roots,
         scope: { instanceUrl: 'https://outpost.example.test', userId: 'usr_1' },
         driver,
         filesystem,
-      }),
+      });
+      const rawClose = storage.close.bind(storage);
+      return {
+        ...storage,
+        close: async () => {
+          await drainStoreTeardowns(storage.cache);
+          await rawClose();
+        },
+      };
+    },
     cleanup: () => {
       rmSync(rootDir, { recursive: true, force: true });
     },
@@ -255,7 +277,17 @@ function createStoresForCache(cacheStore: MobileStorage['cache']) {
     },
     createDiskFullGuard: (opts) => createDiskFullGuard(opts),
     getPreferences: async () => DEFAULT_APP_PREFERENCES,
-    registerSessionTeardown: () => () => undefined,
+    registerSessionTeardown: (fn) => {
+      let callbacks = storeTeardownsByCache.get(cacheStore);
+      if (!callbacks) {
+        callbacks = new Set();
+        storeTeardownsByCache.set(cacheStore, callbacks);
+      }
+      callbacks.add(fn);
+      return () => {
+        callbacks.delete(fn);
+      };
+    },
   });
 }
 
