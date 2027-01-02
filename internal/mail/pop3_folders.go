@@ -41,7 +41,14 @@ func (s *Service) createLocalFolder(ctx context.Context, workspaceID, userID str
 			if err != nil {
 				return err
 			}
-			full = parent.ImapName + localFolderDelimiter + name
+			if isInboxName(parent.ImapName) {
+				full = name
+			} else {
+				if (parent.Role != "" && parent.Role != RoleInbox) || (parent.DetectedRole != "" && parent.DetectedRole != RoleInbox) {
+					return ErrFolderProtected
+				}
+				full = parent.ImapName + localFolderDelimiter + name
+			}
 		}
 		if isInboxName(full) {
 			return ErrFolderExists
@@ -116,7 +123,7 @@ func (s *Service) updateLocalFolder(ctx context.Context, workspaceID string, acc
 			destPtr = &dest
 		}
 		oldName := folder.ImapName
-		newFull, newDelim, err := computeFolderTargetPath(folder, destPtr, p, folders, nil, true)
+		newFull, newDelim, err := computeFolderTargetPath(folder, destPtr, p, folders, nil, true, false)
 		if err != nil {
 			return err
 		}

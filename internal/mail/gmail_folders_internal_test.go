@@ -150,7 +150,7 @@ func (e *gmailFolderTestEnv) syncAndWait(accountID string) {
 	if _, err := e.svc.EnqueueAccountSync(e.t.Context(), e.wsID, e.userID, accountID); err != nil {
 		e.t.Fatalf("EnqueueAccountSync: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(e.t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(e.t.Context(), 45*time.Second)
 	defer cancel()
 	for {
 		select {

@@ -113,7 +113,7 @@ func isGmailRootContainer(imapName string) bool {
 }
 
 // isGmailSystemPath reports whether imapName is Gmail's "[Gmail]" / "[Google Mail]"
-// container or sits directly beneath it.
+// container or sits anywhere beneath it.
 func isGmailSystemPath(imapName, delimiter string) bool {
 	if isGmailRootContainer(imapName) {
 		return true

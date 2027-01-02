@@ -248,11 +248,12 @@ function MoveCustomFolderDialog({
 
   const activeDest = activeIndex >= 0 ? destinations[activeIndex] : undefined;
   const optionID = (dest: FolderReparentDestination) => `${listID}-${dest.key}`;
+  const activeOptionID = activeDest ? optionID(activeDest) : null;
 
   useEffect(() => {
-    if (!activeDest) return;
-    document.getElementById(optionID(activeDest))?.scrollIntoView({ block: 'nearest' });
-  });
+    if (!activeOptionID) return;
+    document.getElementById(activeOptionID)?.scrollIntoView({ block: 'nearest' });
+  }, [activeOptionID]);
 
   function choose(dest: FolderReparentDestination) {
     if (move.isPending) return;
@@ -281,10 +282,10 @@ function MoveCustomFolderDialog({
       event.preventDefault();
       const prev = destinations[Math.max(activeIndex - 1, 0)];
       if (prev) setActiveKey(prev.key);
-    } else if (event.key === 'Home') {
+    } else if (event.key === 'Home' && event.ctrlKey) {
       event.preventDefault();
       if (destinations[0]) setActiveKey(destinations[0].key);
-    } else if (event.key === 'End') {
+    } else if (event.key === 'End' && event.ctrlKey) {
       event.preventDefault();
       const last = destinations[destinations.length - 1];
       if (last) setActiveKey(last.key);

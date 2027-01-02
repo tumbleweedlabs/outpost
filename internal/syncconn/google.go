@@ -551,6 +551,21 @@ func applyGoogleContacts(ctx context.Context, q *sqlcgen.Queries, collectionID s
 	return nil
 }
 
+func classifyGoogleCalendarSyncErr(item, res FetchedCollection, err error) (FetchedCollection, error) {
+	var providerErr googleProviderError
+	switch {
+	case err == nil:
+		return res, nil
+	case errors.Is(err, errGoogleCollectionUnfollowed) || isGoogleConnectionAbort(err):
+		return item, err
+	case errors.As(err, &providerErr):
+		item.Err = providerErr.err
+		return item, nil
+	default:
+		return item, googleInternalError{err: err}
+	}
+}
+
 // syncGoogleCalendar syncs one followed Google Calendar directly in bounded
 // SQLite write batches. When a syncToken is saved, it performs a scoped
 // incremental sync touching only the iCalUIDs in the delta; on an empty token
@@ -571,35 +586,14 @@ func (s *Service) syncGoogleCalendar(
 	}
 	if collection.SyncToken != "" {
 		res, err := s.syncGoogleCalendarIncremental(ctx, fence, client, collection, remote, account, ctag)
-		var providerErr googleProviderError
-		switch {
-		case err == nil:
-			return res, nil
-		case errors.Is(err, providersync.ErrInvalidSyncToken):
-			// Google expired the cursor (410 Gone): fall back to a full
-			// streaming resync.
-		case errors.Is(err, errGoogleCollectionUnfollowed) || isGoogleConnectionAbort(err):
-			return item, err
-		case errors.As(err, &providerErr):
-			item.Err = providerErr.err
-			return item, nil
-		default:
-			return item, googleInternalError{err: err}
+		if !errors.Is(err, providersync.ErrInvalidSyncToken) {
+			return classifyGoogleCalendarSyncErr(item, res, err)
 		}
+		// Google expired the cursor (410 Gone): fall back to a full
+		// streaming resync.
 	}
 	res, err := s.syncGoogleCalendarFull(ctx, fence, client, collection, remote, account, ctag)
-	var providerErr googleProviderError
-	switch {
-	case err == nil:
-		return res, nil
-	case errors.Is(err, errGoogleCollectionUnfollowed) || isGoogleConnectionAbort(err):
-		return item, err
-	case errors.As(err, &providerErr):
-		item.Err = providerErr.err
-		return item, nil
-	default:
-		return item, googleInternalError{err: err}
-	}
+	return classifyGoogleCalendarSyncErr(item, res, err)
 }
 
 func decodeGoogleItemRow(row sqlcgen.GoogleCalendarItem) (providersync.GoogleEvent, bool) {

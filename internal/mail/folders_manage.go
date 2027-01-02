@@ -355,19 +355,7 @@ func (s *Service) CreateFolder(ctx context.Context, workspaceID, userID string, 
 				prefix = parent.ImapName + delimiter
 			}
 		} else {
-			var personal *imap.NamespaceDescriptor
-			if sess.client.Caps().Has(imap.CapNamespace) {
-				if ns, err := sess.client.Namespace().Wait(); err == nil && len(ns.Personal) > 0 {
-					personal = &ns.Personal[0]
-					// NAMESPACE sends the prefix as the server spells it;
-					// CREATE encodes the name again.
-					if prefix, ok := decodeModifiedUTF7(personal.Prefix); ok {
-						personal.Prefix = prefix
-					} else {
-						personal = nil
-					}
-				}
-			}
+			personal := queryPersonalNamespace(sess)
 			delimiter = accountDelimiter(folders, personal)
 			if personal != nil {
 				prefix = personal.Prefix
@@ -461,13 +449,19 @@ func computeFolderTargetPath(
 	all []sqlcgen.MailFolder,
 	personal *imap.NamespaceDescriptor,
 	local bool,
+	gmail bool,
 ) (newFull string, newDelim string, err error) {
 	var prefix string
 	if !p.ParentFolderSet {
 		newDelim = folder.Delimiter
 		if newDelim != "" {
 			if i := strings.LastIndex(folder.ImapName, newDelim); i >= 0 {
-				prefix = folder.ImapName[:i+len(newDelim)]
+				parentSegment := folder.ImapName[:i]
+				if gmail && isInboxName(parentSegment) {
+					prefix = ""
+				} else {
+					prefix = folder.ImapName[:i+len(newDelim)]
+				}
 			}
 		}
 	} else if dest == nil || isInboxName(dest.ImapName) {
@@ -609,7 +603,7 @@ func (s *Service) UpdateFolder(ctx context.Context, workspaceID, userID, folderI
 			return ErrFolderNotFound
 		}
 		if destPtr != nil && !isInboxName(destPtr.ImapName) {
-			destServer, err := listServerSingleFolder(sess, *destPtr)
+			destServer, err := listServerSingleFolder(sess, destPtr.ImapName)
 			if err != nil {
 				return err
 			}
@@ -625,7 +619,7 @@ func (s *Service) UpdateFolder(ctx context.Context, workspaceID, userID, folderI
 			personal = queryPersonalNamespace(sess)
 		}
 		oldName := folder.ImapName
-		newFull, newDelim, err := computeFolderTargetPath(folder, destPtr, p, folders, personal, false)
+		newFull, newDelim, err := computeFolderTargetPath(folder, destPtr, p, folders, personal, false, gmail)
 		if err != nil {
 			return err
 		}
@@ -639,7 +633,7 @@ func (s *Service) UpdateFolder(ctx context.Context, workspaceID, userID, folderI
 		// Check whether the destination path already exists on the server so
 		// sibling collisions consistently return 409 folder_exists even on
 		// servers that omit the RFC 5530 ALREADYEXISTS response code on RENAME.
-		existingOnServer, err := listServerSingleFolder(sess, sqlcgen.MailFolder{ImapName: newFull})
+		existingOnServer, err := listServerSingleFolder(sess, newFull)
 		if err != nil {
 			return err
 		}
@@ -1142,15 +1136,15 @@ type serverFolder struct {
 // listServerSingleFolder asks the server about one exact mailbox (without
 // scanning children), used to verify a reparent destination still exists and
 // has not gained a SPECIAL-USE role since the last sync.
-func listServerSingleFolder(sess *triageSession, folder sqlcgen.MailFolder) (serverFolder, error) {
+func listServerSingleFolder(sess *triageSession, imapName string) (serverFolder, error) {
 	opts := &imap.ListOptions{ReturnSpecialUse: sess.client.Caps().Has(imap.CapSpecialUse)}
-	rows, err := sess.client.List("", folder.ImapName, opts).Collect()
+	rows, err := sess.client.List("", imapName, opts).Collect()
 	if err != nil {
 		return serverFolder{}, folderServerError(err)
 	}
 	var out serverFolder
 	for _, r := range rows {
-		if r.Mailbox != folder.ImapName {
+		if r.Mailbox != imapName {
 			continue
 		}
 		out.found = true

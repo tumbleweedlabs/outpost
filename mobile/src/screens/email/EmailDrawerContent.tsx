@@ -34,6 +34,7 @@ import {
   ConfirmSheet,
   HairlineDivider,
   SwipeDismissSheet,
+  SwipeDismissSheetScrollView,
   type ActionSheetAction,
 } from '@/surfaces';
 import { useTheme } from '@/theme';
@@ -1185,7 +1186,10 @@ export function EmailDrawerContent({
               No other folders to move this into.
             </Text>
           ) : (
-            <ScrollView style={styles.moveDestList} showsVerticalScrollIndicator={false}>
+            <SwipeDismissSheetScrollView
+              style={styles.moveDestList}
+              showsVerticalScrollIndicator={false}
+            >
               {moveDestinations.map((dest) => {
                 const DestIcon = dest.isInbox ? Inbox : Folder;
                 const rowTestId = dest.isInbox
@@ -1215,7 +1219,7 @@ export function EmailDrawerContent({
                   </Pressable>
                 );
               })}
-            </ScrollView>
+            </SwipeDismissSheetScrollView>
           )}
 
           <View style={styles.dialogActions}>
@@ -1442,7 +1446,7 @@ const styles = StyleSheet.create({
     maxHeight: 280,
   },
   moveDestRow: {
-    minHeight: 42,
+    minHeight: 44,
     paddingHorizontal: 8,
     flexDirection: 'row',
     alignItems: 'center',

@@ -28,6 +28,7 @@ func TestComputeFolderTargetPath(t *testing.T) {
 		params    UpdateFolderParams
 		all       []sqlcgen.MailFolder
 		personal  *imap.NamespaceDescriptor
+		gmail     bool
 		wantFull  string
 		wantDelim string
 	}{
@@ -141,12 +142,42 @@ func TestComputeFolderTargetPath(t *testing.T) {
 			wantFull:  "Personal/Foo ",
 			wantDelim: "/",
 		},
+		{
+			name:      "Gmail rename legacy INBOX/TW Labs strips INBOX/ prefix",
+			folder:    sqlcgen.MailFolder{ID: "mfl_tw", ImapName: "INBOX/TW Labs", DisplayName: "TW Labs", Delimiter: "/"},
+			dest:      nil,
+			params:    UpdateFolderParams{NameSet: true, Name: "Tumbleweed"},
+			all:       []sqlcgen.MailFolder{inboxSlash},
+			gmail:     true,
+			wantFull:  "Tumbleweed",
+			wantDelim: "/",
+		},
+		{
+			name:      "Gmail rename deeper legacy child INBOX/TW Labs/Sub preserves INBOX/TW Labs/",
+			folder:    sqlcgen.MailFolder{ID: "mfl_tw_sub", ImapName: "INBOX/TW Labs/Sub", DisplayName: "Sub", Delimiter: "/"},
+			dest:      nil,
+			params:    UpdateFolderParams{NameSet: true, Name: "Child"},
+			all:       []sqlcgen.MailFolder{inboxSlash},
+			gmail:     true,
+			wantFull:  "INBOX/TW Labs/Child",
+			wantDelim: "/",
+		},
+		{
+			name:      "Non-Gmail rename INBOX/Work preserves INBOX/ prefix",
+			folder:    sqlcgen.MailFolder{ID: "mfl_work", ImapName: "INBOX/Work", DisplayName: "Work", Delimiter: "/"},
+			dest:      nil,
+			params:    UpdateFolderParams{NameSet: true, Name: "Projects"},
+			all:       []sqlcgen.MailFolder{inboxSlash},
+			gmail:     false,
+			wantFull:  "INBOX/Projects",
+			wantDelim: "/",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			gotFull, gotDelim, err := computeFolderTargetPath(tc.folder, tc.dest, tc.params, tc.all, tc.personal, false)
+			gotFull, gotDelim, err := computeFolderTargetPath(tc.folder, tc.dest, tc.params, tc.all, tc.personal, false, tc.gmail)
 			if err != nil {
 				t.Fatalf("computeFolderTargetPath() error = %v", err)
 			}
@@ -163,7 +194,7 @@ func TestComputeFolderTargetPath(t *testing.T) {
 		if _, _, err := computeFolderTargetPath(folder, &personalDot, UpdateFolderParams{
 			ParentFolderSet: true,
 			ParentFolderID:  personalDot.ID,
-		}, []sqlcgen.MailFolder{inboxDot, personalDot}, nil, false); !errors.Is(err, ErrInvalidFolderName) {
+		}, []sqlcgen.MailFolder{inboxDot, personalDot}, nil, false, false); !errors.Is(err, ErrInvalidFolderName) {
 			t.Fatalf("err = %v, want ErrInvalidFolderName", err)
 		}
 	})
@@ -312,6 +343,90 @@ func TestGmailReparentFolderIMAPSync(t *testing.T) {
 	}
 	if synced["TW Labs"].ID != twLabs.ID || synced["TW Labs"].TotalCount != 1 {
 		t.Fatalf("synced TW Labs = %+v, want ID %s with 1 message", synced["TW Labs"], twLabs.ID)
+	}
+}
+
+func TestGmailRenameLegacyInboxFolderIMAPSync(t *testing.T) {
+	t.Parallel()
+	env := newGmailFolderTestEnv(t, fakemail.Options{})
+	box, acct := env.addAccount("legacy-rename@gmail.test", ProviderGmail, "imap.gmail.com")
+	seedGmailMailboxes(t, box, env.clk.Now())
+	if err := box.CreateMailbox("INBOX/TW Labs/Sub"); err != nil {
+		t.Fatalf("CreateMailbox(INBOX/TW Labs/Sub): %v", err)
+	}
+	if _, err := box.DeliverMessage("INBOX/TW Labs/Sub", fakemail.SeedMessage{
+		From:    "team@example.test",
+		To:      []string{box.Username()},
+		Subject: "Nested legacy mail",
+		Body:    "Still here",
+		Date:    env.clk.Now(),
+	}); err != nil {
+		t.Fatalf("DeliverMessage(INBOX/TW Labs/Sub): %v", err)
+	}
+	env.syncAndWait(acct.ID)
+
+	before := env.listFoldersByIMAPName(acct.ID)
+	twLabs := before["INBOX/TW Labs"]
+	twSub := before["INBOX/TW Labs/Sub"]
+
+	var (
+		cmdMu      sync.Mutex
+		renameArgs []string
+	)
+	env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
+		if cmd == "RENAME" {
+			cmdMu.Lock()
+			renameArgs = append(renameArgs, args)
+			cmdMu.Unlock()
+		}
+	})
+	popRenames := func() []string {
+		cmdMu.Lock()
+		defer cmdMu.Unlock()
+		out := slices.Clone(renameArgs)
+		renameArgs = nil
+		return out
+	}
+
+	// 1. Renaming a deeper child under INBOX/TW Labs preserves "INBOX/TW Labs/".
+	renamedChild, err := env.svc.RenameFolder(t.Context(), env.wsID, env.userID, twSub.ID, "Child")
+	if err != nil {
+		t.Fatalf("RenameFolder(INBOX/TW Labs/Sub -> Child): %v", err)
+	}
+	if renamedChild.ID != twSub.ID || renamedChild.IMAPName != "INBOX/TW Labs/Child" || renamedChild.DisplayName != "Child" || renamedChild.ParentID != twLabs.ID {
+		t.Fatalf("renamedChild = %+v, want INBOX/TW Labs/Child under %s", renamedChild, twLabs.ID)
+	}
+	gotRenames := popRenames()
+	if len(gotRenames) != 1 || !strings.Contains(gotRenames[0], `"INBOX/TW Labs/Sub"`) || !strings.Contains(gotRenames[0], `"INBOX/TW Labs/Child"`) {
+		t.Fatalf("deeper child rename args = %v, want RENAME \"INBOX/TW Labs/Sub\" \"INBOX/TW Labs/Child\"", gotRenames)
+	}
+
+	// 2. Renaming the direct INBOX child "INBOX/TW Labs" strips "INBOX/" and carries its descendant.
+	renamedParent, err := env.svc.RenameFolder(t.Context(), env.wsID, env.userID, twLabs.ID, "Tumbleweed")
+	if err != nil {
+		t.Fatalf("RenameFolder(INBOX/TW Labs -> Tumbleweed): %v", err)
+	}
+	if renamedParent.ID != twLabs.ID || renamedParent.IMAPName != "Tumbleweed" || renamedParent.DisplayName != "Tumbleweed" || renamedParent.ParentID != "" {
+		t.Fatalf("renamedParent = %+v, want top-level Tumbleweed", renamedParent)
+	}
+	gotRenames = popRenames()
+	if len(gotRenames) != 1 || !strings.Contains(gotRenames[0], `"INBOX/TW Labs"`) || !strings.Contains(gotRenames[0], `"Tumbleweed"`) {
+		t.Fatalf("direct child rename args = %v, want RENAME \"INBOX/TW Labs\" \"Tumbleweed\"", gotRenames)
+	}
+
+	after := env.listFoldersByIMAPName(acct.ID)
+	if after["Tumbleweed/Child"].ID != twSub.ID || after["Tumbleweed/Child"].ParentID != twLabs.ID {
+		t.Fatalf("descendant after legacy parent rename = %+v, want ID %s under %s", after["Tumbleweed/Child"], twSub.ID, twLabs.ID)
+	}
+
+	// Follow-up sync preserves both folders, their IDs, and their messages.
+	env.syncAndWait(acct.ID)
+	synced := env.listFoldersByIMAPName(acct.ID)
+	if synced["Tumbleweed"].ID != twLabs.ID || synced["Tumbleweed"].TotalCount != 1 {
+		t.Fatalf("synced Tumbleweed = %+v, want ID %s with 1 message", synced["Tumbleweed"], twLabs.ID)
+	}
+	if synced["Tumbleweed/Child"].ID != twSub.ID || synced["Tumbleweed/Child"].TotalCount != 1 {
+		t.Fatalf("synced Tumbleweed/Child = %+v, want ID %s with 1 message", synced["Tumbleweed/Child"], twSub.ID)
 	}
 }
 
@@ -515,6 +630,43 @@ func TestPOP3ReparentFolder(t *testing.T) {
 	}
 	if promoted.ID != foy.ID || promoted.IMAPName != "Foy Vance" || promoted.ParentID != "" {
 		t.Fatalf("promoted = %+v", promoted)
+	}
+
+	// Creating under Inbox stores top-level name (no INBOX/ prefix), matching
+	// updateLocalFolder and Gmail CreateFolder, and non-Inbox role parents are rejected.
+	underInbox, err := h.svc.CreateFolder(ctx, h.ws, h.userID, CreateFolderParams{
+		AccountID:      h.acctID,
+		Name:           "Taxes",
+		ParentFolderID: h.folder(RoleInbox).ID,
+	})
+	if err != nil {
+		t.Fatalf("POP3 CreateFolder under Inbox: %v", err)
+	}
+	if underInbox.IMAPName != "Taxes" || underInbox.DisplayName != "Taxes" || underInbox.ParentID != "" {
+		t.Fatalf("underInbox = %+v, want top-level Taxes", underInbox)
+	}
+	for _, role := range []string{RoleTrash, RoleSent, RoleDrafts} {
+		if _, err := h.svc.CreateFolder(ctx, h.ws, h.userID, CreateFolderParams{
+			AccountID:      h.acctID,
+			Name:           "Blocked",
+			ParentFolderID: h.folder(role).ID,
+		}); !errors.Is(err, ErrFolderProtected) {
+			t.Fatalf("POP3 CreateFolder under %s err = %v, want ErrFolderProtected", role, err)
+		}
+	}
+	nestedTaxes, err := h.svc.CreateFolder(ctx, h.ws, h.userID, CreateFolderParams{
+		AccountID:      h.acctID,
+		Name:           "Taxes",
+		ParentFolderID: personal.ID,
+	})
+	if err != nil {
+		t.Fatalf("POP3 CreateFolder(Personal/Taxes): %v", err)
+	}
+	if _, err := h.svc.UpdateFolder(ctx, h.ws, h.userID, nestedTaxes.ID, UpdateFolderParams{
+		ParentFolderSet: true,
+		ParentFolderID:  h.folder(RoleInbox).ID,
+	}); !errors.Is(err, ErrFolderExists) {
+		t.Fatalf("moving Personal/Taxes onto Inbox when Taxes was created under Inbox: err = %v, want ErrFolderExists", err)
 	}
 }
 

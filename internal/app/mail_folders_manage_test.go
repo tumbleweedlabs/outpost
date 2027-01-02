@@ -410,7 +410,46 @@ func TestMailFoldersManageHTTP(t *testing.T) {
 		resp, raw = doJSONReq(t, a.f.ti, http.MethodPost, mailFoldersManagePath,
 			map[string]any{"account_id": a.acct.ID, "name": "Bob was here", "parent_folder_id": a.folders["Projects"].ID}, a.f.bobCookie, h)
 		assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
-		if got := serverMailboxes(t, a.server); slices.Contains(got, "Bob was here") || slices.Contains(got, "Projects/Bob was here") {
+
+		// Bob cannot reparent his own custom folder into Alice's folder across workspaces.
+		bobServer, err := a.fake.AddAccount("bob@example.test", "bob-pw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bobServer.CreateMailbox("BobFolder"); err != nil {
+			t.Fatal(err)
+		}
+		bobStream := openMailSSE(t, a.f, a.f.bobCookie)
+		bobAcct := createMailAccountHTTP(t, a.f, a.f.bobCookie, map[string]any{
+			"name":          "Bob Mail",
+			"email":         "bob@example.test",
+			"imap_host":     "imap.example.test",
+			"imap_port":     993,
+			"imap_security": "tls",
+			"imap_username": "bob@example.test",
+			"imap_password": "bob-pw",
+		})
+		triggerMailSyncAndWaitSSE(t, a.f, bobStream, a.f.bobCookie, bobAcct.ID, "succeeded")
+		bobFolders := listMailFoldersHTTP(t, a.f, a.f.bobCookie, bobAcct.ID)
+		bobFolder := bobFolders["BobFolder"]
+
+		resp, raw = doJSONReq(t, a.f.ti, http.MethodPatch, mailFoldersManagePath+"/"+bobFolder.ID,
+			map[string]any{"parent_folder_id": a.folders["Projects"].ID}, a.f.bobCookie, h)
+		assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+
+		// Both Alice's and Bob's folders remain untouched locally and on IMAP.
+		bobAfter := listMailFoldersHTTP(t, a.f, a.f.bobCookie, bobAcct.ID)
+		if bobAfter["BobFolder"].ID != bobFolder.ID || bobAfter["BobFolder"].ParentID != "" {
+			t.Fatalf("BobFolder changed after cross-workspace reparent: %+v", bobAfter["BobFolder"])
+		}
+		if got := serverMailboxes(t, bobServer); !slices.Contains(got, "BobFolder") || slices.Contains(got, "Projects/BobFolder") {
+			t.Fatalf("bob server mailboxes = %v", got)
+		}
+		aliceAfter := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if aliceAfter["Projects"].ID != a.folders["Projects"].ID || aliceAfter["Projects"].ParentID != "" {
+			t.Fatalf("Alice Projects changed after cross-workspace reparent: %+v", aliceAfter["Projects"])
+		}
+		if got := serverMailboxes(t, a.server); slices.Contains(got, "Bob was here") || slices.Contains(got, "Projects/Bob was here") || slices.Contains(got, "Projects/BobFolder") {
 			t.Fatalf("server mailboxes = %v", got)
 		}
 	})

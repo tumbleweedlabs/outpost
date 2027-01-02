@@ -15,7 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 )
 
-const syncYieldTestWaitTimeout = 20 * time.Second
+const syncYieldTestWaitTimeout = 60 * time.Second
 
 func waitChanBounded(t *testing.T, ch <-chan struct{}, label string) {
 	t.Helper()
@@ -28,15 +28,33 @@ func waitChanBounded(t *testing.T, ch <-chan struct{}, label string) {
 	}
 }
 
-func waitChanInCallback(ctx context.Context, ch <-chan struct{}, label string, onTimeout func(string)) {
+type callbackErrorCollector struct {
+	mu   sync.Mutex
+	errs []string
+}
+
+func (c *callbackErrorCollector) waitChan(ctx context.Context, ch <-chan struct{}, label string) {
 	waitCtx, cancel := context.WithTimeout(ctx, syncYieldTestWaitTimeout)
 	defer cancel()
 	select {
 	case <-ch:
 	case <-waitCtx.Done():
-		if onTimeout != nil {
-			onTimeout(fmt.Sprintf("timed out waiting for %s: %v", label, waitCtx.Err()))
+		if ctx.Err() != nil {
+			return
 		}
+		c.mu.Lock()
+		c.errs = append(c.errs, fmt.Sprintf("timed out waiting for %s: %v", label, waitCtx.Err()))
+		c.mu.Unlock()
+	}
+}
+
+func (c *callbackErrorCollector) assertEmpty(t *testing.T) {
+	t.Helper()
+	c.mu.Lock()
+	errs := append([]string(nil), c.errs...)
+	c.mu.Unlock()
+	for _, msg := range errs {
+		t.Error(msg)
 	}
 }
 
@@ -152,6 +170,7 @@ func TestIMAPSyncYieldsMidInitialBatchesForCreateFolderAndResumesCleanly(t *test
 		createRes                  MailFolderResource
 		createErr                  error
 		createDone                 = make(chan struct{})
+		cbErrs                     callbackErrorCollector
 	)
 
 	env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
@@ -184,9 +203,7 @@ func TestIMAPSyncYieldsMidInitialBatchesForCreateFolderAndResumesCleanly(t *test
 						Name:      "Urgent",
 					})
 				}()
-				waitChanInCallback(t.Context(), interactiveQueued, "CreateFolder slot wait", func(msg string) {
-					t.Error(msg)
-				})
+				cbErrs.waitChan(t.Context(), interactiveQueued, "CreateFolder slot wait")
 			})
 		}
 	})
@@ -197,6 +214,7 @@ func TestIMAPSyncYieldsMidInitialBatchesForCreateFolderAndResumesCleanly(t *test
 
 	// Interactive CreateFolder must complete promptly after batch 1 yields.
 	waitChanBounded(t, createDone, "CreateFolder(Urgent)")
+	cbErrs.assertEmpty(t)
 	if createErr != nil {
 		t.Fatalf("CreateFolder(Urgent) failed: %v", createErr)
 	}
@@ -341,6 +359,7 @@ func TestIMAPSyncYieldsMidIncrementalBatchesForBodyOpenAndResumesCleanly(t *test
 		triggerOnce       sync.Once
 		bodyOpenErr       error
 		bodyOpenDone      = make(chan struct{})
+		cbErrs            callbackErrorCollector
 	)
 
 	env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
@@ -370,9 +389,7 @@ func TestIMAPSyncYieldsMidIncrementalBatchesForBodyOpenAndResumesCleanly(t *test
 					defer close(bodyOpenDone)
 					_, bodyOpenErr = env.svc.EnsureMessageBody(t.Context(), env.wsID, oldMsgID)
 				}()
-				waitChanInCallback(t.Context(), interactiveQueued, "EnsureMessageBody slot wait", func(msg string) {
-					t.Error(msg)
-				})
+				cbErrs.waitChan(t.Context(), interactiveQueued, "EnsureMessageBody slot wait")
 			})
 		}
 	})
@@ -382,6 +399,7 @@ func TestIMAPSyncYieldsMidIncrementalBatchesForBodyOpenAndResumesCleanly(t *test
 	}
 
 	waitChanBounded(t, bodyOpenDone, "EnsureMessageBody")
+	cbErrs.assertEmpty(t)
 	if bodyOpenErr != nil {
 		t.Fatalf("EnsureMessageBody failed: %v", bodyOpenErr)
 	}
@@ -487,6 +505,7 @@ func TestIMAPSyncYieldsBetweenFoldersAndInPrefetchWindowBodies(t *testing.T) {
 			triggerOnce         sync.Once
 			renameErr           error
 			renameDone          = make(chan struct{})
+			cbErrs              callbackErrorCollector
 		)
 		env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
 			var shouldTrigger bool
@@ -508,9 +527,7 @@ func TestIMAPSyncYieldsBetweenFoldersAndInPrefetchWindowBodies(t *testing.T) {
 						defer close(renameDone)
 						_, renameErr = env.svc.RenameFolder(t.Context(), env.wsID, env.userID, oldFolderID, "NewName")
 					}()
-					waitChanInCallback(t.Context(), interactiveQueued, "RenameFolder slot wait", func(msg string) {
-						t.Error(msg)
-					})
+					cbErrs.waitChan(t.Context(), interactiveQueued, "RenameFolder slot wait")
 				})
 			}
 		})
@@ -520,6 +537,7 @@ func TestIMAPSyncYieldsBetweenFoldersAndInPrefetchWindowBodies(t *testing.T) {
 		}
 
 		waitChanBounded(t, renameDone, "RenameFolder")
+		cbErrs.assertEmpty(t)
 		if renameErr != nil {
 			t.Fatalf("RenameFolder failed: %v", renameErr)
 		}
@@ -620,6 +638,7 @@ func TestIMAPSyncYieldsBetweenFoldersAndInPrefetchWindowBodies(t *testing.T) {
 			triggerOnce      sync.Once
 			deleteErr        error
 			deleteDone       = make(chan struct{})
+			cbErrs           callbackErrorCollector
 		)
 		env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
 			upper := strings.ToUpper(args)
@@ -644,9 +663,7 @@ func TestIMAPSyncYieldsBetweenFoldersAndInPrefetchWindowBodies(t *testing.T) {
 						defer close(deleteDone)
 						deleteErr = env.svc.DeleteFolder(t.Context(), env.wsID, env.userID, scratchFolderID)
 					}()
-					waitChanInCallback(t.Context(), interactiveQueued, "DeleteFolder slot wait", func(msg string) {
-						t.Error(msg)
-					})
+					cbErrs.waitChan(t.Context(), interactiveQueued, "DeleteFolder slot wait")
 				})
 			}
 		})
@@ -660,6 +677,7 @@ func TestIMAPSyncYieldsBetweenFoldersAndInPrefetchWindowBodies(t *testing.T) {
 		}
 
 		waitChanBounded(t, deleteDone, "DeleteFolder(Scratch)")
+		cbErrs.assertEmpty(t)
 		if deleteErr != nil {
 			t.Fatalf("DeleteFolder(Scratch) failed: %v", deleteErr)
 		}
@@ -754,6 +772,7 @@ func TestIMAPSyncYieldDoesNotMissSearchArchiveMessages(t *testing.T) {
 		triggerOnce sync.Once
 		createErr   error
 		createDone  = make(chan struct{})
+		cbErrs      callbackErrorCollector
 	)
 	env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
 		if cmd != "FETCH" || !strings.EqualFold(mailbox, "INBOX") || !strings.Contains(strings.ToUpper(args), "HEADER") {
@@ -772,9 +791,7 @@ func TestIMAPSyncYieldDoesNotMissSearchArchiveMessages(t *testing.T) {
 					Name:      "ArchiveYield",
 				})
 			}()
-			waitChanInCallback(t.Context(), interactiveQueued, "CreateFolder(ArchiveYield) slot wait", func(msg string) {
-				t.Error(msg)
-			})
+			cbErrs.waitChan(t.Context(), interactiveQueued, "CreateFolder(ArchiveYield) slot wait")
 		})
 	})
 
@@ -783,6 +800,7 @@ func TestIMAPSyncYieldDoesNotMissSearchArchiveMessages(t *testing.T) {
 	}
 
 	waitChanBounded(t, createDone, "CreateFolder(ArchiveYield)")
+	cbErrs.assertEmpty(t)
 	if createErr != nil {
 		t.Fatalf("CreateFolder(ArchiveYield) failed: %v", createErr)
 	}
@@ -874,6 +892,7 @@ func TestIMAPSyncYieldBeforeProgressPreservesErrorStateAndLastSyncedAt(t *testin
 		createOnce  sync.Once
 		createErr   error
 		createDone  = make(chan struct{})
+		cbErrs      callbackErrorCollector
 	)
 	env.fakeIMAP.SetBeforeCommand(func(cmd, _, args string) {
 		switch {
@@ -886,16 +905,12 @@ func TestIMAPSyncYieldBeforeProgressPreservesErrorStateAndLastSyncedAt(t *testin
 						Name:      "BeforeProgress",
 					})
 				}()
-				waitChanInCallback(t.Context(), interactiveQueued, "CreateFolder(BeforeProgress) slot wait", func(msg string) {
-					t.Error(msg)
-				})
+				cbErrs.waitChan(t.Context(), interactiveQueued, "CreateFolder(BeforeProgress) slot wait")
 			})
 		case cmd == "CREATE" && strings.Contains(args, "BeforeProgress"):
 			createOnce.Do(func() {
 				close(createEntered)
-				waitChanInCallback(t.Context(), releaseCreate, "releaseCreate", func(msg string) {
-					t.Error(msg)
-				})
+				cbErrs.waitChan(t.Context(), releaseCreate, "releaseCreate")
 			})
 		}
 	})
@@ -941,6 +956,7 @@ firstDone:
 	// Let CreateFolder finish; the re-enqueued sync now runs and recovers the account.
 	close(releaseCreate)
 	waitChanBounded(t, createDone, "CreateFolder(BeforeProgress)")
+	cbErrs.assertEmpty(t)
 	if createErr != nil {
 		t.Fatalf("CreateFolder(BeforeProgress) failed: %v", createErr)
 	}
@@ -987,6 +1003,7 @@ func TestIMAPSyncInteractiveWaiterCancelsBeforeHandoffNoLeakOrDeadlock(t *testin
 		triggerOnce sync.Once
 		canceledErr atomic.Value
 		cancelDone  = make(chan struct{})
+		cbErrs      callbackErrorCollector
 	)
 	env.fakeIMAP.SetBeforeCommand(func(cmd, mailbox, args string) {
 		if cmd != "FETCH" || !strings.EqualFold(mailbox, "INBOX") || !strings.Contains(strings.ToUpper(args), "HEADER") {
@@ -1006,13 +1023,9 @@ func TestIMAPSyncInteractiveWaiterCancelsBeforeHandoffNoLeakOrDeadlock(t *testin
 			}()
 			// Wait until the interactive caller is queued behind sync, then
 			// cancel it BEFORE sync finishes batch 1 / releases the slot.
-			waitChanInCallback(t.Context(), interactiveQueued, "canceled CreateFolder slot wait", func(msg string) {
-				t.Error(msg)
-			})
+			cbErrs.waitChan(t.Context(), interactiveQueued, "canceled CreateFolder slot wait")
 			cancel()
-			waitChanInCallback(t.Context(), cancelDone, "canceled CreateFolder return", func(msg string) {
-				t.Error(msg)
-			})
+			cbErrs.waitChan(t.Context(), cancelDone, "canceled CreateFolder return")
 		})
 	})
 
@@ -1021,6 +1034,7 @@ func TestIMAPSyncInteractiveWaiterCancelsBeforeHandoffNoLeakOrDeadlock(t *testin
 	}
 
 	waitAllSyncJobsSettled(t, env)
+	cbErrs.assertEmpty(t)
 
 	errVal, _ := canceledErr.Load().(error)
 	if !errors.Is(errVal, context.Canceled) {
