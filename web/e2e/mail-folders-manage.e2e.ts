@@ -1234,7 +1234,7 @@ test('nests and promotes custom folders via drag-and-drop and Move to folder… 
     body: 'Setlist.',
   });
   await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal',
+    name: 'Primary',
   });
 
   await page.goto('/mail');
