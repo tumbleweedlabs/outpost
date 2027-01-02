@@ -457,15 +457,12 @@ function EmailScreenInner({
 
   // Accounts, folders, views, counts, Follow-ups, Drafts, Scheduled, Outbox, and VIPs:
   // all read `stores.mail` immediately while online and reconcile quietly in the background (#1402).
-  const mailQueryOptions = useMemo(
-    () => ({
-      apiClient,
-      mailStore,
-      queryClient,
-      isOffline,
-    }),
-    [apiClient, isOffline, mailStore, queryClient],
-  );
+  const mailQueryOptions = {
+    apiClient,
+    mailStore,
+    queryClient,
+    isOffline,
+  };
   const accountsQuery = useMailAccountsQuery(mailQueryOptions);
   const foldersQuery = useMailFoldersQuery(mailQueryOptions);
   const viewsQuery = useMailViewsQuery(mailQueryOptions);
@@ -550,24 +547,18 @@ function EmailScreenInner({
   const selectionKey = useMemo(() => serializeMailSelection(activeSelection), [activeSelection]);
 
   const followUpsQuery = useMailFollowUpsQuery({
-    apiClient,
-    mailStore,
-    queryClient,
-    isOffline,
+    ...mailQueryOptions,
     enabled: activeSelection.kind === 'follow_ups',
   });
 
   const listQuery = useMailListInfiniteQuery({
+    ...mailQueryOptions,
     selection: activeSelection,
     grouping: syncedPrefs.conversationGrouping,
     sort,
     accounts,
     folders,
     capabilities,
-    apiClient,
-    mailStore,
-    queryClient,
-    isOffline,
   });
 
   const scopeKey = `${selectionKey}:${syncedPrefs.conversationGrouping}`;
@@ -1480,14 +1471,14 @@ function EmailScreenInner({
           } catch {
             prepared = null;
           }
-          if (!prepared && !effectivelyOffline) {
+          if (!prepared && !effectivelyOffline && apiClient) {
             try {
               const htmlRes = await mailStore.fetchMessageHtml({
                 messageId,
                 loadRemote: false,
                 capabilities,
                 threadId: item.threadId || null,
-                folderId: item.folderId || null,
+                ...(item.mode === 'flat' ? { folderId: item.folderId || null } : {}),
                 accountId: item.accountId || null,
                 backgroundCacheWrite: true,
               });
@@ -1545,7 +1536,7 @@ function EmailScreenInner({
           bodyHtml = prepared.html;
         } else if (mailStore) {
           try {
-            if (effectivelyOffline) {
+            if (effectivelyOffline || !apiClient) {
               const cachedDetail = await mailStore.readMessageDetail(messageId);
               if (cachedDetail?.text_body) {
                 bodyText = cachedDetail.text_body;
