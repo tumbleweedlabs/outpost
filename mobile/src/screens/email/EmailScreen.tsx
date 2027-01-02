@@ -5,9 +5,7 @@ import {
   QueryClient,
   QueryClientContext,
   QueryClientProvider,
-  useInfiniteQuery,
   useQuery,
-  type InfiniteData,
 } from '@tanstack/react-query';
 import * as Print from 'expo-print';
 import { Mail } from 'lucide-react-native';
@@ -34,15 +32,12 @@ import {
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
   usePullToRefresh,
-  useSeedQueryFromCache,
   type PullToRefreshUpstreamSyncContext,
 } from '@/core';
 import {
-  createMailHtmlOfflineCache,
   fetchAndPrepareMailHtml,
   prepareMailHtmlDocument,
   type MailMessageHtmlResource,
-  type PreparedMailHtml,
 } from '@/mail';
 import {
   AppDrawer,
@@ -72,6 +67,7 @@ import {
   type MailCalendarQuickSeed,
 } from '@/screens/tasks/cross-app-helpers';
 import { recordRecentOpenedItem, type CacheStore } from '@/storage';
+import type { MailReadThroughStore } from '@/stores';
 import { setMailTabFocused } from '@/sync';
 import {
   ConfirmSheet,
@@ -97,7 +93,6 @@ import {
 } from './EmailThreadView';
 import { useMailPreferences } from './mail-preferences';
 import {
-  CACHE_MAIL_CURSOR_PREFIX,
   EMPTY_SENDER_PHOTOS,
   accountHasArchiveFolder,
   applyMailViewManualOverride,
@@ -112,29 +107,6 @@ import {
   ensureArchiveFolderForAccount,
   executeMailTriageAction,
   extractWaitingToSendItems,
-  fetchMailListPage,
-  isCacheMailCursor,
-  readCachedMailAccounts,
-  readCachedMailDraftsView,
-  readCachedMailFollowUpCounts,
-  readCachedMailFollowUps,
-  readCachedMailFolders,
-  readCachedMailListPage,
-  readCachedMailOutbox,
-  readCachedMailScheduled,
-  readCachedMailSnoozeCounts,
-  readCachedMailViews,
-  readCachedMailVips,
-  writeCachedMailAccounts,
-  writeCachedMailDraftsView,
-  writeCachedMailFollowUpCounts,
-  writeCachedMailFollowUps,
-  writeCachedMailFolders,
-  writeCachedMailOutbox,
-  writeCachedMailScheduled,
-  writeCachedMailSnoozeCounts,
-  writeCachedMailViews,
-  writeCachedMailVips,
   formatMailActionToastLabel,
   lookupMailSenderPhotosBatch,
   triggerMailUpstreamSync,
@@ -153,7 +125,6 @@ import {
   type MailDraftsViewItem,
   type MailFolderResource,
   type MailFollowUpResource,
-  type MailListPageResult,
   type MailListSort,
   type MailOutboxResource,
   type MailSelection,
@@ -162,6 +133,19 @@ import {
   type ResolvedSwipeAction,
   type WaitingToSendItemSummary,
 } from './mail-queries';
+import {
+  useMailAccountsQuery,
+  useMailDraftsViewQuery,
+  useMailFoldersQuery,
+  useMailFollowUpCountsQuery,
+  useMailFollowUpsQuery,
+  useMailListInfiniteQuery,
+  useMailOutboxQuery,
+  useMailScheduledQuery,
+  useMailSnoozeCountsQuery,
+  useMailViewsQuery,
+  useMailVipsQuery,
+} from './use-mail-queries';
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const EMPTY_OPTIMISTIC_PATCHES: Readonly<Record<string, OptimisticRowPatch>> = {};
@@ -211,8 +195,10 @@ export interface EmailScreenProps {
   readonly apiClient?: OutpostApiClient | null;
   /** Optional explicit Pending Changes engine (defaults to `useOptionalActiveWorkspace()?.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Optional explicit cache store for FTS5 hydration (defaults to `useOptionalActiveWorkspace()?.storage?.cache`). */
+  /** Optional SQLite CacheStore override for recent-opened recording and child sheets (defaults to `useOptionalActiveWorkspace()?.storage?.cache ?? null`). */
   readonly cacheStore?: CacheStore | null;
+  /** Optional Mail read-through store override (defaults to `useOptionalActiveWorkspace()?.stores?.mail ?? null`). */
+  readonly mailStore?: MailReadThroughStore | null;
   /** Optional explicit QueryClient (defaults to enclosing `QueryClientProvider`). */
   readonly queryClient?: QueryClient;
   /** Optional explicit offline override (defaults to Workspace runtime `reachability`). */
@@ -241,6 +227,7 @@ function EmailScreenInner({
   apiClient: explicitApiClient,
   queueEngine: explicitQueueEngine,
   cacheStore: explicitCacheStore,
+  mailStore: explicitMailStore,
   queryClient,
   isOffline: explicitIsOffline,
   instanceUrl: explicitInstanceUrl,
@@ -270,6 +257,8 @@ function EmailScreenInner({
     explicitCacheStore !== undefined
       ? explicitCacheStore
       : (activeWorkspace?.storage?.cache ?? null);
+  const mailStore =
+    explicitMailStore !== undefined ? explicitMailStore : (activeWorkspace?.stores?.mail ?? null);
   const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
 
   const capabilities =
@@ -467,375 +456,25 @@ function EmailScreenInner({
   }, [prefsQuery.data]);
 
   // Accounts, folders, views, counts, Follow-ups, Drafts, Scheduled, Outbox, and VIPs:
-  // all read `cache.db` immediately while online and reconcile quietly in the background (#1402).
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.accounts,
-    queryClient,
-    read: () => readCachedMailAccounts(cacheStore),
-    hasData: (items) => items.length > 0,
-  });
-
-  const accountsQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.accounts,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailAccounts(cacheStore)) ??
-          queryClient.getQueryData<readonly MailAccountResource[]>(MAIL_QUERY_KEYS.accounts) ??
-          []
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/accounts', { signal });
-        if (res.response.ok && res.data?.items) {
-          void writeCachedMailAccounts(cacheStore, res.data.items).catch(() => undefined);
-          return res.data.items;
-        }
-        return (await readCachedMailAccounts(cacheStore)) ?? [];
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.accounts) === undefined) {
-          const cached = await readCachedMailAccounts(cacheStore).catch(() => null);
-          if (cached && cached.length > 0) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.accounts, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.folders,
-    queryClient,
-    read: () => readCachedMailFolders(cacheStore),
-    hasData: (items) => items.length > 0,
-  });
-
-  const foldersQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.folders,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailFolders(cacheStore)) ??
-          queryClient.getQueryData<readonly MailFolderResource[]>(MAIL_QUERY_KEYS.folders) ??
-          []
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/folders', { signal });
-        if (res.response.ok && res.data?.items) {
-          void writeCachedMailFolders(cacheStore, res.data.items).catch(() => undefined);
-          return res.data.items;
-        }
-        return (await readCachedMailFolders(cacheStore)) ?? [];
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.folders) === undefined) {
-          const cached = await readCachedMailFolders(cacheStore).catch(() => null);
-          if (cached && cached.length > 0) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.folders, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.views,
-    queryClient,
-    read: () => readCachedMailViews(cacheStore),
-    hasData: (items) => items.length > 0,
-  });
-
-  const viewsQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.views,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailViews(cacheStore)) ??
-          queryClient.getQueryData<readonly MailViewResource[]>(MAIL_QUERY_KEYS.views) ??
-          []
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/views', { signal });
-        if (res.response.ok && res.data?.items) {
-          void writeCachedMailViews(cacheStore, res.data.items).catch(() => undefined);
-          return res.data.items;
-        }
-        return (await readCachedMailViews(cacheStore)) ?? [];
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.views) === undefined) {
-          const cached = await readCachedMailViews(cacheStore).catch(() => null);
-          if (cached && cached.length > 0) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.views, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.followUpCounts,
-    queryClient,
-    read: () => readCachedMailFollowUpCounts(cacheStore),
-  });
-
-  const followUpCountsQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.followUpCounts,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      const empty = { due_count: 0, waiting_count: 0 };
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailFollowUpCounts(cacheStore)) ??
-          queryClient.getQueryData<typeof empty>(MAIL_QUERY_KEYS.followUpCounts) ??
-          empty
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/follow-ups/counts', { signal });
-        if (res.response.ok && res.data) {
-          void writeCachedMailFollowUpCounts(cacheStore, res.data).catch(() => undefined);
-          return res.data;
-        }
-        return (await readCachedMailFollowUpCounts(cacheStore)) ?? empty;
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.followUpCounts) === undefined) {
-          const cached = await readCachedMailFollowUpCounts(cacheStore).catch(() => null);
-          if (cached) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.followUpCounts, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.snoozeCounts,
-    queryClient,
-    read: () => readCachedMailSnoozeCounts(cacheStore),
-  });
-
-  const snoozeCountsQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.snoozeCounts,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      const empty = { conversation_count: 0, message_count: 0 };
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailSnoozeCounts(cacheStore)) ??
-          queryClient.getQueryData<typeof empty>(MAIL_QUERY_KEYS.snoozeCounts) ??
-          empty
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/snoozes/counts', { signal });
-        if (res.response.ok && res.data) {
-          void writeCachedMailSnoozeCounts(cacheStore, res.data).catch(() => undefined);
-          return res.data;
-        }
-        return (await readCachedMailSnoozeCounts(cacheStore)) ?? empty;
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.snoozeCounts) === undefined) {
-          const cached = await readCachedMailSnoozeCounts(cacheStore).catch(() => null);
-          if (cached) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.snoozeCounts, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.draftsView,
-    queryClient,
-    read: () => readCachedMailDraftsView(cacheStore),
-  });
-
-  const draftsViewQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.draftsView,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      const empty = { items: [], has_more: false, next_cursor: null, total_count: 0 };
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailDraftsView(cacheStore)) ??
-          queryClient.getQueryData<typeof empty>(MAIL_QUERY_KEYS.draftsView) ??
-          empty
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/drafts/view', { signal });
-        if (res.response.ok && res.data) {
-          void writeCachedMailDraftsView(cacheStore, res.data).catch(() => undefined);
-          return res.data;
-        }
-        return (await readCachedMailDraftsView(cacheStore)) ?? empty;
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.draftsView) === undefined) {
-          const cached = await readCachedMailDraftsView(cacheStore).catch(() => null);
-          if (cached) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.draftsView, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.scheduled,
-    queryClient,
-    read: () => readCachedMailScheduled(cacheStore),
-  });
-
-  const scheduledQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.scheduled,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      const empty = { items: [], has_more: false, next_cursor: null, total_count: 0 };
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailScheduled(cacheStore)) ??
-          queryClient.getQueryData<typeof empty>(MAIL_QUERY_KEYS.scheduled) ??
-          empty
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/scheduled', { signal });
-        if (res.response.ok && res.data) {
-          void writeCachedMailScheduled(cacheStore, res.data).catch(() => undefined);
-          return res.data;
-        }
-        return (await readCachedMailScheduled(cacheStore)) ?? empty;
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.scheduled) === undefined) {
-          const cached = await readCachedMailScheduled(cacheStore).catch(() => null);
-          if (cached) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.scheduled, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.outbox,
-    queryClient,
-    read: () => readCachedMailOutbox(cacheStore),
-    hasData: (items) => items.length > 0,
-  });
-
-  const outboxQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.outbox,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 15_000,
-    queryFn: async ({ signal }) => {
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailOutbox(cacheStore)) ??
-          queryClient.getQueryData<readonly MailOutboxResource[]>(MAIL_QUERY_KEYS.outbox) ??
-          []
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/outbox', { signal });
-        if (res.response.ok && res.data?.items) {
-          void writeCachedMailOutbox(cacheStore, res.data.items).catch(() => undefined);
-          return res.data.items;
-        }
-        return (await readCachedMailOutbox(cacheStore)) ?? [];
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.outbox) === undefined) {
-          const cached = await readCachedMailOutbox(cacheStore).catch(() => null);
-          if (cached && cached.length > 0) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.outbox, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore),
-    queryKey: MAIL_QUERY_KEYS.vips,
-    queryClient,
-    read: () => readCachedMailVips(cacheStore),
-  });
-
-  const vipsQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.vips,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: Boolean(apiClient) || Boolean(cacheStore),
-    staleTime: 60_000,
-    queryFn: async ({ signal }) => {
-      const empty = { items: [], resolved_emails: [] };
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailVips(cacheStore)) ??
-          queryClient.getQueryData<typeof empty>(MAIL_QUERY_KEYS.vips) ??
-          empty
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/vips', { signal });
-        if (res.response.ok && res.data) {
-          void writeCachedMailVips(cacheStore, res.data).catch(() => undefined);
-          return res.data;
-        }
-        return (await readCachedMailVips(cacheStore)) ?? empty;
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.vips) === undefined) {
-          const cached = await readCachedMailVips(cacheStore).catch(() => null);
-          if (cached) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.vips, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
+  // all read `stores.mail` immediately while online and reconcile quietly in the background (#1402).
+  const mailQueryOptions = useMemo(
+    () => ({
+      apiClient,
+      mailStore,
+      queryClient,
+      isOffline,
+    }),
+    [apiClient, isOffline, mailStore, queryClient],
+  );
+  const accountsQuery = useMailAccountsQuery(mailQueryOptions);
+  const foldersQuery = useMailFoldersQuery(mailQueryOptions);
+  const viewsQuery = useMailViewsQuery(mailQueryOptions);
+  const followUpCountsQuery = useMailFollowUpCountsQuery(mailQueryOptions);
+  const snoozeCountsQuery = useMailSnoozeCountsQuery(mailQueryOptions);
+  const draftsViewQuery = useMailDraftsViewQuery(mailQueryOptions);
+  const scheduledQuery = useMailScheduledQuery(mailQueryOptions);
+  const outboxQuery = useMailOutboxQuery(mailQueryOptions);
+  const vipsQuery = useMailVipsQuery(mailQueryOptions);
 
   const vipEmails = useMemo(() => {
     const set = new Set<string>();
@@ -910,175 +549,25 @@ function EmailScreenInner({
 
   const selectionKey = useMemo(() => serializeMailSelection(activeSelection), [activeSelection]);
 
-  const isStandardListSelection =
-    activeSelection.kind === 'folder' ||
-    activeSelection.kind === 'mail_view' ||
-    (activeSelection.kind === 'unified' && activeSelection.id !== 'drafts');
-
-  useSeedQueryFromCache({
-    enabled: Boolean(cacheStore) && activeSelection.kind === 'follow_ups',
-    queryKey: MAIL_QUERY_KEYS.followUps,
+  const followUpsQuery = useMailFollowUpsQuery({
+    apiClient,
+    mailStore,
     queryClient,
-    read: () => readCachedMailFollowUps(cacheStore),
+    isOffline,
+    enabled: activeSelection.kind === 'follow_ups',
   });
 
-  const followUpsQuery = useQuery({
-    queryKey: MAIL_QUERY_KEYS.followUps,
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: (Boolean(apiClient) || Boolean(cacheStore)) && activeSelection.kind === 'follow_ups',
-    staleTime: 20_000,
-    queryFn: async ({ signal }) => {
-      const empty = { due: [], waiting: [], due_count: 0, waiting_count: 0 };
-      if (!apiClient || isOffline || !onlineManager.isOnline()) {
-        return (
-          (await readCachedMailFollowUps(cacheStore)) ??
-          queryClient.getQueryData<typeof empty>(MAIL_QUERY_KEYS.followUps) ??
-          empty
-        );
-      }
-      try {
-        const res = await apiClient.GET('/api/v1/mail/follow-ups', { signal });
-        if (res.response.ok && res.data) {
-          void writeCachedMailFollowUps(cacheStore, res.data).catch(() => undefined);
-          return res.data;
-        }
-        return (await readCachedMailFollowUps(cacheStore)) ?? empty;
-      } catch (err) {
-        if (queryClient.getQueryData(MAIL_QUERY_KEYS.followUps) === undefined) {
-          const cached = await readCachedMailFollowUps(cacheStore).catch(() => null);
-          if (cached) {
-            queryClient.setQueryData(MAIL_QUERY_KEYS.followUps, cached, { updatedAt: 0 });
-          }
-        }
-        throw err;
-      }
-    },
-  });
-
-  const listQueryKey = useMemo(
-    () => MAIL_QUERY_KEYS.list(selectionKey, syncedPrefs.conversationGrouping, sort),
-    [selectionKey, sort, syncedPrefs.conversationGrouping],
-  );
-
-  const listQuery = useInfiniteQuery<
-    MailListPageResult,
-    Error,
-    InfiniteData<MailListPageResult>,
-    ReturnType<typeof MAIL_QUERY_KEYS.list>,
-    string | undefined
-  >({
-    queryKey: listQueryKey,
-    // Offline reads come directly from indexed cache.db tables so unvisited folders
-    // open instantaneously even when TanStack Query marks the device offline (#1322).
-    networkMode: 'always',
-    refetchOnReconnect: 'always',
-    enabled: (Boolean(apiClient) || Boolean(cacheStore)) && isStandardListSelection,
-    initialPageParam: undefined,
-    getNextPageParam: (lastPage, allPages) => {
-      if (!lastPage.hasMore || !lastPage.nextCursor) {
-        return undefined;
-      }
-      const currentlyOffline = isOffline || !onlineManager.isOnline();
-      if (!currentlyOffline && isCacheMailCursor(lastPage.nextCursor)) {
-        // Never send a phone-only `cache:` offset marker to the live server.
-        return undefined;
-      }
-      if (currentlyOffline && !isCacheMailCursor(lastPage.nextCursor)) {
-        // Transitioned offline after loading live page(s): advance by loaded item count.
-        const loadedCount = allPages.reduce((sum, page) => sum + page.items.length, 0);
-        return `${CACHE_MAIL_CURSOR_PREFIX}${loadedCount}`;
-      }
-      return lastPage.nextCursor;
-    },
-    queryFn: async ({ pageParam, signal }) => {
-      const currentlyOffline = isOffline || !onlineManager.isOnline();
-      if (!apiClient || currentlyOffline) {
-        const existingData =
-          queryClient.getQueryData<InfiniteData<MailListPageResult, string | undefined>>(
-            listQueryKey,
-          );
-        const loadedItemCount = existingData
-          ? existingData.pages.reduce((sum, page) => sum + page.items.length, 0)
-          : 0;
-        const cached = await readCachedMailListPage(cacheStore, {
-          selection: activeSelection,
-          grouping: syncedPrefs.conversationGrouping,
-          sort,
-          cursor: pageParam,
-          loadedItemCount,
-          accounts,
-          folders,
-        });
-        if (cached.items.length > 0) {
-          return cached;
-        }
-        // Preserve previously hydrated snapshot data if an offline refetch finds an empty
-        // bulk table (e.g. immediately after upgrading or during offline triage invalidation).
-        if (!pageParam && existingData?.pages?.[0] && existingData.pages[0].items.length > 0) {
-          return existingData.pages[0];
-        }
-        if (!apiClient || !onlineManager.isOnline()) {
-          return cached;
-        }
-      }
-      return fetchMailListPage(apiClient, {
-        selection: activeSelection,
-        grouping: syncedPrefs.conversationGrouping,
-        sort,
-        cursor: pageParam && !isCacheMailCursor(pageParam) ? pageParam : undefined,
-        signal,
-        cacheStore,
-        queryClient,
-        accounts,
-        folders,
-        capabilities,
-      });
-    },
-  });
-
-  // When folders finish hydrating offline for a unified view that initially rendered empty,
-  // re-run the local cache read so the unified filter resolves folder roles cleanly.
-  const offlineFoldersHydratedRef = useRef(false);
-  useEffect(() => {
-    const hasFolders = folders.length > 0;
-    const becameReady = hasFolders && !offlineFoldersHydratedRef.current;
-    offlineFoldersHydratedRef.current = hasFolders;
-    if (
-      becameReady &&
-      (isOffline || !onlineManager.isOnline()) &&
-      isStandardListSelection &&
-      activeSelection.kind !== 'folder' &&
-      (listQuery.data?.pages?.[0]?.items.length ?? 0) === 0
-    ) {
-      void listQuery.refetch();
-    }
-  }, [activeSelection.kind, folders.length, isOffline, isStandardListSelection, listQuery]);
-
-  // Instant online & offline SQLite-first open for standard lists and Mail Views:
-  // seed page 1 from indexed `cache.db` tables with `{ updatedAt: 0 }` so the list
-  // renders immediately while the live network fetch reconciles quietly in the background (#1402).
-  useSeedQueryFromCache<InfiniteData<MailListPageResult, string | undefined>>({
-    enabled: Boolean(cacheStore) && isStandardListSelection,
-    queryKey: listQueryKey,
+  const listQuery = useMailListInfiniteQuery({
+    selection: activeSelection,
+    grouping: syncedPrefs.conversationGrouping,
+    sort,
+    accounts,
+    folders,
+    capabilities,
+    apiClient,
+    mailStore,
     queryClient,
-    seedVersion: `${accounts.length}:${folders.length}`,
-    read: async () => {
-      const cachedPage = await readCachedMailListPage(cacheStore, {
-        selection: activeSelection,
-        grouping: syncedPrefs.conversationGrouping,
-        sort,
-        accounts,
-        folders,
-      });
-      if (cachedPage.items.length === 0) {
-        return null;
-      }
-      return {
-        pages: [cachedPage],
-        pageParams: [undefined],
-      };
-    },
+    isOffline,
   });
 
   const scopeKey = `${selectionKey}:${syncedPrefs.conversationGrouping}`;
@@ -1981,64 +1470,100 @@ function EmailScreenInner({
       let bodyHtml: string | null = null;
       let bodyText: string | null = item.snippet || '';
       const messageId = item.latestMessageId || item.id;
-      const workspaceId =
-        authState?.status === 'signed_in' && authState.userId ? authState.userId : 'default';
+      const effectivelyOffline = isOffline || !onlineManager.isOnline();
 
       if (messageId) {
-        let prepared: PreparedMailHtml | null = null;
-        if (cacheStore) {
+        let prepared: { readonly html: string } | null = null;
+        if (mailStore) {
           try {
-            const offlineHtmlCache = createMailHtmlOfflineCache(cacheStore);
-            prepared = await offlineHtmlCache.read(workspaceId, messageId);
+            prepared = await mailStore.readSafeHtml(messageId);
           } catch {
             prepared = null;
           }
-        }
-        const supportsInlineCid = hasCapability(
-          capabilities,
-          MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
-        );
-        if (!prepared && !isOffline && instanceUrl && getAccessToken) {
-          try {
-            const token = await getAccessToken();
-            if (token) {
-              prepared = await fetchAndPrepareMailHtml({
-                instanceUrl,
+          if (!prepared && !effectivelyOffline) {
+            try {
+              const htmlRes = await mailStore.fetchMessageHtml({
                 messageId,
-                accessToken: token,
                 loadRemote: false,
-                inlineCid: supportsInlineCid,
+                capabilities,
+                threadId: item.threadId || null,
+                folderId: item.folderId || null,
+                accountId: item.accountId || null,
+                backgroundCacheWrite: true,
               });
+              prepared = htmlRes.html;
+            } catch {
+              prepared = null;
             }
-          } catch {
-            prepared = null;
           }
-        }
-        if (!prepared && !isOffline && apiClient) {
-          try {
-            const htmlRes = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
-              params: {
-                path: { id: messageId },
-                ...(supportsInlineCid ? { query: { inline_cid: true } } : {}),
-              },
-            });
-            if (htmlRes.response?.ok && htmlRes.data) {
-              const rawDoc = htmlRes.data as unknown as MailMessageHtmlResource;
-              prepared = prepareMailHtmlDocument(
-                {
-                  ...rawDoc,
-                  inline_images: rawDoc.inline_images ?? [],
+        } else if (!effectivelyOffline) {
+          const supportsInlineCid = hasCapability(
+            capabilities,
+            MOBILE_CAPABILITIES.MAIL_HTML_INLINE_CID,
+          );
+          if (instanceUrl && getAccessToken) {
+            try {
+              const token = await getAccessToken();
+              if (token) {
+                prepared = await fetchAndPrepareMailHtml({
+                  instanceUrl,
+                  messageId,
+                  accessToken: token,
+                  loadRemote: false,
+                  inlineCid: supportsInlineCid,
+                });
+              }
+            } catch {
+              prepared = null;
+            }
+          }
+          if (!prepared && apiClient) {
+            try {
+              const htmlRes = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
+                params: {
+                  path: { id: messageId },
+                  ...(supportsInlineCid ? { query: { inline_cid: true } } : {}),
                 },
-                { instanceUrl: instanceUrl || 'https://outpost.local' },
-              );
+              });
+              if (htmlRes.response?.ok && htmlRes.data) {
+                const rawDoc = htmlRes.data as unknown as MailMessageHtmlResource;
+                prepared = prepareMailHtmlDocument(
+                  {
+                    ...rawDoc,
+                    inline_images: rawDoc.inline_images ?? [],
+                  },
+                  { instanceUrl: instanceUrl || 'https://outpost.local' },
+                );
+              }
+            } catch {
+              prepared = null;
             }
-          } catch {
-            prepared = null;
           }
         }
+
         if (prepared?.html) {
           bodyHtml = prepared.html;
-        } else if (!isOffline && apiClient) {
+        } else if (mailStore) {
+          try {
+            if (effectivelyOffline) {
+              const cachedDetail = await mailStore.readMessageDetail(messageId);
+              if (cachedDetail?.text_body) {
+                bodyText = cachedDetail.text_body;
+              }
+            } else {
+              const detailRes = await mailStore.fetchMessageDetail({
+                messageId,
+                capabilities,
+                backgroundCacheWrite: true,
+              });
+              if (detailRes.message?.text_body) {
+                bodyText = detailRes.message.text_body;
+              }
+            }
+          } catch {
+            // Fall back to snippet when message detail is unreachable.
+          }
+        } else if (!effectivelyOffline && apiClient) {
           try {
             const res = await apiClient.GET('/api/v1/mail/messages/{id}', {
               params: { path: { id: messageId } },
@@ -2085,12 +1610,11 @@ function EmailScreenInner({
     },
     [
       apiClient,
-      authState,
-      cacheStore,
       capabilities,
       getAccessToken,
       instanceUrl,
       isOffline,
+      mailStore,
       onPrint,
       setSelectedIds,
     ],
