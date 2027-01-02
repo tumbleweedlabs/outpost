@@ -16,7 +16,7 @@ import {
   type MailListPageResult,
   type MailPrefetchBudget,
 } from '../mail/domain';
-import type { DiskFullGuard } from '../storage/disk-full';
+import { isDiskFullError, type DiskFullGuard } from '../storage/disk-full';
 import type {
   MailBackgroundPrefetchResult,
   MailBackgroundPrefetchStepEvent,
@@ -294,7 +294,7 @@ function createMailPushWarmStepBridge(
   onPersistQueryKey: ((queryKey: QueryKey) => Promise<void>) | undefined,
   signal: AbortSignal | undefined,
   isForeground: (() => boolean) | undefined,
-  initialMailListUpdatedAt: ReadonlyMap<string, number>,
+  initialMailListUpdatedAt?: ReadonlyMap<string, number>,
 ): ((step: MailPushWarmStepEvent) => Promise<void>) | undefined {
   if (!queryClient) {
     return undefined;
@@ -306,6 +306,7 @@ function createMailPushWarmStepBridge(
     queryKey: QueryKey,
     data: unknown,
     latestSeq: string | null,
+    bestEffortPersist = false,
   ): Promise<void> => {
     if (isStopped()) {
       return;
@@ -313,7 +314,17 @@ function createMailPushWarmStepBridge(
     queryClient.setQueryData(queryKey, data);
     tagQuerySeq(queryClient, queryKey, latestSeq, signal);
     if (onPersistQueryKey && !isStopped()) {
-      await onPersistQueryKey(queryKey);
+      if (bestEffortPersist) {
+        try {
+          await onPersistQueryKey(queryKey);
+        } catch (error) {
+          if (isDiskFullError(error)) {
+            throw error;
+          }
+        }
+      } else {
+        await onPersistQueryKey(queryKey);
+      }
     }
   };
 
@@ -323,7 +334,7 @@ function createMailPushWarmStepBridge(
     }
     switch (step.kind) {
       case 'folders':
-        await setTagAndPersist(MAIL_QUERY_KEYS.folders, [...step.items], step.latestSeq);
+        await setTagAndPersist(MAIL_QUERY_KEYS.folders, [...step.items], step.latestSeq, true);
         return;
 
       case 'inbox_page': {
@@ -340,7 +351,7 @@ function createMailPushWarmStepBridge(
           });
           return;
         }
-        const initialUpdatedAt = initialMailListUpdatedAt.get(hashKey(inboxKey));
+        const initialUpdatedAt = initialMailListUpdatedAt?.get(hashKey(inboxKey));
         const currentUpdatedAt = queryClient.getQueryState(inboxKey)?.dataUpdatedAt ?? 0;
         if (
           (initialUpdatedAt !== undefined && currentUpdatedAt !== initialUpdatedAt) ||
@@ -362,7 +373,7 @@ function createMailPushWarmStepBridge(
         return;
 
       case 'follow_up_counts':
-        await setTagAndPersist(MAIL_QUERY_KEYS.followUpCounts, step.counts, step.latestSeq);
+        await setTagAndPersist(MAIL_QUERY_KEYS.followUpCounts, step.counts, step.latestSeq, true);
         return;
 
       case 'message_detail': {
@@ -520,7 +531,6 @@ export function runPushNewMailPrefetch(
 export function runPushMailFollowUpPrefetch(
   options: RunPushMailFollowUpPrefetchOptions,
 ): Promise<PushMailFollowUpPrefetchResult> {
-  const initialMailListUpdatedAt = collectInitialMailListUpdatedAt(options.queryClient);
   return options.stores.mail.warmFollowUpPush({
     reference: options.reference,
     capabilities: options.capabilities,
@@ -534,7 +544,6 @@ export function runPushMailFollowUpPrefetch(
       options.onPersistQueryKey,
       options.signal,
       options.isForeground,
-      initialMailListUpdatedAt,
     ),
   });
 }

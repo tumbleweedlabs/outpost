@@ -5540,6 +5540,105 @@ describe('runPushNewMailPrefetch (#1333)', () => {
       queryClient.clear();
     }
   });
+
+  it('keeps folders and follow_up_counts snapshot persistence best-effort on non-disk-full errors while stopping on SQLITE_FULL (#1790)', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-best-effort-persist.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const apiClient = {
+      GET: jest.fn(async (route: string) => {
+        if (route === '/api/v1/push/notifications/{id}') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              type: 'mail_followup',
+              event_type: 'mail_followup',
+              id: 'mfu_best_effort',
+              target_kind: 'mail_followup',
+              target_id: 'mfu_best_effort',
+              url: '/mail?view=follow_ups',
+              resolved: true,
+            },
+          };
+        }
+        if (route === '/api/v1/mail/folders') {
+          return { response: new Response(null, { status: 200 }), data: { items: [] } };
+        }
+        if (route === '/api/v1/mail/conversations') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [], has_more: false, next_cursor: null },
+          };
+        }
+        if (route === '/api/v1/mail/follow-ups') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { due: [], due_count: 0, waiting: [], waiting_count: 0 },
+          };
+        }
+        if (route === '/api/v1/mail/follow-ups/counts') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { due: 0, pending: 0, total: 0 },
+          };
+        }
+        return { response: new Response(null, { status: 404 }) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    try {
+      const stores = createTestStores(store, apiClient);
+
+      // Non-disk-full snapshot persistence failure on `folders` does not fail the push warm.
+      const mailRes = await runPushNewMailPrefetch({
+        stores,
+        reference: 'prf_best_effort_mail',
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          if (hashKey(key) === hashKey(MAIL_QUERY_KEYS.folders)) {
+            throw new Error('SQLITE_BUSY: database is locked');
+          }
+        },
+      });
+      expect(mailRes.status).toBe('completed');
+      expect(mailRes.failedSteps).toEqual([]);
+
+      // Non-disk-full snapshot persistence failure on `follow_up_counts` does not fail the push warm.
+      const fuRes = await runPushMailFollowUpPrefetch({
+        stores,
+        reference: 'prf_best_effort_fu',
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          if (hashKey(key) === hashKey(MAIL_QUERY_KEYS.followUpCounts)) {
+            throw new Error('SQLITE_BUSY: database is locked');
+          }
+        },
+      });
+      expect(fuRes.status).toBe('completed');
+      expect(fuRes.failedSteps).toEqual([]);
+
+      // Disk-full (`SQLITE_FULL`) on `folders` still rethrows and halts with `disk_full`.
+      const diskFullRes = await runPushNewMailPrefetch({
+        stores,
+        reference: 'prf_disk_full_folders',
+        queryClient,
+        onPersistQueryKey: async (key) => {
+          if (hashKey(key) === hashKey(MAIL_QUERY_KEYS.folders)) {
+            throw new Error('SQLITE_FULL: database or disk is full');
+          }
+        },
+      });
+      expect(diskFullRes.status).toBe('disk_full');
+      expect(diskFullRes.stoppedOnDiskFull).toBe(true);
+    } finally {
+      queryClient.clear();
+      await store.close();
+    }
+  });
 });
 
 describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
