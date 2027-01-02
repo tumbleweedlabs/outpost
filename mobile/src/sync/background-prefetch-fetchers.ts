@@ -1,15 +1,10 @@
-import type { OutpostApiClient } from '@outpost/api-client';
+import { parseLatestSeq, recordQuerySeqValue } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
 import type { CapabilitySource } from '../auth/capabilities';
 import type { MobileAppStores } from '../core/runtime/app-stores';
+import type { MailListPageResult, MailListSort } from '../mail/domain';
 import type { NotesSort } from '../notes';
-import {
-  fetchMailListPage,
-  type MailListPageResult,
-  type MailListSort,
-} from '../screens/email/mail-queries';
-import type { CacheStore } from '../storage/cache-db';
 
 import {
   DEFAULT_INBOX_SELECTION_KEY,
@@ -49,9 +44,10 @@ import {
  * screen imports.
  */
 export interface BackgroundPrefetchFetcherDeps {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore?: CacheStore | null;
-  readonly stores?: Pick<MobileAppStores, 'tasks' | 'calendar' | 'contacts' | 'drive'> | null;
+  readonly stores?: Pick<
+    MobileAppStores,
+    'mail' | 'tasks' | 'calendar' | 'contacts' | 'drive'
+  > | null;
   readonly queryClient?: QueryClient;
   readonly capabilities?: CapabilitySource;
 }
@@ -62,28 +58,41 @@ const TASK_VIEWS: ReadonlySet<string> = new Set(['all', 'today', 'upcoming']);
 export function createBackgroundPrefetchFetchers(
   deps: BackgroundPrefetchFetcherDeps,
 ): (queryKey: QueryKey) => BackgroundPrefetchFetcher | null {
-  const { apiClient, cacheStore, stores, queryClient, capabilities } = deps;
+  const { stores, queryClient, capabilities } = deps;
   return (queryKey) => {
     const [root, kind, a, b, c, ...rest] = queryKey as readonly unknown[];
 
     if (root === 'mail' && kind === 'list' && a === DEFAULT_INBOX_SELECTION_KEY) {
-      if ((b !== 'grouped' && b !== 'flat') || typeof c !== 'string' || !MAIL_SORTS.has(c)) {
+      if (
+        !stores ||
+        (b !== 'grouped' && b !== 'flat') ||
+        typeof c !== 'string' ||
+        !MAIL_SORTS.has(c)
+      ) {
         return null;
       }
       const grouping = b === 'grouped';
       const sort = c as MailListSort;
       return async (signal) => {
-        const page = await fetchMailListPage(apiClient, {
+        const res = await stores.mail.fetchListPage({
           selection: { kind: 'unified', id: 'all_inboxes' },
           grouping,
           sort,
           signal,
-          cacheStore,
-          queryClient,
           capabilities,
+          client: 'background',
         });
+        if (res.fromCache) {
+          throw new Error('Mail Inbox background prefetch fell back to cached data.');
+        }
+        if (queryClient && res.latestSeq !== null) {
+          const parsedSeq = parseLatestSeq(res.latestSeq);
+          if (parsedSeq !== undefined) {
+            recordQuerySeqValue(queryClient, queryKey, parsedSeq, { signal });
+          }
+        }
         const data: InfiniteData<MailListPageResult, string | undefined> = {
-          pages: [page],
+          pages: [res.page],
           pageParams: [undefined],
         };
         return data;
@@ -320,33 +329,24 @@ export function createNotesBackgroundPrefetchRunner(
 }
 
 export interface CreateMailBackgroundPrefetchRunnerDeps {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'mail'>;
   readonly queryClient?: QueryClient;
-  readonly instanceUrl?: string | null;
-  readonly getAccessToken?: () => Promise<string | null | undefined> | string | null | undefined;
-  readonly fetchImpl?: typeof fetch;
-  readonly protocolRevision?: number;
   readonly capabilities?: CapabilitySource;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
 }
 
 /**
  * Builds the `prefetchMail` runner passed to `runBackgroundReadPrefetch`,
- * keeping screen/mail imports isolated from `background-prefetch.ts`.
+ * delegating directly to `stores.mail.prefetchBackground` through the thin
+ * snapshot-bridge adapter.
  */
 export function createMailBackgroundPrefetchRunner(
   deps: CreateMailBackgroundPrefetchRunnerDeps,
 ): (ctx: PrefetchMailContext) => Promise<MailBackgroundPrefetchResult> {
-  return (ctx) =>
-    runMailBackgroundPrefetch({
-      apiClient: deps.apiClient,
-      cacheStore: deps.cacheStore,
+  return async (ctx) => {
+    const res = await runMailBackgroundPrefetch({
+      stores: deps.stores,
       queryClient: deps.queryClient,
-      instanceUrl: deps.instanceUrl,
-      getAccessToken: deps.getAccessToken,
-      fetchImpl: deps.fetchImpl,
-      protocolRevision: deps.protocolRevision,
       capabilities: deps.capabilities,
       budget: ctx.budget,
       signal: ctx.signal,
@@ -354,4 +354,12 @@ export function createMailBackgroundPrefetchRunner(
       diskFullGuard: ctx.diskFullGuard,
       onPersistQueryKey: deps.onPersistQueryKey,
     });
+    if (res.failedSteps.length === 0 && res.staleGeneration) {
+      return {
+        ...res,
+        failedSteps: ['mail:stale_generation'],
+      };
+    }
+    return res;
+  };
 }

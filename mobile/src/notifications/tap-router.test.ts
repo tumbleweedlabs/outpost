@@ -1,13 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import { createMemoryOutpostPushBridge } from '../../modules/outpost-push/src';
 import type { WipeInProgressMarkerStore } from '../auth/signout';
 import type { TerminalWipeCoordinator, TerminalWipeEvent } from '../core/contracts';
+import { MAIL_QUERY_KEYS } from '../mail/domain';
 import type { AppId } from '../navigation/apps';
 import {
   getOverlayDetailStack,
@@ -16,9 +13,12 @@ import {
   subscribeOverlayOpenInApp,
   type WorkspaceLinkTarget,
 } from '../navigation/link-router';
-import { MAIL_QUERY_KEYS } from '../screens/email/mail-queries';
-import { getCachedMailConversation, getCachedMailMessage, openCacheDatabase } from '../storage';
-import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import {
+  createDeferred,
+  createStoreCoreTestContext,
+  flushMicrotasks,
+} from '../stores/core/test-harness';
+import { createMailReadThroughStore } from '../stores/mail';
 import {
   createNotificationTapRouter,
   normalizeLocalNotificationTap,
@@ -1321,12 +1321,8 @@ describe('notification tap-router', () => {
     expect(openedTargets.map((t) => t.id)).toEqual(['thr_locked_1']);
   });
 
-  it('seeds QueryClient directly and persists to cache.db with fetched conversation and message payloads before opening so the reader never double-fetches and stays readable offline (#1333)', async () => {
-    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-tap-seed-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
+  it('seeds QueryClient directly and persists via stores.mail with fetched conversation and message payloads before opening so the reader never double-fetches and stays readable offline (#1333, #1791)', async () => {
+    const ctx = await createStoreCoreTestContext();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
@@ -1334,6 +1330,7 @@ describe('notification tap-router', () => {
       id: 'thr_seed_1',
       account_id: 'acc_1',
       subject: 'Quarterly review',
+      views: ['vw_focus'],
       messages: [
         {
           id: 'msg_seed_1',
@@ -1360,6 +1357,7 @@ describe('notification tap-router', () => {
       is_read: false,
       is_flagged: false,
       has_html: false,
+      views: ['vw_travel'],
     };
 
     const apiClient = createFakeApiClient(async (routePath, init) => {
@@ -1379,13 +1377,20 @@ describe('notification tap-router', () => {
       return { response: { ok: false, status: 404 }, error: { status: 404 } };
     });
 
+    const mailStore = createMailReadThroughStore({
+      core: ctx.core,
+      userId: ctx.scope.userId,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
+
     let cachedConvAtOpen: unknown = null;
     let cachedMsgAtOpen: unknown = null;
 
     const router = createNotificationTapRouter({
       getApiClient: () => apiClient,
       queryClient,
-      getCacheStore: () => cacheStore,
+      getMailStore: () => mailStore,
       isOffline: () => false,
       navigateToApp: () => undefined,
       openTarget: (target) => {
@@ -1445,22 +1450,22 @@ describe('notification tap-router', () => {
       expect(resolvedMsg).toEqual(messagePayload);
       expect(readerMsgFetch).not.toHaveBeenCalled();
 
-      // Background cache.db persistence keeps tapped emails readable offline after restart.
-      await expect(
-        (async () => {
-          for (let attempt = 0; attempt < 20; attempt += 1) {
-            const convRow = await getCachedMailConversation(cacheStore, 'thr_seed_1');
-            const msgRow = await getCachedMailMessage(cacheStore, 'msg_seed_2');
-            if (convRow?.detail && msgRow?.detail) {
-              return { conv: convRow.detail, msg: msgRow.detail };
-            }
-            await Promise.resolve();
-          }
-          return null;
-        })(),
-      ).resolves.toEqual({ conv: conversationPayload, msg: messagePayload });
+      // Background stores.mail persistence keeps tapped emails readable offline after restart.
+      await ctx.core.queue.drain();
+      const convRecord = await mailStore.readCachedConversation('thr_seed_1');
+      const msgRecord = await mailStore.readCachedMessage('msg_seed_2');
+      expect(convRecord?.detail).toEqual(conversationPayload);
+      expect(convRecord?.folderIds).toEqual(['fld_inbox']);
+      expect(
+        (await mailStore.listCachedConversations({ viewId: 'vw_focus' })).map((c) => c.threadId),
+      ).toEqual(['thr_seed_1']);
+      expect(msgRecord?.detail).toEqual(messagePayload);
+      expect(msgRecord?.folderId).toBe('fld_inbox');
+      expect(
+        (await mailStore.listCachedMessages({ viewId: 'vw_travel' })).map((m) => m.messageId),
+      ).toEqual(['msg_seed_2']);
 
-      // 3. Unavailable 404 target does NOT seed QueryClient.
+      // 3. Unavailable 404 target does NOT seed QueryClient or stores.mail.
       const missingRes = await router.handleTap({
         launchMode: 'warm_tap',
         eventType: 'mail',
@@ -1470,10 +1475,433 @@ describe('notification tap-router', () => {
       });
       expect(missingRes).toMatchObject({ status: 'target_unavailable' });
       expect(queryClient.getQueryData(MAIL_QUERY_KEYS.message('msg_missing_9'))).toBeUndefined();
+      await ctx.core.queue.drain();
+      expect(await mailStore.readMessageDetail('msg_missing_9')).toBeNull();
     } finally {
       queryClient.clear();
-      await cacheStore.close();
-      await rm(tempDir, { recursive: true, force: true });
+      await ctx.cleanup();
+    }
+  });
+
+  it('persists verified email-thread and email-message records through static mailStore and enforces pre-dispatch fencing, rebuild generation, and session-swap isolation (#1791)', async () => {
+    const ctxA = await createStoreCoreTestContext({
+      scope: { userId: 'usr_a', familyId: 'fam_a' },
+    });
+    const ctxB = await createStoreCoreTestContext({
+      scope: { userId: 'usr_b', familyId: 'fam_b' },
+    });
+
+    const convDeferred = createDeferred<unknown>();
+    const msgDeferred = createDeferred<unknown>();
+    const rebuildDeferred = createDeferred<unknown>();
+    const swapDeferred = createDeferred<unknown>();
+
+    const apiClient = createFakeApiClient(async (routePath, init) => {
+      const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
+      if (routePath === '/api/v1/mail/conversations/{id}' && id === 'thr_direct') {
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'thr_direct',
+            account_id: 'acc_a',
+            subject: 'Static mailStore thread',
+            messages: [
+              {
+                id: 'msg_direct_1',
+                thread_id: 'thr_direct',
+                account_id: 'acc_a',
+                folder_id: 'fld_inbox',
+                subject: 'Static mailStore thread',
+                received_at: '2026-12-23T11:00:00Z',
+                is_read: true,
+                is_flagged: true,
+              },
+            ],
+          },
+        };
+      }
+      if (routePath === '/api/v1/mail/conversations/{id}' && id === 'thr_fenced') {
+        return convDeferred.promise;
+      }
+      if (routePath === '/api/v1/mail/messages/{id}' && id === 'msg_fenced') {
+        return msgDeferred.promise;
+      }
+      if (routePath === '/api/v1/mail/messages/{id}' && id === 'msg_rebuild') {
+        return rebuildDeferred.promise;
+      }
+      if (routePath === '/api/v1/mail/conversations/{id}' && id === 'thr_swap') {
+        return swapDeferred.promise;
+      }
+      return { response: { ok: false, status: 404 }, error: { status: 404 } };
+    });
+
+    const mailStoreA = createMailReadThroughStore({
+      core: ctxA.core,
+      userId: ctxA.scope.userId,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
+    const mailStoreB = createMailReadThroughStore({
+      core: ctxB.core,
+      userId: ctxB.scope.userId,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
+
+    try {
+      // 1. Static `mailStore` option persists conversation records cleanly.
+      const staticRouter = createNotificationTapRouter({
+        getApiClient: () => apiClient,
+        mailStore: mailStoreA,
+        isOffline: () => false,
+        navigateToApp: () => undefined,
+        openTarget: () => undefined,
+      });
+
+      const directRes = await staticRouter.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_thread',
+        targetId: 'thr_direct',
+        url: '/mail?message=thr_direct',
+      });
+      expect(directRes).toMatchObject({ status: 'opened_item' });
+      await ctxA.core.queue.drain();
+      expect(await mailStoreA.readConversation('thr_direct')).toMatchObject({
+        id: 'thr_direct',
+        subject: 'Static mailStore thread',
+      });
+
+      // 2. Pre-dispatch tombstone fence blocks stale in-flight thread tap from resurrecting evicted thread.
+      const fencedThreadTap = staticRouter.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_thread',
+        targetId: 'thr_fenced',
+        url: '/mail?message=thr_fenced',
+      });
+      await flushMicrotasks();
+      await mailStoreA.evictByThread('thr_fenced', { fence: true });
+      convDeferred.resolve({
+        response: new Response(null, { status: 200 }),
+        data: {
+          id: 'thr_fenced',
+          account_id: 'acc_a',
+          subject: 'Deleted while in flight',
+          messages: [
+            {
+              id: 'msg_in_fenced',
+              thread_id: 'thr_fenced',
+              account_id: 'acc_a',
+              folder_id: 'fld_inbox',
+              received_at: '2026-12-23T11:05:00Z',
+              is_read: false,
+              is_flagged: false,
+            },
+          ],
+        },
+      });
+      expect(await fencedThreadTap).toMatchObject({ status: 'opened_item' });
+      await ctxA.core.queue.drain();
+      expect(await mailStoreA.readConversation('thr_fenced')).toBeNull();
+
+      // 3. Pre-dispatch tombstone fence blocks stale in-flight message tap from resurrecting evicted message.
+      const fencedMsgTap = staticRouter.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_message',
+        targetId: 'msg_fenced',
+        url: '/mail?message=msg_fenced',
+      });
+      await flushMicrotasks();
+      await mailStoreA.evictMessages(['msg_fenced'], { fence: true });
+      msgDeferred.resolve({
+        response: new Response(null, { status: 200 }),
+        data: {
+          id: 'msg_fenced',
+          thread_id: 'thr_other',
+          account_id: 'acc_a',
+          folder_id: 'fld_inbox',
+          subject: 'Deleted message',
+          received_at: '2026-12-23T11:06:00Z',
+          is_read: false,
+          is_flagged: false,
+        },
+      });
+      expect(await fencedMsgTap).toMatchObject({ status: 'opened_item' });
+      await ctxA.core.queue.drain();
+      expect(await mailStoreA.readMessageDetail('msg_fenced')).toBeNull();
+
+      // 4. Rebuild generation captured before network dispatch drops stale write after cache rebuild.
+      const rebuildTap = staticRouter.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_message',
+        targetId: 'msg_rebuild',
+        url: '/mail?message=msg_rebuild',
+      });
+      await flushMicrotasks();
+      await ctxA.cache.rebuild();
+      rebuildDeferred.resolve({
+        response: new Response(null, { status: 200 }),
+        data: {
+          id: 'msg_rebuild',
+          thread_id: 'thr_rebuild',
+          account_id: 'acc_a',
+          folder_id: 'fld_inbox',
+          subject: 'Pre-rebuild message',
+          received_at: '2026-12-23T11:07:00Z',
+          is_read: false,
+          is_flagged: false,
+        },
+      });
+      expect(await rebuildTap).toMatchObject({ status: 'opened_item' });
+      await ctxA.core.queue.drain();
+      expect(await mailStoreA.readMessageDetail('msg_rebuild')).toBeNull();
+
+      // 5. Swapping active session's mailStore mid-flight supersedes the tap so session A data
+      //    never leaks into QueryClient, openTarget, or session B's SQLite store.
+      let activeStore = mailStoreA;
+      const swapQueryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+      const swapOpenedTargets: WorkspaceLinkTarget[] = [];
+      const dynamicRouter = createNotificationTapRouter({
+        getApiClient: () => apiClient,
+        queryClient: swapQueryClient,
+        getMailStore: () => activeStore,
+        isOffline: () => false,
+        navigateToApp: () => undefined,
+        openTarget: (target) => {
+          swapOpenedTargets.push(target);
+        },
+      });
+
+      const swapTap = dynamicRouter.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_thread',
+        targetId: 'thr_swap',
+        url: '/mail?message=thr_swap',
+      });
+      await flushMicrotasks();
+      activeStore = mailStoreB;
+      swapDeferred.resolve({
+        response: new Response(null, { status: 200 }),
+        data: {
+          id: 'thr_swap',
+          account_id: 'acc_a',
+          subject: 'Session A confidential thread',
+          messages: [
+            {
+              id: 'msg_swap',
+              thread_id: 'thr_swap',
+              account_id: 'acc_a',
+              folder_id: 'fld_inbox',
+              received_at: '2026-12-23T11:08:00Z',
+              is_read: false,
+              is_flagged: false,
+            },
+          ],
+        },
+      });
+      expect(await swapTap).toEqual({ status: 'superseded', launchMode: 'warm_tap' });
+      await Promise.all([ctxA.core.queue.drain(), ctxB.core.queue.drain()]);
+      expect(swapOpenedTargets).toEqual([]);
+      expect(
+        swapQueryClient.getQueryData(MAIL_QUERY_KEYS.conversation('thr_swap')),
+      ).toBeUndefined();
+      expect(await mailStoreA.readConversation('thr_swap')).toBeNull();
+      expect(await mailStoreB.readConversation('thr_swap')).toBeNull();
+      swapQueryClient.clear();
+    } finally {
+      await Promise.all([ctxA.cleanup(), ctxB.cleanup()]);
+    }
+  });
+
+  it('clears stale Mail View links on omitted views when mail_view_summaries is supported, preserves them on older servers, and recaptures fence/generation before a 401 retry (#1791)', async () => {
+    const ctx = await createStoreCoreTestContext();
+    let retryAttempt = 0;
+    let capabilities: readonly string[] = ['mail_view_summaries'];
+
+    const apiClient = createFakeApiClient(async (routePath, init) => {
+      const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
+      if (routePath === '/api/v1/mail/conversations/{id}' && id === 'thr_views') {
+        // Server omits `views` (omitempty) when the conversation is no longer in any view.
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'thr_views',
+            account_id: 'acc_1',
+            subject: 'Left newsletters',
+            messages: [
+              {
+                id: 'msg_in_views',
+                thread_id: 'thr_views',
+                account_id: 'acc_1',
+                folder_id: 'fld_inbox',
+                received_at: '2026-12-23T12:00:00Z',
+                is_read: false,
+                is_flagged: false,
+              },
+            ],
+          },
+        };
+      }
+      if (routePath === '/api/v1/mail/messages/{id}' && id === 'msg_views') {
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'msg_views',
+            thread_id: 'thr_views',
+            account_id: 'acc_1',
+            folder_id: 'fld_inbox',
+            subject: 'Left newsletters message',
+            received_at: '2026-12-23T12:01:00Z',
+            is_read: false,
+            is_flagged: false,
+          },
+        };
+      }
+      if (routePath === '/api/v1/mail/messages/{id}' && id === 'msg_401_retry') {
+        retryAttempt += 1;
+        if (retryAttempt === 1) {
+          return { response: { ok: false, status: 401 }, error: { status: 401 } };
+        }
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            id: 'msg_401_retry',
+            thread_id: 'thr_retry',
+            account_id: 'acc_1',
+            folder_id: 'fld_inbox',
+            subject: 'Recovered after 401 refresh',
+            received_at: '2026-12-23T12:05:00Z',
+            is_read: false,
+            is_flagged: false,
+          },
+        };
+      }
+      return { response: { ok: false, status: 404 }, error: { status: 404 } };
+    });
+
+    const mailStore = createMailReadThroughStore({
+      core: ctx.core,
+      userId: ctx.scope.userId,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
+
+    try {
+      // Seed pre-existing view memberships for both conversation and message.
+      await mailStore.upsertConversations([
+        {
+          threadId: 'thr_views',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          viewIds: ['vw_newsletters'],
+          subject: 'Left newsletters',
+          latestAt: '2026-12-23T12:00:00Z',
+        },
+      ]);
+      await mailStore.upsertMessages([
+        {
+          messageId: 'msg_views',
+          threadId: 'thr_views',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          viewIds: ['vw_newsletters'],
+          dateIso: '2026-12-23T12:01:00Z',
+        },
+      ]);
+      expect((await mailStore.listCachedConversations({ viewId: 'vw_newsletters' })).length).toBe(
+        1,
+      );
+      expect((await mailStore.listCachedMessages({ viewId: 'vw_newsletters' })).length).toBe(1);
+
+      const router = createNotificationTapRouter({
+        getApiClient: () => apiClient,
+        mailStore,
+        getCapabilities: () => capabilities,
+        authSignOutController: {
+          handleApiAuthFailure: jest.fn(async () => {
+            // Simulate a cache rebuild + eviction happening between attempt 1 (401) and retry attempt 2.
+            await mailStore.evictMessages(['msg_401_retry'], { fence: true });
+            await ctx.cache.rebuild();
+            return {
+              action: 'retry_with_token' as const,
+              accessToken: 'fresh_token',
+              accessExpiresAt: '2026-12-23T13:00:00Z',
+              wiped: false as const,
+            };
+          }),
+        },
+        isOffline: () => false,
+        navigateToApp: () => undefined,
+        openTarget: () => undefined,
+      });
+
+      // 1. Without `mail_view_summaries`, omitted `views` preserves existing view memberships.
+      capabilities = [];
+      await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_thread',
+        targetId: 'thr_views',
+        url: '/mail?message=thr_views',
+      });
+      await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_message',
+        targetId: 'msg_views',
+        url: '/mail?message=msg_views',
+      });
+      await ctx.core.queue.drain();
+      expect((await mailStore.listCachedConversations({ viewId: 'vw_newsletters' })).length).toBe(
+        1,
+      );
+      expect((await mailStore.listCachedMessages({ viewId: 'vw_newsletters' })).length).toBe(1);
+
+      // 2. With `mail_view_summaries`, omitted `views` clears stale view memberships authoritatively.
+      capabilities = ['mail_view_summaries'];
+      await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_thread',
+        targetId: 'thr_views',
+        url: '/mail?message=thr_views',
+      });
+      await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_message',
+        targetId: 'msg_views',
+        url: '/mail?message=msg_views',
+      });
+      await ctx.core.queue.drain();
+      expect(await mailStore.listCachedConversations({ viewId: 'vw_newsletters' })).toEqual([]);
+      expect(await mailStore.listCachedMessages({ viewId: 'vw_newsletters' })).toEqual([]);
+
+      // 3. After a 401 refresh where eviction & rebuild occurred before retry dispatch,
+      //    recaptured fence token & generation allow the fresh retry payload to persist.
+      const retryRes = await router.handleTap({
+        launchMode: 'warm_tap',
+        eventType: 'mail',
+        targetKind: 'mail_message',
+        targetId: 'msg_401_retry',
+        url: '/mail?message=msg_401_retry',
+      });
+      expect(retryRes).toMatchObject({ status: 'opened_item' });
+      expect(retryAttempt).toBe(2);
+      await ctx.core.queue.drain();
+      expect(await mailStore.readMessageDetail('msg_401_retry')).toMatchObject({
+        id: 'msg_401_retry',
+        subject: 'Recovered after 401 refresh',
+      });
+    } finally {
+      await ctx.cleanup();
     }
   });
 });

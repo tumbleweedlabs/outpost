@@ -20,8 +20,6 @@ import {
   recordRecentOpenedItem,
   recordRecentSearch,
   type CacheStore,
-  upsertMailMessagesFromSummaries,
-  upsertMailSearchItems,
 } from '../../src/storage';
 import {
   createNodeSqliteDriver,
@@ -393,8 +391,25 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     });
 
     try {
-      // 2. Hydrate cache.db FTS5 Email table from real server responses.
-      await upsertMailMessagesFromSummaries(storage.cache, syncedMessages);
+      // 2. Hydrate cache.db Mail bulk & FTS5 tables strictly through stores.mail.
+      const foldersRes = await stores.mail.fetchFolders();
+      const accountFolders = foldersRes.data.filter((f) => f.account_id === account.id);
+      assert.ok(accountFolders.length > 0, 'Expected synced folders for test mail account');
+      for (const folder of accountFolders) {
+        const pageRes = await stores.mail.fetchListPage({
+          selection: { kind: 'folder', id: folder.id },
+          grouping: false,
+          limit: 50,
+          folders: accountFolders,
+        });
+        assert.equal(pageRes.fromCache, false);
+        if (pageRes.page.items.length > 0) {
+          assert.equal(pageRes.cacheWrite.committed, true);
+        }
+      }
+      assert.equal((await stores.mail.readCachedMessage(msgStay.id))?.messageId, msgStay.id);
+      assert.equal((await stores.mail.readCachedMessage(msgMove.id))?.messageId, msgMove.id);
+      assert.equal((await stores.mail.readCachedMessage(msgDelete.id))?.messageId, msgDelete.id);
 
       await recordRecentOpenedItem(storage.cache, {
         pillar: 'mail',
@@ -459,6 +474,8 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         mailAfterLive.map((h) => h.messageId),
         [msgStay.id],
       );
+      assert.equal(await stores.mail.readCachedMessage(msgDelete.id), null);
+      assert.equal((await stores.mail.readCachedMessage(msgStay.id))?.messageId, msgStay.id);
 
       // Deleted items were also removed from recently opened items.
       const remainingRecents = await listRecentOpenedItems(storage.cache);
@@ -794,7 +811,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       });
 
       await storage.cache.setSyncCursor('1');
-      await upsertMailSearchItems(storage.cache, [
+      const pre410MailSeed = await stores.mail.upsertSearchItems([
         {
           messageId: 'msg_before_410',
           threadId: 'thr_before_410',
@@ -809,6 +826,12 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           hasAttachments: false,
         },
       ]);
+      assert.equal(pre410MailSeed.ok, true);
+      assert.equal(pre410MailSeed.writtenCount, 1);
+      assert.deepEqual(
+        (await stores.search.searchMail('cafe')).map((h) => h.messageId),
+        ['msg_before_410'],
+      );
       await stores.contacts.upsertFromDetail(
         {
           id: 'cnt_before_410',
@@ -904,7 +927,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       assert.deepEqual(await listRecentOpenedItems(storage.cache), []);
 
       // Recreated FTS5 tables work immediately for fresh indexing and diacritic-folded queries.
-      await upsertMailSearchItems(storage.cache, [
+      const post410MailSeed = await stores.mail.upsertSearchItems([
         {
           messageId: 'msg_after_410',
           threadId: 'thr_after_410',
@@ -919,6 +942,8 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           hasAttachments: false,
         },
       ]);
+      assert.equal(post410MailSeed.ok, true);
+      assert.equal(post410MailSeed.writtenCount, 1);
       const post410CalendarSeed = await stores.calendar.ingestSearchHits(
         [
           {

@@ -25,9 +25,8 @@ import {
   DEVICE_SETTING_KEYS,
 } from '../../storage/device-settings-store';
 import { resolveStorageNamespaceRoots } from '../../storage/paths';
-import { upsertDriveSearchItems } from '../../storage/search-index';
 import { openMobileStorage } from '../../storage/storage';
-import { upsertDriveBulkItemsTx } from '../../stores/drive';
+import { upsertDriveBulkItemsTx, upsertDriveSearchItemsTx } from '../../stores/drive';
 import {
   createInstanceHealthProbe,
   createInstanceReachabilityTracker,
@@ -1267,9 +1266,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         idempotencyKey: '33333333-4444-4555-8666-777777777777',
         displayLabel: 'Dev sync test change',
       });
-      await seedStorage.cache.withDatabase(async (db) => {
+      await seedStorage.cache.withTransaction(async (tx) => {
         await upsertDriveBulkItemsTx(
-          db,
+          tx,
           [
             {
               id: 'fld_root',
@@ -1295,16 +1294,24 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           ],
           { now: '2026-01-15T12:00:00.000Z' },
         );
+        await upsertDriveSearchItemsTx(
+          tx,
+          [
+            {
+              id: 'itm_rename_1',
+              kind: 'file',
+              name: 'Original.txt',
+              parent_id: 'fld_sub',
+              path: '/Root Folder/Sub Folder/Original.txt',
+              size_bytes: 0,
+              starred: false,
+              hidden: false,
+              modified_at: '2026-01-15T12:00:00.000Z',
+            },
+          ],
+          { now: '2026-01-15T12:00:00.000Z' },
+        );
       });
-      await upsertDriveSearchItems(seedStorage.cache, [
-        {
-          itemId: 'itm_rename_1',
-          kind: 'file',
-          name: 'Original.txt',
-          parentId: 'fld_sub',
-          path: '/Root Folder/Sub Folder/Original.txt',
-        },
-      ]);
       await seedStorage.close();
 
       const runtime = createTestWorkspaceRuntime(harness, {
