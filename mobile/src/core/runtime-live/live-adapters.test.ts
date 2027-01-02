@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { createOutpostClient } from '@outpost/api-client';
-import { QueryClient } from '@tanstack/react-query';
+import { createOutpostClient, getQuerySeq } from '@outpost/api-client';
+import { hashKey, QueryClient } from '@tanstack/react-query';
 
 import {
   DEFAULT_DOCUMENTS_ROOT_DOCUMENT_ID,
@@ -22,6 +22,8 @@ import {
   type ContactSummary,
   type GroupSummary,
 } from '../../contacts';
+import { MAIL_QUERY_KEYS } from '../../mail/domain';
+import { DEFAULT_INBOX_SELECTION_KEY } from '../../sync/background-prefetch';
 import {
   ALL_NOTES_SCOPE,
   NOTES_QUERY_KEYS,
@@ -2562,6 +2564,247 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         }),
       );
       expect(createScratchpadOfflineCache).toHaveBeenCalledTimes(1);
+      expect(dummyCache.getValue).not.toHaveBeenCalled();
+      expect(dummyCache.setValue).not.toHaveBeenCalled();
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  it('routes Mail warm-up, background read-prefetch, Inbox fetcher (+ latestSeq), and inactive-tab refresh directly through ctx.stores.mail (#1789)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const transport = createLiveInstanceTransportPort({ platform: 'ios' });
+    const apiClient = createOutpostClient({ baseUrl: 'https://outpost.example' });
+    const dummyCache = {
+      getValue: jest.fn(async () => null),
+      setValue: jest.fn(async () => undefined),
+    } as unknown as CacheStore;
+    const dummyQueue = {} as PendingChangesEngine;
+    const dummyNotesStaging = {} as DurableNotesStagingStore;
+
+    let nextPrefetchOverrides: {
+      readonly stoppedOnDiskFull?: boolean;
+      readonly aborted?: boolean;
+      readonly staleGeneration?: boolean;
+      readonly failedSteps?: readonly string[];
+    } = {};
+
+    const sampleAccount = {
+      id: 'acc_live_1',
+      email: 'ada@example.test',
+      include_in_all_inboxes: true,
+      local_copy_window: '90d',
+      state: 'connected',
+    };
+    const samplePage = {
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      totalCount: 0,
+    };
+
+    const prefetchBackground = jest.fn(async (opts) => {
+      await opts?.onStep?.({
+        kind: 'accounts',
+        items: [sampleAccount],
+        latestSeq: '88',
+      });
+      await opts?.onStep?.({
+        kind: 'inbox_page',
+        grouping: true,
+        sort: 'default',
+        page: samplePage,
+        latestSeq: '89',
+      });
+      return {
+        budget: opts?.budget ?? 'full',
+        accountsProcessed: 1,
+        foldersScanned: 1,
+        mailViewsPrefetched: 0,
+        conversationsCached: 0,
+        messagesCached: 0,
+        safeHtmlCached: 0,
+        skippedUnsafeHtmlCount: 0,
+        prunedConversations: 0,
+        prunedMessages: 0,
+        sweptOrphanLegacyHtmlKeys: 0,
+        stoppedOnDiskFull: nextPrefetchOverrides.stoppedOnDiskFull ?? false,
+        aborted: nextPrefetchOverrides.aborted ?? false,
+        staleGeneration: nextPrefetchOverrides.staleGeneration ?? false,
+        failedSteps: nextPrefetchOverrides.failedSteps ?? [],
+      };
+    });
+
+    const fetchListPage = jest.fn(async () => ({
+      page: samplePage,
+      latestSeq: '91',
+      fromCache: false,
+      cacheWrite: {
+        status: 'committed' as const,
+        committed: true,
+        writtenCount: 0,
+        skippedFencedCount: 0,
+        skippedStaleCount: 0,
+      },
+    }));
+
+    const stores = createTestMobileAppStores({
+      mail: {
+        prefetchBackground,
+        fetchListPage,
+      },
+    });
+
+    try {
+      // 1. Warm-up runner delegates to ctx.stores.mail.prefetchBackground with short budget
+      //    and propagates staleGeneration / stoppedOnDiskFull.
+      const warmupRunners = transport.createWarmupRunners!({
+        scope: { instanceUrl: 'https://outpost.example', familyId: 'fam_1', userId: 'usr_1' },
+        apiClient,
+        backgroundApiClient: apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        getCapabilities: () => [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      });
+      const warmupOutcome = await warmupRunners.mail!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(warmupOutcome).toEqual({ ok: true, stoppedOnDiskFull: false });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+          budget: 'short',
+        }),
+      );
+      expect(queryClient.getQueryData(MAIL_QUERY_KEYS.accounts)).toEqual([sampleAccount]);
+      expect(getQuerySeq(queryClient, hashKey(MAIL_QUERY_KEYS.accounts))).toBe(88n);
+
+      nextPrefetchOverrides = { staleGeneration: true };
+      const staleOutcome = await warmupRunners.mail!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(staleOutcome).toEqual({ ok: false, stoppedOnDiskFull: false });
+      nextPrefetchOverrides = {};
+
+      // 2. Background read-prefetch runner & fetcherFor delegate to ctx.stores.mail,
+      //    persist compact launch snapshots, and record latestSeq.
+      queryClient.clear();
+      prefetchBackground.mockClear();
+      const persistedKeys: unknown[] = [];
+      const bindings = await transport.createBackgroundReadPrefetchSteps!({
+        instanceUrl: 'https://outpost.example',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        budget: 'short',
+        diskFullGuard: createDiskFullGuard(),
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+      await bindings.prefetchMail!({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-23T10:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      const inboxKey = MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, true, 'default');
+      expect(persistedKeys).toEqual([MAIL_QUERY_KEYS.accounts, inboxKey]);
+      expect(getQuerySeq(queryClient, hashKey(inboxKey))).toBe(89n);
+
+      const inboxFetcher = bindings.fetcherFor!(inboxKey);
+      expect(inboxFetcher).not.toBeNull();
+      await expect(inboxFetcher!(undefined)).resolves.toEqual({
+        pages: [samplePage],
+        pageParams: [undefined],
+      });
+      expect(fetchListPage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          selection: { kind: 'unified', id: 'all_inboxes' },
+          grouping: true,
+          sort: 'default',
+          client: 'background',
+        }),
+      );
+      expect(getQuerySeq(queryClient, hashKey(inboxKey))).toBe(91n);
+
+      // 3. Inactive-tab refresh delegates Mail to ctx.stores.mail.prefetchBackground with
+      //    filtered non-delete targetThreadIds & targetMessageIds.
+      prefetchBackground.mockClear();
+      await transport.runInactiveTabPillarRefresh!({
+        pillar: 'mail',
+        changes: [
+          {
+            seq: 100,
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_live_1',
+            op: 'upsert',
+          },
+          {
+            seq: 101,
+            pillar: 'mail',
+            resource_type: 'mail_conversation',
+            resource_id: 'thr_deleted',
+            op: 'delete',
+          },
+          {
+            seq: 102,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_live_1',
+            op: 'upsert',
+          },
+          {
+            seq: 103,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_deleted',
+            op: 'delete',
+          },
+        ],
+        signal: new AbortController().signal,
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+        instanceUrl: 'https://outpost.example',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilities: [MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES],
+          budget: 'short',
+          targetThreadIds: ['thr_live_1'],
+          targetMessageIds: ['msg_live_1'],
+        }),
+      );
       expect(dummyCache.getValue).not.toHaveBeenCalled();
       expect(dummyCache.setValue).not.toHaveBeenCalled();
     } finally {
