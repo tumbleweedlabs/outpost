@@ -4767,6 +4767,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
           },
         ],
         inactiveReg.registry,
+        { stores },
       );
       await inactiveReg.waitForIdle('drive');
       expect(refreshSpy).not.toHaveBeenCalled();
@@ -4777,6 +4778,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
         queryClient,
         [{ seq: 12, pillar: 'drive', resource_type: 'storage', resource_id: 'ws_1', op: 'upsert' }],
         inactiveReg.registry,
+        { stores },
       );
       await inactiveReg.waitForIdle('drive');
       expect(refreshSpy).not.toHaveBeenCalled();
@@ -4788,6 +4790,7 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
           { seq: 14, pillar: 'drive', resource_type: 'item', resource_id: 'fil_b', op: 'upsert' },
         ],
         inactiveReg.registry,
+        { stores },
       );
       await inactiveReg.waitForIdle('drive');
       expect(refreshSpy).toHaveBeenCalledTimes(1);
@@ -6005,6 +6008,7 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
           },
         ],
         inactiveReg.registry,
+        { stores: mockStores },
       );
       await inactiveReg.waitForIdle('notes');
       expect(notesRefreshSpy).not.toHaveBeenCalled();
@@ -6029,6 +6033,7 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
           },
         ],
         inactiveReg.registry,
+        { stores: mockStores },
       );
       await inactiveReg.waitForIdle('notes');
       expect(notesRefreshSpy).toHaveBeenCalledTimes(1);
