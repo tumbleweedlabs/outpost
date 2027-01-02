@@ -48,12 +48,21 @@ import {
   clearRebuildableCache,
   formatStorageBytes,
 } from '../../src/screens/settings/storage-service';
-import { attachQueryCachePersistence, openMobileStorage } from '../../src/storage';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
+import {
+  attachQueryCachePersistence,
+  createDiskFullGuard,
+  openMobileStorage,
+} from '../../src/storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
   createNodeTextFileStore,
 } from '../../src/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../../src/stores';
 import {
   createMobileSyncEngine,
   createPreferencesInvalidationRegistry,
@@ -566,9 +575,37 @@ describe('Mobile settings, full wipe, and crash recovery against live TLS Outpos
         signOut: async () => undefined,
       };
 
+      const storeTeardowns = new Set<SessionTeardownCallback>();
+      const stores = createMobileAppStores({
+        scope: {
+          instanceUrl: server.baseUrl,
+          familyId: session.familyId,
+          userId: session.userId,
+        },
+        storage: { cache: storage.cache },
+        apiClient: mobileApiClient,
+        backgroundApiClient: mobileApiClient,
+        getCapabilities: () => ['mobile_pairing'],
+        httpTransport: {
+          instanceUrl: server.baseUrl,
+          getAccessToken: async () => session.accessToken,
+          fetchImpl: countingFetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: (fn) => {
+          storeTeardowns.add(fn);
+          return () => {
+            storeTeardowns.delete(fn);
+          };
+        },
+      });
+
       const engine = createMobileSyncEngine({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores,
         queryClient,
         authSession: syncAuthSession,
         foregroundLifecycle,
@@ -687,6 +724,9 @@ describe('Mobile settings, full wipe, and crash recovery against live TLS Outpos
         assert.equal(lifecycleState, 'foreground');
       } finally {
         engine.stop();
+        for (const teardown of [...storeTeardowns]) {
+          await Promise.resolve(teardown()).catch(() => undefined);
+        }
         await storage.close();
       }
     } finally {
