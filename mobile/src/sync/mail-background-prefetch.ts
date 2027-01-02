@@ -5,6 +5,18 @@ import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '../au
 import type { AppTooOldDetails } from '../core/contracts';
 import { parseAppTooOldResponse } from '../core/http';
 import {
+  DEFAULT_MOBILE_MAIL_LOCAL_COPY_WINDOW_DAYS,
+  MAIL_PREFETCH_PAGE_SIZE,
+  MOBILE_MAIL_PREFETCH_MAX_DAYS,
+  SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT,
+  SHORT_BUDGET_NEWEST_MESSAGE_LIMIT,
+  mailFolderBackfillStateKey,
+  parseMailTimestampMs,
+  resolveMobileMailPrefetchCutoffMs,
+  resolveMobileMailPrefetchWindowDays,
+  type MailPrefetchBudget,
+} from '../mail/domain';
+import {
   fetchAndPrepareMailHtml,
   prepareMailHtmlDocument,
   type MailMessageHtmlResource,
@@ -61,25 +73,19 @@ import {
 } from '../storage/bulk-cache';
 import type { CacheStore } from '../storage/cache-db';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const ME_PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const;
 const DEFAULT_INBOX_KEY = 'unified:all_inboxes';
 
-/** Default server Local-Copy Window when an account omits `local_copy_window` (`90d`). */
-export const DEFAULT_MOBILE_MAIL_LOCAL_COPY_WINDOW_DAYS = 90;
-/** Hard 1-year mobile prefetch ceiling even when an account's server window is `"all"`. */
-export const MOBILE_MAIL_PREFETCH_MAX_DAYS = 365;
-/** Page size for folder backfill pagination (no artificial total count or byte cap). */
-export const MAIL_PREFETCH_PAGE_SIZE = 50;
-/**
- * Daytime `BGAppRefreshTask` (~30s) pacing limits for hydrating newest thread/message
- * details & safe HTML. Not an account cap: `BGProcessingTask` / `PeriodicWorkRequest`
- * (`budget: 'full'`) backfills the entire Local-Copy Window (up to 1 year) over time.
- */
-export const SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT = 15;
-export const SHORT_BUDGET_NEWEST_MESSAGE_LIMIT = 25;
-
-export type MailPrefetchBudget = 'short' | 'full';
+export {
+  DEFAULT_MOBILE_MAIL_LOCAL_COPY_WINDOW_DAYS,
+  MAIL_PREFETCH_PAGE_SIZE,
+  MOBILE_MAIL_PREFETCH_MAX_DAYS,
+  SHORT_BUDGET_NEWEST_CONVERSATION_LIMIT,
+  SHORT_BUDGET_NEWEST_MESSAGE_LIMIT,
+  resolveMobileMailPrefetchCutoffMs,
+  resolveMobileMailPrefetchWindowDays,
+  type MailPrefetchBudget,
+};
 
 const FOLDER_PRIORITY_ORDER: readonly string[] = ['inbox', 'sent', 'drafts', 'snoozed', 'archive'];
 
@@ -91,49 +97,8 @@ interface FolderBackfillState {
   readonly updatedAt: string;
 }
 
-function folderBackfillStateKey(folderId: string): string {
-  return `mail:prefetch:folder:${folderId.trim()}`;
-}
-
-/**
- * Resolves the mobile Mail prefetch window (in days) for an account's server
- * `local_copy_window` (`30d`, `90d`, `1y`, `all`), defaulting to `90d` and
- * strictly capping `"all"` accounts at 1 year (`365` days) on the phone.
- */
-export function resolveMobileMailPrefetchWindowDays(localCopyWindow?: string | null): number {
-  const normalized = (localCopyWindow ?? '').trim().toLowerCase();
-  switch (normalized) {
-    case '30d':
-      return 30;
-    case '90d':
-      return 90;
-    case '1y':
-    case 'all':
-      return MOBILE_MAIL_PREFETCH_MAX_DAYS;
-    default:
-      return DEFAULT_MOBILE_MAIL_LOCAL_COPY_WINDOW_DAYS;
-  }
-}
-
-/**
- * Returns the inclusive oldest epoch-ms timestamp that mobile Mail prefetch
- * caches for an account at `nowMs`. Older mail loads on demand when scrolled or opened.
- */
-export function resolveMobileMailPrefetchCutoffMs(
-  localCopyWindow: string | null | undefined,
-  nowMs: number,
-): number {
-  const days = resolveMobileMailPrefetchWindowDays(localCopyWindow);
-  return Math.max(0, Math.floor(nowMs) - days * DAY_MS);
-}
-
-function parseTimestampMs(raw: string | null | undefined): number {
-  if (!raw) {
-    return 0;
-  }
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
+const folderBackfillStateKey = mailFolderBackfillStateKey;
+const parseTimestampMs = parseMailTimestampMs;
 
 function folderPriorityRank(folder: MailFolderResource): number {
   const role = (folder.role ?? '').trim().toLowerCase();

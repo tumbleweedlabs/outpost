@@ -22,9 +22,13 @@ import {
   splitWallDateTime,
   weekdayOfCivilDate,
 } from '../calendar-primitives/wall-clock';
+import { DEFAULT_MAIL_SEARCH_RETENTION_CAP } from '../mail/query-keys';
+import type { MailSearchItemInput } from '../mail/types';
 import type { NoteHeadingRecord, NoteOfflineRecord } from '../notes';
 import { DEFAULT_FTS_WRITE_CHUNK_SIZE, serializeCacheFtsWrite, type CacheStore } from './cache-db';
 import type { SqliteBindValue, SqliteTransaction } from './types';
+
+export { DEFAULT_MAIL_SEARCH_RETENTION_CAP, type MailSearchItemInput };
 
 function runChunkedFtsWrite<T>(
   cache: CacheStore,
@@ -43,7 +47,6 @@ function runChunkedFtsWrite<T>(
   });
 }
 
-export const DEFAULT_MAIL_SEARCH_RETENTION_CAP = 5_000;
 export const DEFAULT_OFFLINE_SEARCH_LIMIT = 25;
 const MAX_OFFLINE_SEARCH_LIMIT = 200;
 const MAX_FTS5_QUERY_TOKENS = 16;
@@ -58,21 +61,6 @@ const MONDAY_FIRST_WEEKDAY_OFFSETS: Readonly<Record<RecurrenceWeekday, number>> 
   SA: 5,
   SU: 6,
 };
-
-export interface MailSearchItemInput {
-  readonly messageId: string;
-  readonly threadId: string;
-  readonly accountId: string;
-  readonly folderId: string;
-  readonly subject: string;
-  readonly senderName?: string | null;
-  readonly senderAddress?: string | null;
-  readonly snippet?: string | null;
-  readonly date: string;
-  readonly isRead: boolean;
-  readonly isStarred: boolean;
-  readonly hasAttachments: boolean;
-}
 
 export interface MailSearchHit {
   readonly messageId: string;

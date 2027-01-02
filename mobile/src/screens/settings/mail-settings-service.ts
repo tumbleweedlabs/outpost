@@ -3,10 +3,17 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query';
 
 import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '../../auth/capabilities';
 import {
+  BUILT_IN_MAIL_VIEWS,
+  type BuiltInMailViewOption,
+  type BuiltInMailViewSlug,
+} from '../../mail/domain';
+import {
   APPEARANCE_PREFERENCES_QUERY_KEY,
   type ServerPreferencePatch,
   type ServerPreferences,
 } from './appearance-sync';
+
+export { BUILT_IN_MAIL_VIEWS, type BuiltInMailViewOption, type BuiltInMailViewSlug };
 
 export type MailAccountResource = components['schemas']['MailAccountResource'];
 export type MailViewResource = components['schemas']['MailViewResource'];
@@ -25,18 +32,10 @@ export type MailMarkReadDelay = 'short_pause' | 'immediate' | 'manual';
 export type MailUndoSendSeconds = 0 | 5 | 10 | 30;
 export type MailInlineImageSize = 'small' | 'medium' | 'large' | 'original';
 
-export type BuiltInMailViewSlug = 'vip' | 'invites' | 'notifications' | 'newsletters' | 'purchases';
-
 export interface MailOptionItem<T> {
   readonly value: T;
   readonly label: string;
   readonly shortLabel?: string;
-}
-
-export interface BuiltInMailViewOption {
-  readonly id: BuiltInMailViewSlug;
-  readonly name: string;
-  readonly description: string;
 }
 
 export const MAIL_SWIPE_ACTION_OPTIONS: readonly MailOptionItem<MailSwipeAction>[] = [
@@ -68,26 +67,6 @@ export const MAIL_INLINE_IMAGE_SIZE_OPTIONS: readonly MailOptionItem<MailInlineI
   { value: 'medium', label: 'Medium' },
   { value: 'large', label: 'Large' },
   { value: 'original', label: 'Original' },
-] as const;
-
-export const BUILT_IN_MAIL_VIEWS: readonly BuiltInMailViewOption[] = [
-  { id: 'vip', name: 'VIP', description: 'Messages from your VIP senders.' },
-  { id: 'invites', name: 'Invites', description: 'Calendar invitations and event updates.' },
-  {
-    id: 'notifications',
-    name: 'Notifications',
-    description: 'Automated alerts, security notices, and account updates.',
-  },
-  {
-    id: 'newsletters',
-    name: 'Newsletters',
-    description: 'Mailing lists, digests, and subscriptions.',
-  },
-  {
-    id: 'purchases',
-    name: 'Purchases',
-    description: 'Receipts, invoices, order confirmations, and deliveries.',
-  },
 ] as const;
 
 export const DEFAULT_MAIL_SWIPE_LEFT: MailSwipeAction = 'archive';

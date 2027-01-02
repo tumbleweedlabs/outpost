@@ -195,10 +195,13 @@ const createFrameworkFreeImportPatterns = (scope) => [
       'react/*',
       'react-dom/*',
       'react-native/*',
+      'react-native-*',
+      'react-native-*/*',
+      '@react-native/*',
       '@testing-library/react-native/*',
-      '@tanstack/react-query/*',
+      '@tanstack/*',
     ],
-    message: `${scope} must stay framework-free (no React / react-dom / RN / RTL / TanStack Query imports).`,
+    message: `${scope} must stay framework-free (no React / react-dom / RN / RTL / TanStack imports).`,
   },
   {
     group: ['**/screens', '**/screens/**', '@/screens', '@/screens/**'],
@@ -216,13 +219,85 @@ const createFrameworkFreeImportPatterns = (scope) => [
 
 // Matches dynamic `import(...)` and `require(...)` strings targeting forbidden modules
 // from inside framework-free `mobile/src/stores/**`, `mobile/src/contacts/**`, and
-// pure `mobile/src/notes/**` domain modules.
+// pure `mobile/src/notes/**` / `mobile/src/mail/**` domain modules.
 const STORES_FORBIDDEN_DYNAMIC_REGEX = [
-  '^(react|react-dom|react-native|@testing-library\\/react-native|@tanstack\\/react-query)(\\/|$)',
+  '^(react|react-dom|react-native|@react-native|@testing-library\\/react-native|@tanstack)(\\/|$)',
+  '^react-native-',
   '(^|\\/)(screens|components|sync)(\\/|$)',
 ].join('|');
 
 const SCRATCHPAD_SESSION_FORBIDDEN_DYNAMIC_REGEX = '(^|\\/)scratchpad-session(\\.[jt]sx?)?$';
+
+const MAIL_UI_FORBIDDEN_DYNAMIC_REGEX = [
+  '(^|\\/)MailHtmlReader(\\.[jt]sx?)?$',
+  '(^|\\/)composer-engine(\\/|$|\\.[jt]sx?$)',
+].join('|');
+
+const STORES_MIXED_MAIL_BARREL_REGEX = '^((\\.\\.\\/){2,}|@\\/)mail(\\/(index(\\.[jt]sx?)?)?)?$';
+const STORES_TOP_LEVEL_MIXED_MAIL_BARREL_REGEX =
+  '^((\\.\\.\\/)+|@\\/)mail(\\/(index(\\.[jt]sx?)?)?)?$';
+
+const createNoMailUiImportPatterns = (scope) => [
+  {
+    group: [
+      './MailHtmlReader',
+      './MailHtmlReader.*',
+      '**/MailHtmlReader',
+      '**/MailHtmlReader.*',
+      '@/mail/MailHtmlReader',
+      '@/mail/MailHtmlReader.*',
+    ],
+    message: `${scope} must not import MailHtmlReader (which depends on React Native WebView UI).`,
+  },
+  {
+    group: [
+      './composer-engine',
+      './composer-engine/**',
+      '**/composer-engine',
+      '**/composer-engine/**',
+      '@/mail/composer-engine',
+      '@/mail/composer-engine/**',
+    ],
+    message: `${scope} must not import composer-engine (which depends on React Native composer UI).`,
+  },
+];
+
+const createNoMailUiSyntax = (scope) => [
+  {
+    selector: `ImportExpression[source.value=/${MAIL_UI_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${scope} must not dynamically import MailHtmlReader or composer-engine.`,
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${MAIL_UI_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${scope} must not require() MailHtmlReader or composer-engine.`,
+  },
+  {
+    selector: `TSImportType[source.value=/${MAIL_UI_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${scope} must not reference MailHtmlReader or composer-engine via inline import() types.`,
+  },
+];
+
+const createNoMixedMailBarrelImportPatterns = (scope, regex) => [
+  {
+    regex,
+    message: `${scope} must not import the mixed src/mail root barrel; import pure submodules or mail/domain instead.`,
+  },
+];
+
+const createNoMixedMailBarrelSyntax = (scope, regex) => [
+  {
+    selector: `ImportExpression[source.value=/${regex}/]`,
+    message: `${scope} must not dynamically import the mixed src/mail root barrel.`,
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${regex}/]`,
+    message: `${scope} must not require() the mixed src/mail root barrel.`,
+  },
+  {
+    selector: `TSImportType[source.value=/${regex}/]`,
+    message: `${scope} must not reference the mixed src/mail root barrel via inline import() types.`,
+  },
+];
 
 const createNoScratchpadSessionImportPatterns = (scope) => [
   {
@@ -288,10 +363,32 @@ const STORES_RESTRICTED_IMPORT_PATHS = createFrameworkFreeImportPaths('mobile/sr
 const STORES_RESTRICTED_IMPORT_PATTERNS = [
   ...createFrameworkFreeImportPatterns('mobile/src/stores/**'),
   ...createNoScratchpadSessionImportPatterns('mobile/src/stores/**'),
+  ...createNoMailUiImportPatterns('mobile/src/stores/**'),
+  ...createNoMixedMailBarrelImportPatterns('mobile/src/stores/**', STORES_MIXED_MAIL_BARREL_REGEX),
 ];
 const STORES_RESTRICTED_SYNTAX = [
   ...createFrameworkFreeSyntax('mobile/src/stores/**'),
   ...createNoScratchpadSessionSyntax('mobile/src/stores/**'),
+  ...createNoMailUiSyntax('mobile/src/stores/**'),
+  ...createNoMixedMailBarrelSyntax('mobile/src/stores/**', STORES_MIXED_MAIL_BARREL_REGEX),
+];
+const STORES_TOP_LEVEL_RESTRICTED_IMPORT_PATTERNS = [
+  ...createFrameworkFreeImportPatterns('mobile/src/stores/**'),
+  ...createNoScratchpadSessionImportPatterns('mobile/src/stores/**'),
+  ...createNoMailUiImportPatterns('mobile/src/stores/**'),
+  ...createNoMixedMailBarrelImportPatterns(
+    'mobile/src/stores/**',
+    STORES_TOP_LEVEL_MIXED_MAIL_BARREL_REGEX,
+  ),
+];
+const STORES_TOP_LEVEL_RESTRICTED_SYNTAX = [
+  ...createFrameworkFreeSyntax('mobile/src/stores/**'),
+  ...createNoScratchpadSessionSyntax('mobile/src/stores/**'),
+  ...createNoMailUiSyntax('mobile/src/stores/**'),
+  ...createNoMixedMailBarrelSyntax(
+    'mobile/src/stores/**',
+    STORES_TOP_LEVEL_MIXED_MAIL_BARREL_REGEX,
+  ),
 ];
 
 const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATHS =
@@ -350,6 +447,113 @@ const NOTES_DOMAIN_RESTRICTED_SYNTAX = [
   {
     selector: `TSImportType[source.value=/${NOTES_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
     message: `${NOTES_DOMAIN_SCOPE} must not reference expo*, core/, queue/, storage/, or stores/ via inline import() types.`,
+  },
+];
+
+const MAIL_DOMAIN_SCOPE = 'pure mobile/src/mail/** domain modules';
+// Matches `.`, `./`, `./index`, `./index.ts`, etc. (the mixed `src/mail` root barrel).
+const MAIL_DOMAIN_LOCAL_BARREL_REGEX = '^\\.(\\/(index(\\.[jt]sx?)?)?)?$';
+// Pure Mail domain modules may only leave `src/mail/` for `../core/http` (never
+// `surfaces/`, `navigation/`, `auth/`, `screens/`, `components/`, `sync/`, `storage/`,
+// `stores/`, `queue/`, other `core/*`, or `../mail` mixed barrel).
+const MAIL_DOMAIN_FORBIDDEN_PARENT_REGEX = '^\\.\\.(\\/(?!core\\/http(\\.[jt]sx?)?$).*)?$';
+// TEMPORARY (#1779, removed in #1798): allow ONLY `../storage/bulk-cache` and `../storage/cache-db`
+// (in addition to `../core/http`) inside `src/mail/html-pipeline.ts` until
+// `createMailHtmlOfflineCache` is removed.
+const MAIL_HTML_PIPELINE_FORBIDDEN_PARENT_REGEX =
+  '^\\.\\.(\\/(?!(core\\/http|storage\\/(bulk-cache|cache-db))(\\.[jt]sx?)?$).*)?$';
+// Allow `@/core/http` and pure `@/mail/<submodule>` (excluding `@/mail`, `@/mail/`,
+// `@/mail/index`, `@/mail/MailHtmlReader`, and `@/mail/composer-engine`).
+const MAIL_DOMAIN_FORBIDDEN_ALIAS_REGEX =
+  '^@\\/(?!core\\/http(\\.[jt]sx?)?$|mail\\/(?!($|index(\\.[jt]sx?)?$|MailHtmlReader(\\.[jt]sx?)?$|composer-engine(\\/|$|\\.[jt]sx?$))).+$)';
+const MAIL_DOMAIN_FORBIDDEN_EXPO_DYNAMIC_REGEX = '^(expo($|-|\\/)|@expo\\/)';
+
+const MAIL_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX = [
+  MAIL_DOMAIN_FORBIDDEN_EXPO_DYNAMIC_REGEX,
+  MAIL_DOMAIN_LOCAL_BARREL_REGEX,
+  MAIL_DOMAIN_FORBIDDEN_PARENT_REGEX,
+  MAIL_DOMAIN_FORBIDDEN_ALIAS_REGEX,
+].join('|');
+const MAIL_HTML_PIPELINE_EXTRA_FORBIDDEN_DYNAMIC_REGEX = [
+  MAIL_DOMAIN_FORBIDDEN_EXPO_DYNAMIC_REGEX,
+  MAIL_DOMAIN_LOCAL_BARREL_REGEX,
+  MAIL_HTML_PIPELINE_FORBIDDEN_PARENT_REGEX,
+  MAIL_DOMAIN_FORBIDDEN_ALIAS_REGEX,
+].join('|');
+
+const MAIL_DOMAIN_RESTRICTED_IMPORT_PATHS = [
+  ...createFrameworkFreeImportPaths(MAIL_DOMAIN_SCOPE),
+  {
+    name: 'expo',
+    message: `${MAIL_DOMAIN_SCOPE} must stay Expo-free.`,
+  },
+];
+const MAIL_DOMAIN_SHARED_IMPORT_PATTERNS = [
+  ...createFrameworkFreeImportPatterns(MAIL_DOMAIN_SCOPE),
+  ...createNoMailUiImportPatterns(MAIL_DOMAIN_SCOPE),
+  {
+    group: ['expo/*', 'expo-*', 'expo-*/*', '@expo/*'],
+    message: `${MAIL_DOMAIN_SCOPE} must stay Expo-free.`,
+  },
+  {
+    regex: MAIL_DOMAIN_LOCAL_BARREL_REGEX,
+    message: `${MAIL_DOMAIN_SCOPE} must not import the mixed src/mail root barrel.`,
+  },
+  {
+    regex: MAIL_DOMAIN_FORBIDDEN_ALIAS_REGEX,
+    message: `${MAIL_DOMAIN_SCOPE} may only import @/core/http or pure @/mail/* submodules via @/ aliases.`,
+  },
+];
+const MAIL_DOMAIN_RESTRICTED_IMPORT_PATTERNS = [
+  ...MAIL_DOMAIN_SHARED_IMPORT_PATTERNS,
+  {
+    regex: MAIL_DOMAIN_FORBIDDEN_PARENT_REGEX,
+    message: `${MAIL_DOMAIN_SCOPE} may only import ../core/http outside src/mail/ (no screens/, surfaces/, navigation/, auth/, storage/, stores/, sync/, queue/, or other core/ modules).`,
+  },
+];
+const MAIL_HTML_PIPELINE_RESTRICTED_IMPORT_PATTERNS = [
+  ...MAIL_DOMAIN_SHARED_IMPORT_PATTERNS,
+  {
+    regex: MAIL_HTML_PIPELINE_FORBIDDEN_PARENT_REGEX,
+    message:
+      'mobile/src/mail/html-pipeline.ts may only import ../core/http (plus temporary ../storage/bulk-cache and ../storage/cache-db until #1798 removes createMailHtmlOfflineCache).',
+  },
+];
+const MAIL_DOMAIN_SHARED_SYNTAX = [
+  ...createFrameworkFreeSyntax(MAIL_DOMAIN_SCOPE),
+  ...createNoMailUiSyntax(MAIL_DOMAIN_SCOPE),
+];
+const MAIL_DOMAIN_RESTRICTED_SYNTAX = [
+  ...MAIL_DOMAIN_SHARED_SYNTAX,
+  {
+    selector: `ImportExpression[source.value=/${MAIL_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${MAIL_DOMAIN_SCOPE} must not dynamically import expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http.`,
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${MAIL_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${MAIL_DOMAIN_SCOPE} must not require() expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http.`,
+  },
+  {
+    selector: `TSImportType[source.value=/${MAIL_DOMAIN_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message: `${MAIL_DOMAIN_SCOPE} must not reference expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http via inline import() types.`,
+  },
+];
+const MAIL_HTML_PIPELINE_RESTRICTED_SYNTAX = [
+  ...MAIL_DOMAIN_SHARED_SYNTAX,
+  {
+    selector: `ImportExpression[source.value=/${MAIL_HTML_PIPELINE_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message:
+      'mobile/src/mail/html-pipeline.ts must not dynamically import expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http (and temporary bulk-cache/cache-db).',
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${MAIL_HTML_PIPELINE_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message:
+      'mobile/src/mail/html-pipeline.ts must not require() expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http (and temporary bulk-cache/cache-db).',
+  },
+  {
+    selector: `TSImportType[source.value=/${MAIL_HTML_PIPELINE_EXTRA_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message:
+      'mobile/src/mail/html-pipeline.ts must not reference expo/@expo*, the mixed src/mail barrel, or modules outside src/mail/ other than core/http (and temporary bulk-cache/cache-db) via inline import() types.',
   },
 ];
 
@@ -459,6 +663,44 @@ module.exports = defineConfig([
     },
   },
   {
+    files: ['src/stores/*.{js,jsx,ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: STORES_RESTRICTED_IMPORT_PATHS,
+          patterns: STORES_TOP_LEVEL_RESTRICTED_IMPORT_PATTERNS,
+        },
+      ],
+      'no-restricted-syntax': ['error', ...STORES_TOP_LEVEL_RESTRICTED_SYNTAX],
+    },
+  },
+  {
+    files: ['src/stores/*.{js,jsx,ts,tsx}'],
+    ignores: [
+      '**/*.test.{js,jsx,ts,tsx}',
+      '**/*.spec.{js,jsx,ts,tsx}',
+      '**/*test-harness*.{js,jsx,ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...STORES_RESTRICTED_IMPORT_PATHS, ...PROD_NO_TEST_HARNESS_PATHS],
+          patterns: [
+            ...STORES_TOP_LEVEL_RESTRICTED_IMPORT_PATTERNS,
+            ...PROD_NO_TEST_HARNESS_PATTERNS,
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...STORES_TOP_LEVEL_RESTRICTED_SYNTAX,
+        ...PROD_NO_TEST_HARNESS_SYNTAX,
+      ],
+    },
+  },
+  {
     files: ['src/contacts/**/*.{js,jsx,ts,tsx}'],
     rules: {
       'no-restricted-imports': [
@@ -515,6 +757,57 @@ module.exports = defineConfig([
       'no-restricted-syntax': [
         'error',
         ...NOTES_DOMAIN_RESTRICTED_SYNTAX,
+        ...PROD_NO_TEST_HARNESS_SYNTAX,
+      ],
+    },
+  },
+  {
+    files: ['src/mail/**/*.{js,jsx,ts,tsx}'],
+    ignores: [
+      '**/MailHtmlReader.{js,jsx,ts,tsx}',
+      'src/mail/composer-engine/**',
+      // Mixed root barrel re-exporting UI modules (`MailHtmlReader`, `composer-engine`).
+      'src/mail/index.{js,jsx,ts,tsx}',
+      // TEMPORARY (#1779, removed in #1798): covered by dedicated block below with storage exemption.
+      'src/mail/html-pipeline.{js,jsx,ts,tsx}',
+      '**/*.test.{js,jsx,ts,tsx}',
+      '**/*.spec.{js,jsx,ts,tsx}',
+      '**/*test-harness*.{js,jsx,ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...MAIL_DOMAIN_RESTRICTED_IMPORT_PATHS, ...PROD_NO_TEST_HARNESS_PATHS],
+          patterns: [...MAIL_DOMAIN_RESTRICTED_IMPORT_PATTERNS, ...PROD_NO_TEST_HARNESS_PATTERNS],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...MAIL_DOMAIN_RESTRICTED_SYNTAX,
+        ...PROD_NO_TEST_HARNESS_SYNTAX,
+      ],
+    },
+  },
+  // TEMPORARY (#1779, removed in #1798): `html-pipeline.ts` retains `createMailHtmlOfflineCache`
+  // until callers migrate to `stores.mail`, so only `storage/bulk-cache` and `storage/cache-db`
+  // are temporarily exempted from the pure Mail domain `storage/` ban.
+  {
+    files: ['src/mail/html-pipeline.{js,jsx,ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...MAIL_DOMAIN_RESTRICTED_IMPORT_PATHS, ...PROD_NO_TEST_HARNESS_PATHS],
+          patterns: [
+            ...MAIL_HTML_PIPELINE_RESTRICTED_IMPORT_PATTERNS,
+            ...PROD_NO_TEST_HARNESS_PATTERNS,
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...MAIL_HTML_PIPELINE_RESTRICTED_SYNTAX,
         ...PROD_NO_TEST_HARNESS_SYNTAX,
       ],
     },

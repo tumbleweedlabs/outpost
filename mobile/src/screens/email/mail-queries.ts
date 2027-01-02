@@ -6,6 +6,93 @@ import {
 } from '@outpost/api-client';
 import type { QueryClient } from '@tanstack/react-query';
 
+import {
+  BUILT_IN_MAIL_VIEWS,
+  BUILT_IN_MAIL_VIEW_ORDER,
+  CACHE_MAIL_CURSOR_PREFIX,
+  EMPTY_SENDER_PHOTOS,
+  MAIL_CACHED_ACCOUNTS_KEY,
+  MAIL_CACHED_DRAFTS_VIEW_KEY,
+  MAIL_CACHED_FOLDERS_KEY,
+  MAIL_CACHED_FOLLOW_UPS_KEY,
+  MAIL_CACHED_FOLLOW_UP_COUNTS_KEY,
+  MAIL_CACHED_OUTBOX_KEY,
+  MAIL_CACHED_SCHEDULED_KEY,
+  MAIL_CACHED_SNOOZE_COUNTS_KEY,
+  MAIL_CACHED_VIEWS_KEY,
+  MAIL_CACHED_VIPS_KEY,
+  MAIL_QUERY_KEYS,
+  UNIFIED_VIEW_ITEMS,
+  allInboxesUnreadCount,
+  buildMailFolderTree,
+  canOverrideMailView,
+  computeMinNonPinnedTimestampMs,
+  defaultMailSelection,
+  folderDisplayLabel,
+  followUpDrawerBadge,
+  formatEmailTimestamp as formatEmailTimestampPure,
+  groupEmailListItems,
+  isCacheMailCursor,
+  isMultiAccountSelection,
+  isPinnedFirstSelection,
+  isProtectedFolder,
+  mailViewDrawerBadge,
+  normalizeCachedConversationRecord,
+  normalizeCachedMessageRecord,
+  normalizeConversationSummary,
+  normalizeMessageSummary,
+  orderMailViews,
+  parseCacheMailOffsetCursor,
+  parseMailTimestampMs,
+  resolveCachedMailFolderFilters,
+  resolveEffectiveMailLatestAt,
+  resolveFolderRole,
+  selectionTitle,
+  serializeMailSelection,
+  shouldGroupByDate,
+  sortOfflineEmailItems,
+  type BuiltInMailViewOption,
+  type BuiltInMailViewSlug,
+  type DrawerBadge,
+  type EmailListItem,
+  type EmailListSection,
+  type GroupEmailListOptions,
+  type MailAccountResource,
+  type MailActiveFollowUp,
+  type MailAddress,
+  type MailAttachmentMeta,
+  type MailBadgeMode,
+  type MailConversation,
+  type MailConversationMessage,
+  type MailConversationSummary,
+  type MailDraftsViewItem,
+  type MailDraftsViewPage,
+  type MailFolderNode,
+  type MailFolderResource,
+  type MailFolderSuggestionsResponse,
+  type MailFollowUpCounts,
+  type MailFollowUpListResponse,
+  type MailFollowUpResource,
+  type MailInvitation,
+  type MailListPageResult,
+  type MailListSort,
+  type MailMessageDetail,
+  type MailMessageSummary,
+  type MailMessageUnsubscribe,
+  type MailOutboxResource,
+  type MailScheduledPage,
+  type MailSelection,
+  type MailSnoozeCounts,
+  type MailUnifiedViewId,
+  type MailUnsubscribeResource,
+  type MailVIPListResponse,
+  type MailVIPResource,
+  type MailViewResource,
+  type MailWeekStart,
+  type ReadCachedMailListPageOptions,
+  type SenderPhoto,
+  type SenderPhotoRecord,
+} from '../../mail/domain';
 import { personAvatarHue, personAvatarSwatch } from '../../surfaces/person-avatar-color';
 import { APP_DRAWER_EDGE_SWIPE_WIDTH } from '../../navigation/drawer-motion-math';
 import {
@@ -35,8 +122,6 @@ import {
   upsertMailMessagesFromSummaries,
   type CacheStore,
   type DiskFullGuard,
-  type MailCachedConversationRecord,
-  type MailCachedMessageRecord,
   type PendingChangeRecord,
 } from '../../storage';
 import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '../../auth/capabilities';
@@ -45,99 +130,93 @@ import {
   type MobileSyncEngine,
   type UpstreamSyncJobsResult,
 } from '../../sync';
-import { BUILT_IN_MAIL_VIEWS, type MailSwipeAction } from '../settings/mail-settings-service';
+import type { MailSwipeAction } from '../settings/mail-settings-service';
 
-export type MailAccountResource = components['schemas']['MailAccountResource'];
-export type MailActiveFollowUp = components['schemas']['MailActiveFollowUp'];
-export type MailAddress = components['schemas']['MailAddress'];
-export type MailAttachmentMeta = components['schemas']['MailAttachmentMeta'];
-export type MailConversation = components['schemas']['MailConversation'];
-export type MailConversationMessage = components['schemas']['MailConversationMessage'];
-export type MailConversationSummary = components['schemas']['MailConversationSummary'];
-export type MailDraftsViewItem = components['schemas']['MailDraftsViewItem'];
-export type MailDraftsViewPage = components['schemas']['MailDraftsViewPage'];
-export type MailFolderResource = components['schemas']['MailFolderResource'];
-export type MailFolderSuggestionsResponse = components['schemas']['MailFolderSuggestionsResponse'];
-export type MailFollowUpCounts = components['schemas']['MailFollowUpCounts'];
-export type MailFollowUpListResponse = components['schemas']['MailFollowUpListResponse'];
-export type MailFollowUpResource = components['schemas']['MailFollowUpResource'];
-export type MailInvitation = components['schemas']['MailInvitation'];
-export type MailMessageDetail = components['schemas']['MailMessageDetail'];
-export type MailMessageSummary = components['schemas']['MailMessageSummary'];
-export type MailMessageUnsubscribe = components['schemas']['MailMessageUnsubscribe'];
-export type MailOutboxResource = components['schemas']['MailOutboxResource'];
-export type MailScheduledPage = components['schemas']['MailScheduledPage'];
-export type MailSnoozeCounts = components['schemas']['MailSnoozeCounts'];
-export type MailUnsubscribeResource = components['schemas']['MailUnsubscribeResource'];
-export type MailVIPListResponse = components['schemas']['MailVIPListResponse'];
-export type MailVIPResource = components['schemas']['MailVIPResource'];
-export type MailViewResource = components['schemas']['MailViewResource'];
-export type SenderPhoto = components['schemas']['SenderPhoto'];
-export type SenderPhotoRecord = Readonly<Record<string, SenderPhoto>>;
+export {
+  BUILT_IN_MAIL_VIEWS,
+  BUILT_IN_MAIL_VIEW_ORDER,
+  CACHE_MAIL_CURSOR_PREFIX,
+  EMPTY_SENDER_PHOTOS,
+  MAIL_CACHED_ACCOUNTS_KEY,
+  MAIL_CACHED_DRAFTS_VIEW_KEY,
+  MAIL_CACHED_FOLDERS_KEY,
+  MAIL_CACHED_FOLLOW_UPS_KEY,
+  MAIL_CACHED_FOLLOW_UP_COUNTS_KEY,
+  MAIL_CACHED_OUTBOX_KEY,
+  MAIL_CACHED_SCHEDULED_KEY,
+  MAIL_CACHED_SNOOZE_COUNTS_KEY,
+  MAIL_CACHED_VIEWS_KEY,
+  MAIL_CACHED_VIPS_KEY,
+  MAIL_QUERY_KEYS,
+  UNIFIED_VIEW_ITEMS,
+  allInboxesUnreadCount,
+  buildMailFolderTree,
+  canOverrideMailView,
+  computeMinNonPinnedTimestampMs,
+  defaultMailSelection,
+  folderDisplayLabel,
+  followUpDrawerBadge,
+  groupEmailListItems,
+  isCacheMailCursor,
+  isMultiAccountSelection,
+  isPinnedFirstSelection,
+  isProtectedFolder,
+  mailViewDrawerBadge,
+  normalizeConversationSummary,
+  normalizeMessageSummary,
+  orderMailViews,
+  parseMailTimestampMs,
+  resolveEffectiveMailLatestAt,
+  resolveFolderRole,
+  selectionTitle,
+  serializeMailSelection,
+  shouldGroupByDate,
+  type BuiltInMailViewOption,
+  type BuiltInMailViewSlug,
+  type DrawerBadge,
+  type EmailListItem,
+  type EmailListSection,
+  type GroupEmailListOptions,
+  type MailAccountResource,
+  type MailActiveFollowUp,
+  type MailAddress,
+  type MailAttachmentMeta,
+  type MailBadgeMode,
+  type MailConversation,
+  type MailConversationMessage,
+  type MailConversationSummary,
+  type MailDraftsViewItem,
+  type MailDraftsViewPage,
+  type MailFolderNode,
+  type MailFolderResource,
+  type MailFolderSuggestionsResponse,
+  type MailFollowUpCounts,
+  type MailFollowUpListResponse,
+  type MailFollowUpResource,
+  type MailInvitation,
+  type MailListPageResult,
+  type MailListSort,
+  type MailMessageDetail,
+  type MailMessageSummary,
+  type MailMessageUnsubscribe,
+  type MailOutboxResource,
+  type MailScheduledPage,
+  type MailSelection,
+  type MailSnoozeCounts,
+  type MailUnifiedViewId,
+  type MailUnsubscribeResource,
+  type MailVIPListResponse,
+  type MailVIPResource,
+  type MailViewResource,
+  type MailWeekStart,
+  type ReadCachedMailListPageOptions,
+  type SenderPhoto,
+  type SenderPhotoRecord,
+};
 
-export const EMPTY_SENDER_PHOTOS: SenderPhotoRecord = Object.freeze({});
-
-export type MailUnifiedViewId =
-  | 'all_inboxes'
-  | 'flagged'
-  | 'snoozed'
-  | 'drafts'
-  | 'sent'
-  | 'all_mail';
-
-export type MailBadgeMode = 'count' | 'dot' | 'off';
-export type MailListSort = 'default' | 'newest';
-export type MailWeekStart = 'sunday' | 'monday';
-
-export type MailSelection =
-  | { readonly kind: 'unified'; readonly id: MailUnifiedViewId }
-  | { readonly kind: 'follow_ups' }
-  | { readonly kind: 'scheduled' }
-  | { readonly kind: 'outbox' }
-  | { readonly kind: 'waiting_to_send' }
-  | { readonly kind: 'mail_view'; readonly id: string }
-  | { readonly kind: 'folder'; readonly id: string };
-
-export interface EmailListItem {
-  readonly id: string;
-  readonly mode: 'grouped' | 'flat';
-  readonly latestMessageId: string;
-  /** Explicit snapshotted `msg_...` IDs for offline-safe triage (never `conversation_ids`). */
-  readonly messageIds: readonly string[];
-  readonly threadId: string;
-  readonly accountId: string;
-  readonly folderId: string;
-  readonly from: MailAddress | null;
-  readonly participants: readonly MailAddress[];
-  readonly subject: string;
-  readonly snippet: string;
-  readonly sortAt: string;
-  readonly receivedAt: string;
-  readonly isRead: boolean;
-  readonly isFlagged: boolean;
-  readonly isPinned: boolean;
-  readonly hasAttachments: boolean;
-  readonly messageCount: number;
-  readonly unreadCount: number;
-  readonly hasDraft: boolean;
-  readonly draftId: string | null;
-  readonly draftSnippet: string | null;
-  readonly draftUpdatedAt: string | null;
-  readonly draftCount: number;
-  readonly snoozedUntil: string | null;
-  readonly canMoveToInbox: boolean;
-  /** Optional DMARC verification flag when known on the row. Defaults to true when server evaluated. */
-  readonly dmarcPassed?: boolean;
-}
-
-export interface EmailListSection {
-  readonly key: string;
-  readonly label: string;
-  readonly kind: 'pinned' | 'date';
-  readonly data: readonly EmailListItem[];
-  readonly totalCount: number;
-  readonly isCollapsed?: boolean;
-}
+// Re-export via value binding so `jest.spyOn(mailQueries, 'formatEmailTimestamp')`
+// remains configurable under Babel CJS transforms while preserving `===` identity.
+export const formatEmailTimestamp = formatEmailTimestampPure;
 
 export type MailTriageActionKind =
   | 'archive'
@@ -174,16 +253,6 @@ export type ResolvedRowAvatar =
       readonly textColor: string;
     };
 
-export interface MailFolderNode {
-  readonly folder: MailFolderResource;
-  readonly children: readonly MailFolderNode[];
-}
-
-export type DrawerBadge =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'dot'; readonly ariaLabel: string }
-  | { readonly kind: 'count'; readonly text: string; readonly ariaLabel: string };
-
 export interface WaitingToSendItemSummary {
   readonly recordId: string;
   readonly itemKey: string;
@@ -199,472 +268,6 @@ export interface WaitingToSendItemSummary {
   readonly isExpired24h: boolean;
   readonly requiresForegroundCalendarConfirm: boolean;
   readonly deliverAt: string | null;
-}
-
-export const MAIL_QUERY_KEYS = {
-  root: ['mail'] as const,
-  accounts: ['mail', 'accounts'] as const,
-  folders: ['mail', 'folders'] as const,
-  views: ['mail', 'views'] as const,
-  followUps: ['mail', 'follow-ups'] as const,
-  followUpCounts: ['mail', 'follow-ups', 'counts'] as const,
-  snoozeCounts: ['mail', 'snoozes', 'counts'] as const,
-  draftsView: ['mail', 'drafts', 'view'] as const,
-  scheduled: ['mail', 'scheduled'] as const,
-  outbox: ['mail', 'outbox'] as const,
-  remoteImageSenders: ['mail', 'remote-image-senders'] as const,
-  vips: ['mail', 'vips'] as const,
-  senderPhotosPrefix: ['mail', 'sender-photos'] as const,
-  senderPhotos: (key: string) => ['mail', 'sender-photos', key] as const,
-  conversation: (threadId: string) => ['mail', 'conversation', threadId] as const,
-  message: (messageId: string) => ['mail', 'message', messageId] as const,
-  messageHtml: (messageId: string, loadRemote: boolean) =>
-    ['mail', 'message-html', messageId, loadRemote ? 'remote' : 'blocked'] as const,
-  invitation: (messageId: string) => ['mail', 'invitation', messageId] as const,
-  folderSuggestions: (key: string) => ['mail', 'folder-suggestions', key] as const,
-  list: (selectionKey: string, grouping: boolean, sort: MailListSort) =>
-    ['mail', 'list', selectionKey, grouping ? 'grouped' : 'flat', sort] as const,
-};
-
-export const UNIFIED_VIEW_ITEMS: readonly {
-  readonly id: MailUnifiedViewId | 'follow_ups' | 'scheduled';
-  readonly label: string;
-}[] = [
-  { id: 'all_inboxes', label: 'All Inboxes' },
-  { id: 'flagged', label: 'Starred' },
-  { id: 'snoozed', label: 'Snoozed' },
-  { id: 'follow_ups', label: 'Follow-ups' },
-  { id: 'scheduled', label: 'Scheduled' },
-  { id: 'drafts', label: 'Drafts' },
-  { id: 'sent', label: 'Sent' },
-  { id: 'all_mail', label: 'All Mail' },
-] as const;
-
-const BUILT_IN_VIEW_ORDER: readonly string[] = BUILT_IN_MAIL_VIEWS.map((v) => v.id);
-
-const FOLDER_ROLE_ORDER = [
-  'inbox',
-  'snoozed',
-  'drafts',
-  'sent',
-  'archive',
-  'spam',
-  'trash',
-] as const;
-
-const FOLDER_ROLE_LABELS: Readonly<Record<string, string>> = {
-  inbox: 'Inbox',
-  snoozed: 'Snoozed',
-  drafts: 'Drafts',
-  sent: 'Sent',
-  archive: 'Archive',
-  spam: 'Spam',
-  trash: 'Trash',
-};
-
-const DAY_MS = 86_400_000;
-const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-] as const;
-
-export function serializeMailSelection(selection: MailSelection): string {
-  switch (selection.kind) {
-    case 'unified':
-      return `unified:${selection.id}`;
-    case 'mail_view':
-      return `mail_view:${selection.id}`;
-    case 'folder':
-      return `folder:${selection.id}`;
-    case 'follow_ups':
-    case 'scheduled':
-    case 'outbox':
-    case 'waiting_to_send':
-      return selection.kind;
-  }
-}
-
-export function selectionTitle(
-  selection: MailSelection,
-  folders: readonly MailFolderResource[],
-  views: readonly MailViewResource[],
-): string {
-  switch (selection.kind) {
-    case 'unified':
-      return UNIFIED_VIEW_ITEMS.find((v) => v.id === selection.id)?.label ?? 'Mail';
-    case 'follow_ups':
-      return 'Follow-ups';
-    case 'scheduled':
-      return 'Scheduled';
-    case 'outbox':
-      return 'Outbox';
-    case 'waiting_to_send':
-      return 'Waiting to send';
-    case 'mail_view':
-      return views.find((v) => v.id === selection.id)?.name ?? 'View';
-    case 'folder': {
-      const folder = folders.find((f) => f.id === selection.id);
-      return folder ? folderDisplayLabel(folder) : 'Folder';
-    }
-  }
-}
-
-export function isMultiAccountSelection(selection: MailSelection): boolean {
-  return selection.kind !== 'folder';
-}
-
-export function resolveFolderRole(
-  selection: MailSelection,
-  folders: readonly MailFolderResource[],
-): string | undefined {
-  if (selection.kind === 'folder') {
-    return folders.find((f) => f.id === selection.id)?.role || undefined;
-  }
-  if (selection.kind === 'unified') {
-    switch (selection.id) {
-      case 'all_inboxes':
-        return 'inbox';
-      case 'snoozed':
-        return 'snoozed';
-      case 'sent':
-        return 'sent';
-      case 'drafts':
-        return 'drafts';
-      default:
-        return undefined;
-    }
-  }
-  return undefined;
-}
-
-export function defaultMailSelection(
-  accounts: readonly MailAccountResource[],
-  folders: readonly MailFolderResource[],
-  startupAccountId = '',
-): MailSelection {
-  const target = startupAccountId
-    ? accounts.find((a) => a.id === startupAccountId)
-    : accounts.length === 1
-      ? accounts[0]
-      : undefined;
-  if (target) {
-    const inbox = folders.find((f) => f.account_id === target.id && f.role === 'inbox');
-    if (inbox) {
-      return { kind: 'folder', id: inbox.id };
-    }
-  }
-  return { kind: 'unified', id: 'all_inboxes' };
-}
-
-export function allInboxesUnreadCount(
-  accounts: readonly MailAccountResource[],
-  folders: readonly MailFolderResource[],
-): number {
-  const included = new Set(accounts.filter((a) => a.include_in_all_inboxes).map((a) => a.id));
-  return folders
-    .filter((f) => f.role === 'inbox' && included.has(f.account_id))
-    .reduce((sum, f) => sum + f.unread_count, 0);
-}
-
-export function isPinnedFirstSelection(
-  selection: MailSelection,
-  selectedFolderRole: string | undefined,
-  sort: MailListSort = 'default',
-): boolean {
-  if (sort === 'newest') {
-    return false;
-  }
-  if (selection.kind === 'folder') {
-    return selectedFolderRole === 'inbox';
-  }
-  if (selection.kind === 'unified') {
-    return selection.id === 'all_inboxes';
-  }
-  return false;
-}
-
-export function shouldGroupByDate(
-  selection: MailSelection,
-  selectedFolderRole: string | undefined,
-): boolean {
-  if (
-    selection.kind === 'scheduled' ||
-    selection.kind === 'follow_ups' ||
-    selection.kind === 'outbox' ||
-    selection.kind === 'waiting_to_send'
-  ) {
-    return false;
-  }
-  if (selection.kind === 'unified' && selection.id === 'drafts') {
-    return false;
-  }
-  if (selection.kind === 'folder' && selectedFolderRole === 'drafts') {
-    return false;
-  }
-  return true;
-}
-
-export function normalizeConversationSummary(
-  conv: MailConversationSummary,
-  folderId = '',
-): EmailListItem {
-  const primarySender = conv.from ?? conv.participants?.[0] ?? null;
-  const sortAt = conv.sort_at || conv.draft_updated_at || conv.latest_at;
-  return {
-    id: conv.id,
-    mode: 'grouped',
-    latestMessageId: conv.latest_message_id,
-    messageIds: conv.latest_message_id ? [conv.latest_message_id] : [],
-    threadId: conv.id,
-    accountId: conv.account_id,
-    folderId,
-    from: primarySender,
-    participants: conv.participants ?? (primarySender ? [primarySender] : []),
-    subject: conv.subject || '(No subject)',
-    snippet: conv.snippet ?? '',
-    sortAt,
-    receivedAt: conv.latest_at,
-    isRead: conv.is_read,
-    isFlagged: conv.is_flagged,
-    isPinned: conv.is_pinned,
-    hasAttachments: conv.has_attachments,
-    messageCount: conv.message_count,
-    unreadCount: conv.unread_count,
-    hasDraft: Boolean(conv.has_draft),
-    draftId: conv.draft_id ?? null,
-    draftSnippet: conv.draft_snippet ?? null,
-    draftUpdatedAt: conv.draft_updated_at ?? null,
-    draftCount: conv.draft_count ?? (conv.has_draft ? 1 : 0),
-    snoozedUntil: conv.snoozed_until ?? null,
-    canMoveToInbox: Boolean(conv.can_move_to_inbox),
-  };
-}
-
-export function normalizeMessageSummary(msg: MailMessageSummary): EmailListItem {
-  const sortAt = msg.sort_at || msg.draft_updated_at || msg.received_at;
-  return {
-    id: msg.id,
-    mode: 'flat',
-    latestMessageId: msg.id,
-    messageIds: [msg.id],
-    threadId: msg.thread_id,
-    accountId: msg.account_id,
-    folderId: msg.folder_id,
-    from: msg.from ?? null,
-    participants: msg.from ? [msg.from] : [],
-    subject: msg.subject || '(No subject)',
-    snippet: msg.snippet ?? '',
-    sortAt,
-    receivedAt: msg.received_at,
-    isRead: msg.is_read,
-    isFlagged: msg.is_flagged,
-    isPinned: msg.is_pinned,
-    hasAttachments: msg.has_attachments,
-    messageCount: 1,
-    unreadCount: msg.is_read ? 0 : 1,
-    hasDraft: Boolean(msg.has_draft || msg.is_draft),
-    draftId: msg.draft_id ?? null,
-    draftSnippet: msg.draft_snippet ?? null,
-    draftUpdatedAt: msg.draft_updated_at ?? null,
-    draftCount: msg.has_draft ? 1 : 0,
-    snoozedUntil: msg.snoozed_until ?? null,
-    canMoveToInbox: false,
-  };
-}
-
-interface CalendarDay {
-  readonly year: number;
-  readonly month: number;
-  readonly day: number;
-  readonly weekday: number;
-  readonly dayNum: number;
-}
-
-function calendarDayInTimeZone(date: Date, timeZone?: string): CalendarDay | null {
-  if (Number.isNaN(date.getTime())) {
-    return null;
-  }
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      ...(timeZone ? { timeZone } : {}),
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    const parts = formatter.formatToParts(date);
-    const year = Number(parts.find((p) => p.type === 'year')?.value);
-    const month = Number(parts.find((p) => p.type === 'month')?.value);
-    const day = Number(parts.find((p) => p.type === 'day')?.value);
-    if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
-      return null;
-    }
-    const utc = new Date(Date.UTC(year, month - 1, day));
-    return {
-      year,
-      month,
-      day,
-      weekday: utc.getUTCDay(),
-      dayNum: Math.floor(utc.getTime() / DAY_MS),
-    };
-  } catch {
-    const year = date.getUTCFullYear();
-    const month = date.getUTCMonth() + 1;
-    const day = date.getUTCDate();
-    const utc = new Date(Date.UTC(year, month - 1, day));
-    return {
-      year,
-      month,
-      day,
-      weekday: utc.getUTCDay(),
-      dayNum: Math.floor(utc.getTime() / DAY_MS),
-    };
-  }
-}
-
-function weekStartOffset(weekday: number, weekStart: MailWeekStart): number {
-  return weekStart === 'monday' ? (weekday + 6) % 7 : weekday;
-}
-
-export interface GroupEmailListOptions {
-  readonly pinnedFirst: boolean;
-  readonly now?: Date;
-  readonly timeZone?: string;
-  readonly weekStart?: MailWeekStart;
-  readonly collapsedKeys?: ReadonlySet<string>;
-}
-
-/**
- * Groups email rows into an optional top Pinned section followed by collapsible
- * chronological date buckets (`Today`, `Yesterday`, `This week`, `Last week`,
- * `Earlier this month`, `Last month`, `<Month Year>`).
- */
-export function groupEmailListItems(
-  items: readonly EmailListItem[],
-  options: GroupEmailListOptions,
-): EmailListSection[] {
-  if (items.length === 0) {
-    return [];
-  }
-  const now = options.now ?? new Date();
-  const weekStart: MailWeekStart = options.weekStart ?? 'sunday';
-  const today =
-    calendarDayInTimeZone(now, options.timeZone) ?? calendarDayInTimeZone(new Date(), 'UTC')!;
-  const thisWeekStart = today.dayNum - weekStartOffset(today.weekday, weekStart);
-  const lastWeekStart = thisWeekStart - 7;
-  const lastMonthYear = today.month === 1 ? today.year - 1 : today.year;
-  const lastMonth = today.month === 1 ? 12 : today.month - 1;
-
-  const pinnedRows: EmailListItem[] = [];
-  const buckets = new Map<string, { label: string; rows: EmailListItem[] }>();
-
-  for (const item of items) {
-    if (options.pinnedFirst && item.isPinned) {
-      pinnedRows.push(item);
-      continue;
-    }
-    const ts = item.sortAt || item.receivedAt;
-    const rowDay = calendarDayInTimeZone(new Date(ts), options.timeZone);
-    let key: string;
-    let label: string;
-    if (!rowDay) {
-      key = 'older';
-      label = 'Older';
-    } else if (rowDay.dayNum >= today.dayNum) {
-      key = 'today';
-      label = 'Today';
-    } else if (rowDay.dayNum === today.dayNum - 1) {
-      key = 'yesterday';
-      label = 'Yesterday';
-    } else if (rowDay.dayNum >= thisWeekStart) {
-      key = 'this_week';
-      label = 'This week';
-    } else if (rowDay.dayNum >= lastWeekStart) {
-      key = 'last_week';
-      label = 'Last week';
-    } else if (rowDay.year === today.year && rowDay.month === today.month) {
-      key = 'earlier_this_month';
-      label = 'Earlier this month';
-    } else if (rowDay.year === lastMonthYear && rowDay.month === lastMonth) {
-      key = 'last_month';
-      label = 'Last month';
-    } else {
-      const monthPadded = String(rowDay.month).padStart(2, '0');
-      key = `month:${rowDay.year}-${monthPadded}`;
-      const monthName = MONTH_NAMES[rowDay.month - 1] ?? monthPadded;
-      label = `${monthName} ${rowDay.year}`;
-    }
-
-    const existing = buckets.get(key);
-    if (existing) {
-      existing.rows.push(item);
-    } else {
-      buckets.set(key, { label, rows: [item] });
-    }
-  }
-
-  const collapsed = options.collapsedKeys;
-  const sections: EmailListSection[] = [];
-  if (pinnedRows.length > 0) {
-    const isPinnedCollapsed = Boolean(collapsed?.has('pinned'));
-    sections.push({
-      key: 'pinned',
-      label: 'Pinned',
-      kind: 'pinned',
-      data: isPinnedCollapsed ? [] : pinnedRows,
-      totalCount: pinnedRows.length,
-      isCollapsed: isPinnedCollapsed,
-    });
-  }
-  for (const [key, entry] of buckets.entries()) {
-    const isBucketCollapsed = Boolean(collapsed?.has(key));
-    sections.push({
-      key,
-      label: entry.label,
-      kind: 'date',
-      data: isBucketCollapsed ? [] : entry.rows,
-      totalCount: entry.rows.length,
-      isCollapsed: isBucketCollapsed,
-    });
-  }
-  return sections;
-}
-
-export function formatEmailTimestamp(iso: string, now: Date = new Date()): string {
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) {
-    return '';
-  }
-  const sameDay =
-    parsed.getFullYear() === now.getFullYear() &&
-    parsed.getMonth() === now.getMonth() &&
-    parsed.getDate() === now.getDate();
-  if (sameDay) {
-    try {
-      return parsed.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    } catch {
-      return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}`;
-    }
-  }
-  const sameYear = parsed.getFullYear() === now.getFullYear();
-  try {
-    return parsed.toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      ...(sameYear ? {} : { year: 'numeric' }),
-    });
-  } catch {
-    return iso.slice(0, 10);
-  }
 }
 
 export function availableActionsForRole(
@@ -1298,141 +901,6 @@ export function resolveRowAvatar({
   };
 }
 
-/**
- * Orders Mail Views for the App Drawer:
- * - Built-in views in fixed order: VIP -> Invites -> Notifications -> Newsletters -> Purchases,
- *   filtering out any slug present in `hiddenViews` or marked `hidden: true`.
- * - Followed by enabled Mail Rule-backed views in `position ASC` (preserving server order
- *   when positions are omitted).
- */
-export function orderMailViews(
-  views: readonly (MailViewResource & { readonly position?: number })[],
-  hiddenViews: readonly string[] = [],
-): MailViewResource[] {
-  const hiddenSet = new Set(hiddenViews.map((slug) => slug.trim().toLowerCase()));
-  const builtinById = new Map<string, MailViewResource>();
-  const ruleViews: (MailViewResource & { readonly position?: number; readonly idx: number })[] = [];
-
-  views.forEach((view, idx) => {
-    if (view.kind === 'builtin') {
-      if (!view.hidden && !hiddenSet.has(view.id.toLowerCase())) {
-        builtinById.set(view.id.toLowerCase(), view);
-      }
-    } else if (!view.hidden) {
-      ruleViews.push({ ...view, idx });
-    }
-  });
-
-  const orderedBuiltins: MailViewResource[] = [];
-  for (const slug of BUILT_IN_VIEW_ORDER) {
-    const found = builtinById.get(slug);
-    if (found) {
-      orderedBuiltins.push(found);
-    }
-  }
-
-  ruleViews.sort((a, b) => {
-    const posA = typeof a.position === 'number' ? a.position : Number.MAX_SAFE_INTEGER;
-    const posB = typeof b.position === 'number' ? b.position : Number.MAX_SAFE_INTEGER;
-    if (posA !== posB) {
-      return posA - posB;
-    }
-    return a.idx - b.idx;
-  });
-
-  return [...orderedBuiltins, ...ruleViews];
-}
-
-export function canOverrideMailView(
-  view: Pick<MailViewResource, 'id' | 'supports_overrides'>,
-): boolean {
-  return Boolean(view.supports_overrides) && view.id.toLowerCase() !== 'vip';
-}
-
-export function followUpDrawerBadge(dueCount: number, badgeMode: MailBadgeMode): DrawerBadge {
-  if (dueCount <= 0 || badgeMode === 'off') {
-    return { kind: 'none' };
-  }
-  const ariaLabel = `${dueCount} due`;
-  if (badgeMode === 'dot') {
-    return { kind: 'dot', ariaLabel };
-  }
-  return {
-    kind: 'count',
-    text: dueCount > 99 ? '99+' : String(dueCount),
-    ariaLabel,
-  };
-}
-
-export function mailViewDrawerBadge(
-  view: Pick<MailViewResource, 'unread_conversations' | 'unread_messages'>,
-  grouping: boolean,
-  badgeMode: MailBadgeMode,
-): DrawerBadge {
-  const unread = grouping ? view.unread_conversations : view.unread_messages;
-  if (unread <= 0 || badgeMode === 'off') {
-    return { kind: 'none' };
-  }
-  const ariaLabel = `${unread} unread`;
-  if (badgeMode === 'dot') {
-    return { kind: 'dot', ariaLabel };
-  }
-  return {
-    kind: 'count',
-    text: unread > 99 ? '99+' : String(unread),
-    ariaLabel,
-  };
-}
-
-export function folderDisplayLabel(
-  folder: Pick<MailFolderResource, 'role' | 'display_name'>,
-): string {
-  return (folder.role && FOLDER_ROLE_LABELS[folder.role]) || folder.display_name;
-}
-
-export function isProtectedFolder(folder: Pick<MailFolderResource, 'role'>): boolean {
-  return Boolean(folder.role);
-}
-
-function folderRoleRank(role?: string): number {
-  const idx = FOLDER_ROLE_ORDER.indexOf((role ?? '') as (typeof FOLDER_ROLE_ORDER)[number]);
-  return idx < 0 ? FOLDER_ROLE_ORDER.length : idx;
-}
-
-export function buildMailFolderTree(folders: readonly MailFolderResource[]): MailFolderNode[] {
-  const mutableNodes = new Map<
-    string,
-    { folder: MailFolderResource; children: MailFolderNode[] }
-  >();
-  for (const folder of folders) {
-    mutableNodes.set(folder.id, { folder, children: [] });
-  }
-  const roots: { folder: MailFolderResource; children: MailFolderNode[] }[] = [];
-  for (const node of mutableNodes.values()) {
-    const parent = node.folder.parent_id ? mutableNodes.get(node.folder.parent_id) : undefined;
-    if (node.folder.role || !parent) {
-      roots.push(node);
-    } else {
-      parent.children.push(node);
-    }
-  }
-
-  const byName = (a: MailFolderNode, b: MailFolderNode) =>
-    a.folder.display_name.localeCompare(b.folder.display_name, undefined, {
-      sensitivity: 'base',
-      numeric: true,
-    });
-
-  const prune = (list: readonly MailFolderNode[]): MailFolderNode[] =>
-    list
-      .map((n) => ({ folder: n.folder, children: prune(n.children).sort(byName) }))
-      .filter((n) => n.folder.selectable || n.children.length > 0);
-
-  return prune(roots).sort(
-    (a, b) => folderRoleRank(a.folder.role) - folderRoleRank(b.folder.role) || byName(a, b),
-  );
-}
-
 export function isWaitingToSendExpired24h(
   record: Pick<PendingChangeRecord, 'createdAt' | 'lastErrorCode'>,
   nowMs: number = Date.now(),
@@ -1540,56 +1008,11 @@ export async function hydrateMailListIntoSearchIndex(
   await upsertMailMessagesFromSummaries(cache, input.messages);
 }
 
-export interface ReadCachedMailListPageOptions {
-  readonly selection: MailSelection;
-  readonly grouping: boolean;
-  readonly sort?: MailListSort;
-  readonly cursor?: string;
-  /** Number of items already loaded across prior pages (used when transitioning offline from a server cursor). */
-  readonly loadedItemCount?: number;
-  readonly limit?: number;
-  readonly accounts?: readonly MailAccountResource[];
-  readonly folders?: readonly MailFolderResource[];
-}
-
-export const CACHE_MAIL_CURSOR_PREFIX = 'cache:';
-
-/** Returns `true` when `cursor` is a device-local cache offset marker that must never be sent to the server. */
-export function isCacheMailCursor(cursor?: string | null): boolean {
-  return typeof cursor === 'string' && cursor.startsWith(CACHE_MAIL_CURSOR_PREFIX);
-}
-
-function parseCacheOffsetCursor(cursor?: string, loadedItemCount?: number): number {
-  if (!cursor) {
-    return 0;
-  }
-  if (isCacheMailCursor(cursor)) {
-    const parsed = Number.parseInt(cursor.slice(CACHE_MAIL_CURSOR_PREFIX.length), 10);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  }
-  // A live server cursor encountered after going offline: paginate from the number of loaded rows.
-  if (loadedItemCount !== undefined && Number.isFinite(loadedItemCount) && loadedItemCount > 0) {
-    return Math.floor(loadedItemCount);
-  }
-  return 0;
-}
-
 function isCacheValueStore(cache: CacheStore | null | undefined): cache is CacheStore {
   return Boolean(
     cache && typeof cache.getValue === 'function' && typeof cache.setValue === 'function',
   );
 }
-
-export const MAIL_CACHED_ACCOUNTS_KEY = 'mail:cached:accounts';
-export const MAIL_CACHED_FOLDERS_KEY = 'mail:cached:folders';
-export const MAIL_CACHED_VIEWS_KEY = 'mail:cached:views';
-export const MAIL_CACHED_FOLLOW_UP_COUNTS_KEY = 'mail:cached:follow-ups:counts';
-export const MAIL_CACHED_SNOOZE_COUNTS_KEY = 'mail:cached:snoozes:counts';
-export const MAIL_CACHED_VIPS_KEY = 'mail:cached:vips';
-export const MAIL_CACHED_FOLLOW_UPS_KEY = 'mail:cached:follow-ups';
-export const MAIL_CACHED_DRAFTS_VIEW_KEY = 'mail:cached:drafts:view';
-export const MAIL_CACHED_SCHEDULED_KEY = 'mail:cached:scheduled';
-export const MAIL_CACHED_OUTBOX_KEY = 'mail:cached:outbox';
 
 async function writeCachedMailValue(
   cacheStore: CacheStore | null | undefined,
@@ -1785,196 +1208,6 @@ function isBulkCacheStore(cache: CacheStore | null | undefined): cache is CacheS
   );
 }
 
-function normalizeCachedConversationRecord(
-  record: MailCachedConversationRecord<MailConversationSummary, MailConversation>,
-  fallbackFolderId: string,
-): EmailListItem {
-  if (record.summary) {
-    return normalizeConversationSummary(record.summary, fallbackFolderId || record.primaryFolderId);
-  }
-  const detailMsgs = record.detail?.messages ?? [];
-  const latestMsg = detailMsgs[0];
-  return {
-    id: record.threadId,
-    mode: 'grouped',
-    latestMessageId: latestMsg?.id ?? '',
-    messageIds: latestMsg?.id ? [latestMsg.id] : [],
-    threadId: record.threadId,
-    accountId: record.accountId,
-    folderId: fallbackFolderId || record.primaryFolderId,
-    from: latestMsg?.from ?? null,
-    participants: latestMsg?.from ? [latestMsg.from] : [],
-    subject: record.subject || record.detail?.subject || '(No subject)',
-    snippet: latestMsg?.snippet ?? '',
-    sortAt: latestMsg?.sort_at || record.latestAt,
-    receivedAt: record.latestAt,
-    isRead: record.isRead,
-    isFlagged: record.isFlagged,
-    isPinned: Boolean(latestMsg?.is_pinned),
-    hasAttachments: detailMsgs.some((m) => m.has_attachments),
-    messageCount: Math.max(1, detailMsgs.length),
-    unreadCount: record.isRead ? 0 : Math.max(1, detailMsgs.filter((m) => !m.is_read).length),
-    hasDraft: Boolean(record.detail?.drafts && record.detail.drafts.length > 0),
-    draftId: record.detail?.drafts?.[0]?.id ?? null,
-    draftSnippet: record.detail?.drafts?.[0]?.snippet ?? null,
-    draftUpdatedAt: record.detail?.drafts?.[0]?.updated_at ?? null,
-    draftCount: record.detail?.drafts?.length ?? 0,
-    snoozedUntil: latestMsg?.snoozed_until ?? null,
-    canMoveToInbox: false,
-  };
-}
-
-function normalizeCachedMessageRecord(
-  record: MailCachedMessageRecord<MailMessageSummary | MailConversationMessage, MailMessageDetail>,
-): EmailListItem {
-  const source = record.summary ?? record.detail;
-  if (source) {
-    const sortAt =
-      ('sort_at' in source && source.sort_at) ||
-      source.draft_updated_at ||
-      source.received_at ||
-      record.dateIso;
-    return {
-      id: source.id || record.messageId,
-      mode: 'flat',
-      latestMessageId: source.id || record.messageId,
-      messageIds: [source.id || record.messageId],
-      threadId: source.thread_id || record.threadId,
-      accountId: source.account_id || record.accountId,
-      folderId: source.folder_id || record.folderId,
-      from: source.from ?? null,
-      participants: source.from ? [source.from] : [],
-      subject: source.subject || '(No subject)',
-      snippet: source.snippet ?? '',
-      sortAt,
-      receivedAt: source.received_at || record.dateIso,
-      isRead: source.is_read ?? record.isRead,
-      isFlagged: source.is_flagged ?? record.isFlagged,
-      isPinned: Boolean(source.is_pinned),
-      hasAttachments: Boolean(source.has_attachments),
-      messageCount: 1,
-      unreadCount: (source.is_read ?? record.isRead) ? 0 : 1,
-      hasDraft: Boolean(source.has_draft || source.is_draft),
-      draftId: source.draft_id ?? null,
-      draftSnippet: source.draft_snippet ?? null,
-      draftUpdatedAt: source.draft_updated_at ?? null,
-      draftCount: source.has_draft ? 1 : 0,
-      snoozedUntil: source.snoozed_until ?? null,
-      canMoveToInbox: false,
-    };
-  }
-  return {
-    id: record.messageId,
-    mode: 'flat',
-    latestMessageId: record.messageId,
-    messageIds: [record.messageId],
-    threadId: record.threadId,
-    accountId: record.accountId,
-    folderId: record.folderId,
-    from: null,
-    participants: [],
-    subject: '(No subject)',
-    snippet: '',
-    sortAt: record.dateIso,
-    receivedAt: record.dateIso,
-    isRead: record.isRead,
-    isFlagged: record.isFlagged,
-    isPinned: false,
-    hasAttachments: false,
-    messageCount: 1,
-    unreadCount: record.isRead ? 0 : 1,
-    hasDraft: false,
-    draftId: null,
-    draftSnippet: null,
-    draftUpdatedAt: null,
-    draftCount: 0,
-    snoozedUntil: null,
-    canMoveToInbox: false,
-  };
-}
-
-function resolveCachedFolderFilters(
-  selection: MailSelection,
-  accounts?: readonly MailAccountResource[],
-  folders?: readonly MailFolderResource[],
-): {
-  readonly folderId?: string;
-  readonly folderIds?: readonly string[];
-  readonly excludeFolderIds?: readonly string[];
-  readonly isFlagged?: boolean;
-  readonly emptyResult?: boolean;
-} {
-  if (selection.kind === 'folder') {
-    return { folderId: selection.id };
-  }
-
-  const trashAndSpamIds = (folders ?? [])
-    .filter((f) => f.role === 'trash' || f.role === 'spam')
-    .map((f) => f.id);
-
-  // Mail Views query indexed `mail_cached_conversation_views` / `mail_cached_message_views`
-  // directly and therefore render immediately even before folder metadata finishes loading.
-  if (selection.kind === 'mail_view') {
-    return { excludeFolderIds: trashAndSpamIds };
-  }
-
-  // Unified views require folder roles to resolve Inbox/Sent/Snoozed and exclude Trash/Spam reliably.
-  if (!folders || folders.length === 0) {
-    return { emptyResult: true };
-  }
-
-  if (selection.kind === 'unified') {
-    switch (selection.id) {
-      case 'all_inboxes': {
-        const includedAccountIds =
-          accounts && accounts.length > 0
-            ? new Set(accounts.filter((a) => a.include_in_all_inboxes).map((a) => a.id))
-            : null;
-        const inboxFolderIds = folders
-          .filter(
-            (f) =>
-              f.role === 'inbox' && (!includedAccountIds || includedAccountIds.has(f.account_id)),
-          )
-          .map((f) => f.id);
-        return inboxFolderIds.length > 0 ? { folderIds: inboxFolderIds } : { emptyResult: true };
-      }
-      case 'sent': {
-        const sentIds = folders.filter((f) => f.role === 'sent').map((f) => f.id);
-        return sentIds.length > 0 ? { folderIds: sentIds } : { emptyResult: true };
-      }
-      case 'snoozed': {
-        const snoozedIds = folders.filter((f) => f.role === 'snoozed').map((f) => f.id);
-        return snoozedIds.length > 0 ? { folderIds: snoozedIds } : { emptyResult: true };
-      }
-      case 'flagged':
-        return { isFlagged: true, excludeFolderIds: trashAndSpamIds };
-      case 'all_mail':
-        return { excludeFolderIds: trashAndSpamIds };
-      default:
-        return { emptyResult: true };
-    }
-  }
-
-  return { emptyResult: true };
-}
-
-function sortOfflineEmailItems(
-  items: readonly EmailListItem[],
-  pinnedFirst: boolean,
-): EmailListItem[] {
-  return items.slice().sort((a, b) => {
-    if (pinnedFirst && a.isPinned !== b.isPinned) {
-      return a.isPinned ? -1 : 1;
-    }
-    const aMs = Date.parse(a.sortAt || a.receivedAt) || 0;
-    const bMs = Date.parse(b.sortAt || b.receivedAt) || 0;
-    if (aMs !== bMs) {
-      return bMs - aMs;
-    }
-    return a.id.localeCompare(b.id);
-  });
-}
-
 /**
  * Reads a page of Mail conversations or messages directly from `cache.db`'s
  * indexed bulk tables (`mail_cached_conversations` / `mail_cached_messages`) so
@@ -1998,8 +1231,8 @@ export async function readCachedMailListPage(
     accounts,
     folders,
   } = options;
-  const offset = parseCacheOffsetCursor(cursor, loadedItemCount);
-  const filters = resolveCachedFolderFilters(selection, accounts, folders);
+  const offset = parseCacheMailOffsetCursor(cursor, loadedItemCount);
+  const filters = resolveCachedMailFolderFilters(selection, accounts, folders);
   if (filters.emptyResult) {
     return { items: [], nextCursor: null, hasMore: false, totalCount: 0 };
   }
@@ -2403,54 +1636,6 @@ export interface FetchMailListPageOptions {
   readonly accounts?: readonly MailAccountResource[];
   readonly folders?: readonly MailFolderResource[];
   readonly capabilities?: CapabilitySource;
-}
-
-export interface MailListPageResult {
-  readonly items: readonly EmailListItem[];
-  readonly nextCursor: string | null;
-  readonly hasMore: boolean;
-  readonly totalCount: number;
-}
-
-function parseMailTimestampMs(raw?: string | null): number {
-  if (!raw) {
-    return 0;
-  }
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function resolveEffectiveMailLatestAt(
-  primary?: string | null,
-  sortAt?: string | null,
-): { readonly iso: string; readonly ms: number } {
-  const primaryMs = parseMailTimestampMs(primary);
-  const sortMs = parseMailTimestampMs(sortAt);
-  if (sortMs > primaryMs && sortAt) {
-    return { iso: sortAt, ms: sortMs };
-  }
-  return { iso: primary || sortAt || '', ms: Math.max(primaryMs, sortMs) };
-}
-
-function computeMinNonPinnedTimestampMs(
-  items: readonly {
-    readonly is_pinned?: boolean;
-    readonly latest_at?: string;
-    readonly received_at?: string;
-    readonly sort_at?: string;
-  }[],
-): number | null {
-  let minMs: number | null = null;
-  for (const item of items) {
-    if (item.is_pinned) {
-      continue;
-    }
-    const { ms } = resolveEffectiveMailLatestAt(item.latest_at ?? item.received_at, item.sort_at);
-    if (ms > 0) {
-      minMs = minMs === null ? ms : Math.min(minMs, ms);
-    }
-  }
-  return minMs;
 }
 
 async function persistMailListSummariesToBulkCache(
