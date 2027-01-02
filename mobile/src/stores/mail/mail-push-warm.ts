@@ -1004,6 +1004,9 @@ export async function warmNewMailPushInStore(
       if (fatal) {
         return makeResult(fatal);
       }
+      if (!(error instanceof Error && error.name === 'AbortError')) {
+        deps.onBackgroundError?.(error);
+      }
       failedSteps.push('push:reference');
       return makeResult('failed');
     }
@@ -1283,6 +1286,9 @@ export async function warmFollowUpPushInStore(
       const fatal = fatalOutcomeToStatus(run.classifyError(error), run);
       if (fatal) {
         return makeResult(fatal);
+      }
+      if (!(error instanceof Error && error.name === 'AbortError')) {
+        deps.onBackgroundError?.(error);
       }
       failedSteps.push('push:reference');
       return makeResult('failed');

@@ -2539,7 +2539,9 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
       });
       expect(targetedRes.failedSteps).toEqual([]);
 
-      // Finding 5: thr_target_trash refreshed with include_trash=true and kept its 'vip' view!
+      // Spec C1: thr_target_trash tried normal GET first, fell back to include_trash=true on 404,
+      // and kept its 'vip' view!
+      expect(convQueries).toContain('thr_target_trash');
       expect(convQueries).toContain('thr_target_trash?include_trash=true');
       expect((await env.reader.readCachedConversation('thr_target_trash'))?.detail).toBeTruthy();
       expect(
@@ -2549,13 +2551,13 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
         (await env.reader.listCachedMessages({ viewId: 'vip' })).map((m) => m.messageId),
       ).toContain('msg_target_trash');
 
-      // Finding 9: Mixed Inbox+Trash thread hydrated BOTH without and with include_trash=true!
+      // Spec C1: Mixed Inbox+Trash backfill NEVER overwrites thr_mix detail_json with trashed messages,
+      // while still hydrating the individual trashed message for Trash access.
       expect(convQueries).toContain('thr_mix');
-      expect(convQueries).toContain('thr_mix?include_trash=true');
       expect((await env.reader.readConversation('thr_mix'))?.messages?.map((m) => m.id)).toEqual([
         'msg_mix_inbox',
-        'msg_mix_trash',
       ]);
+      expect((await env.reader.readMessageDetail('msg_mix_trash'))?.id).toBe('msg_mix_trash');
 
       // Finding 4: Non-disk-full SQLite error on acc_1's prune does NOT reject prefetchBackground
       // and still completes acc_2's folder backfill!
@@ -2696,6 +2698,200 @@ describe('stores.mail background prefetch (prefetchBackground, #1786)', () => {
         mailFolderBackfillStateKey('fld_td'),
       );
       expect(tdCheckpoint?.resumeCursor).toBe('cur_td_2');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('keeps trashed messages out of mixed Inbox+Trash threads during targeted delta refresh and multi-folder backfill while hydrating Trash-only threads via 404 fallback (Spec C1)', async () => {
+    const recentIso = new Date(NOW - 1 * DAY_MS).toISOString();
+    const convQueries: string[] = [];
+
+    const env = await createMailPrefetchEnv({
+      fetchHandler: (url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d')] });
+        }
+        if (url.pathname === '/api/v1/mail/folders') {
+          return jsonResponse({
+            items: [
+              makeFolder('fld_inbox', 'acc_1', 'inbox', 'Inbox'),
+              makeFolder('fld_trash', 'acc_1', 'trash', 'Trash'),
+            ],
+          });
+        }
+        if (url.pathname === '/api/v1/mail/conversations') {
+          const folderId = url.searchParams.get('folder_id');
+          if (folderId === 'fld_inbox') {
+            return jsonResponse({
+              items: [
+                makeConvSummary('thr_mixed', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_mixed_inbox',
+                  message_count: 1,
+                }),
+              ],
+              has_more: false,
+              next_cursor: null,
+            });
+          }
+          if (folderId === 'fld_trash') {
+            return jsonResponse({
+              items: [
+                makeConvSummary('thr_mixed', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_mixed_trash',
+                  message_count: 1,
+                }),
+                makeConvSummary('thr_trash_only', 'acc_1', recentIso, {
+                  latest_message_id: 'msg_trash_only',
+                  message_count: 1,
+                }),
+              ],
+              has_more: false,
+              next_cursor: null,
+            });
+          }
+          return jsonResponse({ items: [], has_more: false, next_cursor: null });
+        }
+        if (url.pathname.startsWith('/api/v1/mail/conversations/')) {
+          const id = url.pathname.split('/').pop()!;
+          const includeTrash = url.searchParams.get('include_trash') === 'true';
+          convQueries.push(`${id}${url.search}`);
+          if (id === 'thr_mixed') {
+            const msgs = includeTrash
+              ? [
+                  makeConvMessage('msg_mixed_inbox', 'thr_mixed', 'acc_1', 'fld_inbox', recentIso, {
+                    has_html: false,
+                  }),
+                  makeConvMessage('msg_mixed_trash', 'thr_mixed', 'acc_1', 'fld_trash', recentIso, {
+                    has_html: false,
+                  }),
+                ]
+              : [
+                  makeConvMessage('msg_mixed_inbox', 'thr_mixed', 'acc_1', 'fld_inbox', recentIso, {
+                    has_html: false,
+                  }),
+                ];
+            return jsonResponse(makeConversation('thr_mixed', 'acc_1', msgs));
+          }
+          if (id === 'thr_trash_only') {
+            if (!includeTrash) {
+              return jsonResponse({ detail: 'not found' }, { status: 404 });
+            }
+            return jsonResponse(
+              makeConversation('thr_trash_only', 'acc_1', [
+                makeConvMessage(
+                  'msg_trash_only',
+                  'thr_trash_only',
+                  'acc_1',
+                  'fld_trash',
+                  recentIso,
+                  { has_html: false },
+                ),
+              ]),
+            );
+          }
+          return jsonResponse({ detail: 'not found' }, { status: 404 });
+        }
+        if (url.pathname.startsWith('/api/v1/mail/messages/')) {
+          const id = url.pathname.split('/').pop()!;
+          if (id === 'msg_mixed_inbox') {
+            return jsonResponse(
+              makeMessageDetail(id, 'thr_mixed', 'acc_1', 'fld_inbox', recentIso, {
+                has_html: false,
+              }),
+            );
+          }
+          if (id === 'msg_mixed_trash') {
+            return jsonResponse(
+              makeMessageDetail(id, 'thr_mixed', 'acc_1', 'fld_trash', recentIso, {
+                has_html: false,
+              }),
+            );
+          }
+          if (id === 'msg_trash_only') {
+            return jsonResponse(
+              makeMessageDetail(id, 'thr_trash_only', 'acc_1', 'fld_trash', recentIso, {
+                has_html: false,
+              }),
+            );
+          }
+          return jsonResponse({ detail: 'not found' }, { status: 404 });
+        }
+        return jsonResponse({ items: [] });
+      },
+    });
+
+    try {
+      // (a) Targeted delta refresh: mixed thread uses normal GET only; Trash-only thread falls back on 404.
+      const targetedRes = await env.prefetch.prefetchBackground({
+        budget: 'short',
+        targetThreadIds: ['thr_mixed', 'thr_trash_only'],
+        now: NOW,
+      });
+      expect(targetedRes.failedSteps).toEqual([]);
+      expect(convQueries).toContain('thr_mixed');
+      expect(convQueries).not.toContain('thr_mixed?include_trash=true');
+      expect(convQueries).toContain('thr_trash_only');
+      expect(convQueries).toContain('thr_trash_only?include_trash=true');
+      expect((await env.reader.readConversation('thr_mixed'))?.messages?.map((m) => m.id)).toEqual([
+        'msg_mixed_inbox',
+      ]);
+      expect(
+        (await env.reader.readConversation('thr_trash_only'))?.messages?.map((m) => m.id),
+      ).toEqual(['msg_trash_only']);
+
+      // (b) Multi-folder Inbox + Trash full backfill preserves normal detail for thr_mixed
+      //     while hydrating msg_mixed_trash and Trash-only thr_trash_only cleanly.
+      convQueries.length = 0;
+      const backfillRes = await env.prefetch.prefetchBackground({
+        budget: 'full',
+        now: NOW,
+      });
+      expect(backfillRes.failedSteps).toEqual([]);
+      expect((await env.reader.readConversation('thr_mixed'))?.messages?.map((m) => m.id)).toEqual([
+        'msg_mixed_inbox',
+      ]);
+      expect((await env.reader.readMessageDetail('msg_mixed_trash'))?.id).toBe('msg_mixed_trash');
+      expect(
+        (await env.reader.readConversation('thr_trash_only'))?.messages?.map((m) => m.id),
+      ).toEqual(['msg_trash_only']);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('races emitStep against signal/teardown abort so a stalled onStep callback cannot hang teardown drain (Standards #5)', async () => {
+    const stepEntered = createDeferred<void>();
+    const releaseStep = createDeferred<void>();
+
+    const env = await createMailPrefetchEnv({
+      fetchHandler: (url) => {
+        if (url.pathname === '/api/v1/mail/accounts') {
+          return jsonResponse({ items: [makeAccount('acc_1', '90d')] });
+        }
+        return jsonResponse({ items: [] });
+      },
+    });
+
+    try {
+      const runPromise = env.prefetch.prefetchBackground({
+        budget: 'short',
+        now: NOW,
+        onStep: async () => {
+          stepEntered.resolve();
+          await releaseStep.promise;
+        },
+      });
+
+      await stepEntered.promise;
+      env.harness.teardownAbortController.abort();
+
+      const res = await runPromise;
+      expect(res.aborted).toBe(true);
+
+      // Even if the abandoned callback rejects later, it must not cause an unhandled rejection.
+      releaseStep.reject(new Error('late abandoned onStep rejection'));
+      await Promise.resolve();
     } finally {
       await env.cleanup();
     }

@@ -12,6 +12,9 @@ import type { FenceToken, TombstoneFenceRegistry } from '../core/tombstone-fence
 import type { CacheOperationPriority, DiskFullGuard, StoreWriteSkipReason } from '../core/types';
 import {
   isMailMessageFenced,
+  mailConversationViewReconcileEpochKey,
+  mailFolderReconcileEpochKey,
+  mailMessageViewReconcileEpochKey,
   resolveConversationFoldersWithFence,
   type MailWriteEpochTracker,
 } from './mail-write-epoch';
@@ -410,18 +413,6 @@ function normalizeChunkSize(raw: number | undefined): number {
 function normalizeMailHtmlUserId(userId: string | null | undefined): string {
   const trimmed = typeof userId === 'string' ? userId.trim() : '';
   return trimmed || 'default';
-}
-
-function mailFolderReconcileKey(folderId: string): string {
-  return `mail:reconcile:folder:${folderId}`;
-}
-
-function mailConversationViewReconcileKey(viewId: string): string {
-  return `mail:reconcile:view:conv:${viewId}`;
-}
-
-function mailMessageViewReconcileKey(viewId: string): string {
-  return `mail:reconcile:view:msg:${viewId}`;
 }
 
 // -----------------------------------------------------------------------------
@@ -2568,7 +2559,7 @@ export async function reconcileMailFolderLinks(
 
   const writeToken = options?.writeToken ?? ctx.core.fences.captureFetchToken();
   const accountId = options?.accountId?.trim() || null;
-  const reconcileEpochKey = mailFolderReconcileKey(trimmed);
+  const reconcileEpochKey = mailFolderReconcileEpochKey(trimmed);
 
   const outcome = await ctx.core.queue.runTransaction(
     async (tx) => {
@@ -2643,7 +2634,7 @@ export async function reconcileMailConversationViewLinks(
   }
 
   const writeToken = options?.writeToken ?? ctx.core.fences.captureFetchToken();
-  const epochKey = mailConversationViewReconcileKey(trimmed);
+  const epochKey = mailConversationViewReconcileEpochKey(trimmed);
 
   const outcome = await ctx.core.queue.runTransaction(
     async (tx) => {
@@ -2713,7 +2704,7 @@ export async function reconcileMailMessageViewLinks(
   }
 
   const writeToken = options?.writeToken ?? ctx.core.fences.captureFetchToken();
-  const epochKey = mailMessageViewReconcileKey(trimmed);
+  const epochKey = mailMessageViewReconcileEpochKey(trimmed);
 
   const outcome = await ctx.core.queue.runTransaction(
     async (tx) => {
