@@ -15,6 +15,7 @@ import type {
   PushNotificationPayload,
   PushTargetKind,
 } from '../../modules/outpost-push/src/types';
+import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '../auth/capabilities';
 import {
   executeTerminalWipe,
   type AuthSignOutController,
@@ -22,6 +23,7 @@ import {
 } from '../auth/signout';
 import type { TerminalWipeCoordinator, TerminalWipeEvent } from '../core/contracts';
 import { isAbortError } from '../core/http';
+import { MAIL_QUERY_KEYS, type MailConversation, type MailMessageDetail } from '../mail/domain';
 import type { AppId } from '../navigation/apps';
 import {
   closeAllOverlayDetails,
@@ -30,13 +32,7 @@ import {
   type PushTargetKindInput,
   type WorkspaceLinkTarget,
 } from '../navigation/link-router';
-import { MAIL_QUERY_KEYS } from '../screens/email/mail-queries';
-import {
-  runWithDiskFullGuard,
-  upsertCachedMailConversations,
-  upsertCachedMailMessages,
-  type CacheStore,
-} from '../storage';
+import type { MailReadThroughStore } from '../stores/mail';
 
 export type NotificationTapSource = 'remote_push' | 'local_reminder' | 'foreground_banner';
 
@@ -221,9 +217,11 @@ export interface CreateNotificationTapRouterOptions {
   readonly getApiClient: () => OutpostApiClient | null | undefined;
   /** Optional TanStack `QueryClient` seeded directly with conversation/message payloads fetched on tap. */
   readonly queryClient?: QueryClient | null;
-  /** Optional `cache.db` store (or getter) persisted in the background alongside QueryClient seeding so tapped items remain readable offline. */
-  readonly cacheStore?: CacheStore | null;
-  readonly getCacheStore?: () => CacheStore | null | undefined;
+  /** Optional `stores.mail` read-through store (or getter) persisted in the background alongside QueryClient seeding so tapped items remain readable offline. */
+  readonly mailStore?: MailReadThroughStore | null;
+  readonly getMailStore?: () => MailReadThroughStore | null | undefined;
+  /** Optional server-capability reader used for authoritative empty-view clearing (`mail_view_summaries`). */
+  readonly getCapabilities?: () => CapabilitySource;
   readonly isOffline?: () => boolean;
   readonly isReady?: () => boolean;
   /** Lock-deferral predicate for App Lock (#1239). Defaults to unlocked (`false`). */
@@ -264,8 +262,6 @@ export interface NotificationTapRouter {
 }
 
 type PushNotificationDetail = components['schemas']['PushNotificationDetail'];
-type MailConversationResource = components['schemas']['MailConversation'];
-type MailMessageDetailResource = components['schemas']['MailMessageDetail'];
 
 function extractHttpStatus(error: unknown): number | null {
   if (isAPIError(error)) {
@@ -470,11 +466,11 @@ type VerificationOutcome =
       readonly kind: 'live';
       readonly target: WorkspaceLinkTarget;
       readonly seededConversation?: {
-        readonly data: MailConversationResource;
+        readonly data: MailConversation;
         readonly response?: Response;
       };
       readonly seededMessage?: {
-        readonly data: MailMessageDetailResource;
+        readonly data: MailMessageDetail;
         readonly response?: Response;
       };
     }
@@ -637,8 +633,9 @@ export function createNotificationTapRouter(
     localTapSource = null,
     getApiClient,
     queryClient = null,
-    cacheStore = null,
-    getCacheStore,
+    mailStore = null,
+    getMailStore,
+    getCapabilities,
     isOffline = () => false,
     isReady = () => true,
     isLocked: initialIsLocked = () => false,
@@ -830,11 +827,13 @@ export function createNotificationTapRouter(
     target: WorkspaceLinkTarget,
     signal: AbortSignal,
     isStale: () => boolean,
+    onBeforeAttempt?: () => void,
   ): Promise<
     | Exclude<VerificationOutcome, { readonly kind: 'unauthorized' }>
     | { readonly kind: 'revoked'; readonly alreadyWiped: boolean }
     | { readonly kind: 'superseded' }
   > {
+    onBeforeAttempt?.();
     let outcome = await verifyTargetAvailability(apiClient, target, signal);
     if (isStale()) {
       return { kind: 'superseded' };
@@ -845,6 +844,7 @@ export function createNotificationTapRouter(
         return { kind: 'superseded' };
       }
       if (disposition.kind === 'retry') {
+        onBeforeAttempt?.();
         outcome = await verifyTargetAvailability(apiClient, target, signal);
         if (isStale()) {
           return { kind: 'superseded' };
@@ -1103,12 +1103,34 @@ export function createNotificationTapRouter(
 
     // Hydrated remote push tap or local reminder alert tap with a concrete target.
     if (!offline && apiClient && verifyTargetBeforeOpen) {
+      const isMailTarget =
+        directTarget.kind === 'email-thread' || directTarget.kind === 'email-message';
+      const preFetchMailStore = isMailTarget ? (getMailStore?.() ?? mailStore) : null;
+      let mailWriteToken: number | undefined;
+      let mailExpectedGeneration: number | undefined;
+      const captureMailWriteContext = () => {
+        if (!preFetchMailStore) {
+          return;
+        }
+        if ((getMailStore?.() ?? mailStore) !== preFetchMailStore) {
+          return;
+        }
+        mailWriteToken = preFetchMailStore.captureFenceToken();
+        mailExpectedGeneration = preFetchMailStore.captureGeneration();
+      };
+
       let verified:
         | Exclude<VerificationOutcome, { readonly kind: 'unauthorized' }>
         | { readonly kind: 'revoked'; readonly alreadyWiped: boolean }
         | { readonly kind: 'superseded' };
       try {
-        verified = await verifyWithAuthRetry(apiClient, directTarget, controller.signal, isStale);
+        verified = await verifyWithAuthRetry(
+          apiClient,
+          directTarget,
+          controller.signal,
+          isStale,
+          captureMailWriteContext,
+        );
       } catch (error) {
         if (isAbortError(error) || isStale()) {
           return { status: 'superseded', launchMode };
@@ -1194,11 +1216,14 @@ export function createNotificationTapRouter(
       }
 
       const resolvedTarget = verified.kind === 'live' ? verified.target : directTarget;
-      const activeCacheStore = getCacheStore?.() ?? cacheStore;
-      const canWriteBulkCache = Boolean(
-        activeCacheStore &&
-        typeof activeCacheStore.withDatabase === 'function' &&
-        typeof activeCacheStore.withTransaction === 'function',
+      const currentMailStore = isMailTarget ? (getMailStore?.() ?? mailStore) : null;
+      if (preFetchMailStore && currentMailStore !== preFetchMailStore) {
+        return { status: 'superseded', launchMode };
+      }
+      const activeMailStore = preFetchMailStore;
+      const hasMailViewSummaries = hasCapability(
+        getCapabilities?.(),
+        MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
       );
 
       if (verified.kind === 'live') {
@@ -1222,7 +1247,7 @@ export function createNotificationTapRouter(
               }
             }
           }
-          if (canWriteBulkCache && activeCacheStore) {
+          if (activeMailStore) {
             const convMsgs = conv.messages ?? [];
             const folderIds = Array.from(
               new Set(
@@ -1232,22 +1257,38 @@ export function createNotificationTapRouter(
               ),
             );
             const newestMsg = convMsgs[0];
-            void runWithDiskFullGuard(() =>
-              upsertCachedMailConversations(activeCacheStore, [
+            const convViewIds = Array.isArray(conv.views)
+              ? conv.views
+              : hasMailViewSummaries
+                ? []
+                : undefined;
+            void activeMailStore
+              .upsertConversations(
+                [
+                  {
+                    threadId: conv.id?.trim() || resolvedTarget.id,
+                    accountId: conv.account_id ?? '',
+                    primaryFolderId: folderIds[0] ?? '',
+                    folderIds,
+                    mergeFolderIds: false,
+                    ...(convViewIds !== undefined
+                      ? { viewIds: convViewIds, mergeViewIds: false }
+                      : {}),
+                    subject: conv.subject ?? '',
+                    latestAt: newestMsg?.received_at,
+                    isRead: convMsgs.length > 0 ? convMsgs.every((m) => m.is_read) : undefined,
+                    isFlagged: convMsgs.length > 0 ? convMsgs.some((m) => m.is_flagged) : undefined,
+                    detail: conv,
+                  },
+                ],
                 {
-                  threadId: conv.id || resolvedTarget.id,
-                  accountId: conv.account_id ?? '',
-                  primaryFolderId: folderIds[0] ?? '',
-                  folderIds,
-                  mergeFolderIds: false,
-                  subject: conv.subject ?? '',
-                  latestAt: newestMsg?.received_at,
-                  isRead: convMsgs.length > 0 ? convMsgs.every((m) => m.is_read) : undefined,
-                  isFlagged: convMsgs.length > 0 ? convMsgs.some((m) => m.is_flagged) : undefined,
-                  detail: conv,
+                  ...(mailWriteToken !== undefined ? { writeToken: mailWriteToken } : {}),
+                  ...(mailExpectedGeneration !== undefined
+                    ? { expectedGeneration: mailExpectedGeneration }
+                    : {}),
                 },
-              ]),
-            ).catch(() => undefined);
+              )
+              .catch(() => undefined);
           }
         }
         if (verified.seededMessage) {
@@ -1270,21 +1311,37 @@ export function createNotificationTapRouter(
               }
             }
           }
-          if (canWriteBulkCache && activeCacheStore) {
-            void runWithDiskFullGuard(() =>
-              upsertCachedMailMessages(activeCacheStore, [
+          if (activeMailStore) {
+            const msgViewIds = Array.isArray(msg.views)
+              ? msg.views
+              : hasMailViewSummaries
+                ? []
+                : undefined;
+            void activeMailStore
+              .upsertMessages(
+                [
+                  {
+                    messageId: msg.id?.trim() || resolvedTarget.id,
+                    threadId: msg.thread_id ?? '',
+                    accountId: msg.account_id ?? '',
+                    folderId: msg.folder_id ?? '',
+                    dateIso: msg.received_at ?? '',
+                    isRead: msg.is_read,
+                    isFlagged: msg.is_flagged,
+                    ...(msgViewIds !== undefined
+                      ? { viewIds: msgViewIds, mergeViewIds: false }
+                      : {}),
+                    detail: msg,
+                  },
+                ],
                 {
-                  messageId: msg.id || resolvedTarget.id,
-                  threadId: msg.thread_id ?? '',
-                  accountId: msg.account_id ?? '',
-                  folderId: msg.folder_id ?? '',
-                  dateIso: msg.received_at ?? '',
-                  isRead: msg.is_read,
-                  isFlagged: msg.is_flagged,
-                  detail: msg,
+                  ...(mailWriteToken !== undefined ? { writeToken: mailWriteToken } : {}),
+                  ...(mailExpectedGeneration !== undefined
+                    ? { expectedGeneration: mailExpectedGeneration }
+                    : {}),
                 },
-              ]),
-            ).catch(() => undefined);
+              )
+              .catch(() => undefined);
           }
         }
       }
