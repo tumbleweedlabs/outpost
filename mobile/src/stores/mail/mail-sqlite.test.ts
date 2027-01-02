@@ -685,7 +685,7 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       ),
     );
     expect(mergedViews).toEqual([
-      { view_id: 'purchases', latest_at_ms: Date.parse('2026-12-20T10:00:00.000Z') },
+      { view_id: 'purchases', latest_at_ms: newerMs },
       { view_id: 'vip', latest_at_ms: newerMs },
     ]);
     const folderJoinAfterUpdate = await harness.cache.withDatabase((db) =>
@@ -971,7 +971,10 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
     );
 
     const prePruneToken = harness.core.fences.captureFetchToken();
-    const pruned = await writer.pruneBefore('acc_1', cutoffMs, { sweepOrphanLegacyHtml: true });
+    const pruned = await writer.pruneBefore('acc_1', cutoffMs, {
+      sweepOrphanLegacyHtml: true,
+      sweepOrphanLegacyHtmlCutoffMs: cutoffMs,
+    });
     expect(pruned).toEqual({
       ok: true,
       deletedMessages: 1,
@@ -1254,5 +1257,449 @@ describe('stores.mail SQLite write/reconcile/evict/prune & exact-key ADR-0034 sa
       db.getFirst<{ readonly count: number }>('SELECT COUNT(*) AS count FROM mail_cached_conversations'),
     );
     expect(totalCount?.count).toBe(6);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. Critic-review edge-case regressions (Findings 1–9)
+  // ---------------------------------------------------------------------------
+
+  it('prevents an older list reconcile from stripping links added by a newer notification-tap upsert', async () => {
+    const { harness, writer } = await setup('usr_alice');
+
+    const olderListToken = harness.core.fences.captureFetchToken();
+    const newerTapToken = harness.core.fences.captureFetchToken();
+
+    // Seed an older thread/message that SHOULD be pruned by the older list reconcile.
+    const tBase = Date.parse('2026-12-20T10:00:00.000Z');
+    await writer.upsertConversations(
+      [
+        {
+          threadId: 'thr_stale_link',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          latestAtMs: tBase + 1_000,
+          viewIds: ['vip'],
+        },
+      ],
+      { writeToken: olderListToken },
+    );
+    await writer.upsertMessages(
+      [
+        {
+          messageId: 'msg_stale_link',
+          threadId: 'thr_stale_link',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateMs: tBase + 1_000,
+          viewIds: ['vip'],
+        },
+      ],
+      { writeToken: olderListToken },
+    );
+
+    // Meanwhile, a newer notification-tap write commits a brand-new thread/message into Inbox + vip.
+    await writer.upsertConversations(
+      [
+        {
+          threadId: 'thr_new_tap',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          latestAtMs: tBase + 2_000,
+          viewIds: ['vip'],
+        },
+      ],
+      { writeToken: newerTapToken },
+    );
+    await writer.upsertMessages(
+      [
+        {
+          messageId: 'msg_new_tap',
+          threadId: 'thr_new_tap',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateMs: tBase + 2_000,
+          viewIds: ['vip'],
+        },
+      ],
+      { writeToken: newerTapToken },
+    );
+
+    // Older list response (token 1) did not know about `thr_new_tap` / `msg_new_tap`.
+    // Reconciling must remove ONLY the stale links while preserving the newer tap's links!
+    expect(
+      await writer.reconcileFolderLinks('fld_inbox', [], {
+        minLatestAtMs: tBase,
+        writeToken: olderListToken,
+      }),
+    ).toMatchObject({ ok: true, removedLinks: 1 });
+    expect(
+      await writer.reconcileConversationViewLinks('vip', [], {
+        minLatestAtMs: tBase,
+        writeToken: olderListToken,
+      }),
+    ).toMatchObject({ ok: true, removedLinks: 1 });
+    expect(
+      await writer.reconcileMessageViewLinks('vip', [], {
+        minDateMs: tBase,
+        writeToken: olderListToken,
+      }),
+    ).toMatchObject({ ok: true, removedLinks: 1 });
+
+    const remainingInbox = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly thread_id: string }>(
+        'SELECT thread_id FROM mail_cached_conversation_folders WHERE folder_id = ?',
+        ['fld_inbox'],
+      ),
+    );
+    const remainingConvViews = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly thread_id: string }>(
+        'SELECT thread_id FROM mail_cached_conversation_views WHERE view_id = ?',
+        ['vip'],
+      ),
+    );
+    const remainingMsgViews = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly message_id: string }>(
+        'SELECT message_id FROM mail_cached_message_views WHERE view_id = ?',
+        ['vip'],
+      ),
+    );
+    expect(remainingInbox.map((r) => r.thread_id)).toEqual(['thr_new_tap']);
+    expect(remainingConvViews.map((r) => r.thread_id)).toEqual(['thr_new_tap']);
+    expect(remainingMsgViews.map((r) => r.message_id)).toEqual(['msg_new_tap']);
+  });
+
+  it('does not let saveSafeHtml supersede a message tombstone fence and resurrect a deleted message', async () => {
+    const { harness, writer } = await setup('usr_alice');
+
+    const preDeleteToken = harness.core.fences.captureFetchToken();
+    harness.core.fences.fenceId('mail', 'msg_deleted');
+    const postDeleteToken = harness.core.fences.captureFetchToken();
+
+    // A newer safe-HTML save succeeds without clearing the tombstone fence.
+    expect(
+      await writer.saveSafeHtml('msg_deleted', makeSafeHtml('msg_deleted'), {
+        writeToken: postDeleteToken,
+      }),
+    ).toMatchObject({ ok: true, saved: true, location: 'legacy' });
+
+    // The older pre-delete message upsert MUST STILL be rejected by the fence!
+    const staleUpsert = await writer.upsertMessages(
+      [
+        {
+          messageId: 'msg_deleted',
+          threadId: 'thr_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-20T10:00:00.000Z',
+        },
+      ],
+      { writeToken: preDeleteToken },
+    );
+    expect(staleUpsert).toMatchObject({ ok: true, writtenCount: 0, skippedFencedCount: 1 });
+    const row = await harness.cache.withDatabase((db) =>
+      db.getFirst<{ readonly message_id: string }>(
+        'SELECT message_id FROM mail_cached_messages WHERE message_id = ?',
+        ['msg_deleted'],
+      ),
+    );
+    expect(row).toBeNull();
+  });
+
+  it('preserves messages, search rows, and legacy HTML in other folders during evictByFolder even when the thread had only one folder link', async () => {
+    const { harness, writer } = await setup('usr_alice');
+
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_mixed_msgs',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_target',
+        folderIds: ['fld_target'],
+        latestAt: '2026-12-20T10:00:00.000Z',
+        detail: {
+          id: 'thr_mixed_msgs',
+          messages: [
+            { id: 'msg_in_target', folder_id: 'fld_target' },
+            { id: 'msg_in_keep', folder_id: 'fld_keep' },
+          ],
+        },
+      },
+    ]);
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_in_target',
+        threadId: 'thr_mixed_msgs',
+        accountId: 'acc_1',
+        folderId: 'fld_target',
+        dateIso: '2026-12-20T09:00:00.000Z',
+      },
+      {
+        messageId: 'msg_in_keep',
+        threadId: 'thr_mixed_msgs',
+        accountId: 'acc_1',
+        folderId: 'fld_keep',
+        dateIso: '2026-12-20T10:00:00.000Z',
+      },
+    ]);
+    await harness.cache.withTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO mail_search_items (
+          message_id, thread_id, account_id, folder_id, subject, date_iso, date_ms, indexed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          'msg_in_target',
+          'thr_mixed_msgs',
+          'acc_1',
+          'fld_target',
+          'Target msg',
+          '2026-12-20T09:00:00.000Z',
+          Date.parse('2026-12-20T09:00:00.000Z'),
+          '2026-12-20T09:00:00.000Z',
+          'msg_in_keep',
+          'thr_mixed_msgs',
+          'acc_1',
+          'fld_keep',
+          'Keep msg',
+          '2026-12-20T10:00:00.000Z',
+          Date.parse('2026-12-20T10:00:00.000Z'),
+          '2026-12-20T10:00:00.000Z',
+        ],
+      );
+    });
+    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_in_target'), makeSafeHtml('msg_in_target'));
+    await harness.cache.setValue(mailHtmlCacheKey('usr_alice', 'msg_in_keep'), makeSafeHtml('msg_in_keep'));
+
+    const res = await writer.evictByFolder('fld_target');
+    expect(res.ok).toBe(true);
+    expect(res.deletedConversations).toBe(1);
+    expect(res.deletedMessages).toBe(1);
+    expect(res.searchDeleted).toBe(1);
+
+    // `msg_in_keep` keeps its bulk row, search row, and legacy HTML intact!
+    const keptMsg = await harness.cache.withDatabase((db) =>
+      db.getFirst<{ readonly message_id: string }>(
+        'SELECT message_id FROM mail_cached_messages WHERE message_id = ?',
+        ['msg_in_keep'],
+      ),
+    );
+    const keptSearch = await harness.cache.withDatabase((db) =>
+      db.getFirst<{ readonly message_id: string }>(
+        'SELECT message_id FROM mail_search_items WHERE message_id = ?',
+        ['msg_in_keep'],
+      ),
+    );
+    expect(keptMsg?.message_id).toBe('msg_in_keep');
+    expect(keptSearch?.message_id).toBe('msg_in_keep');
+    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_in_target'))).toBeNull();
+    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_in_keep'))).toEqual(
+      makeSafeHtml('msg_in_keep'),
+    );
+  });
+
+  it('does not overflow per-message/thread LRU caps on large account or folder eviction and cleans message-only thread recents', async () => {
+    const harness = await createStoreCoreTestContext({ scope: { userId: 'usr_alice' } });
+    activeHarnesses.push(harness);
+    // Small per-message/thread caps prove eviction does not expand into per-message epochs.
+    const writeEpoch = createMailWriteEpochTracker({
+      maxMessageEntries: 2,
+      maxSafeHtmlEntries: 2,
+      maxThreadEntries: 2,
+    });
+    const writer = createMailSqliteWriter({
+      core: harness.core,
+      userId: 'usr_alice',
+      writeEpoch,
+    });
+
+    // Seed 5 messages in `acc_big` (exceeding cap 2) with NO conversation row, plus a recent item for one thread.
+    await writer.upsertMessages(
+      Array.from({ length: 5 }, (_, i) => ({
+        messageId: `msg_big_${i}`,
+        threadId: `thr_msg_only_${i}`,
+        accountId: 'acc_big',
+        folderId: 'fld_big',
+        dateIso: `2026-12-20T10:0${i}:00.000Z`,
+      })),
+    );
+    await harness.cache.withTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO recent_opened_items (item_key, pillar, item_id, title, opened_at)
+         VALUES ('mail:thr_msg_only_0', 'mail', 'thr_msg_only_0', 'Message-only thread', '2026-12-20T10:00:00.000Z')`,
+      );
+    });
+    writeEpoch.clear();
+
+    // Another account's fetch starts BEFORE `acc_big` is evicted.
+    const otherAccountToken = harness.core.fences.captureFetchToken();
+    const accEvict = await writer.evictByAccount('acc_big');
+    expect(accEvict).toMatchObject({
+      ok: true,
+      deletedMessages: 5,
+      recentItemsRemoved: 1,
+    });
+    // Only account epoch recorded — zero per-message/thread overflow!
+    expect(writeEpoch.sizes()).toEqual({
+      messages: 0,
+      safeHtml: 0,
+      threads: 0,
+      folders: 0,
+      accounts: 1,
+      metadata: 0,
+    });
+
+    // In-flight upsert for `acc_other` started before `acc_big` eviction succeeds cleanly!
+    const otherAccountRes = await writer.upsertMessages(
+      [
+        {
+          messageId: 'msg_other_acc',
+          threadId: 'thr_other_acc',
+          accountId: 'acc_other',
+          folderId: 'fld_other',
+          dateIso: '2026-12-20T11:00:00.000Z',
+        },
+      ],
+      { writeToken: otherAccountToken },
+    );
+    expect(otherAccountRes).toMatchObject({ ok: true, writtenCount: 1, skippedStaleCount: 0 });
+
+    // Stale upsert for evicted `acc_big` IS blocked by the account epoch!
+    const staleBigRes = await writer.upsertMessages(
+      [
+        {
+          messageId: 'msg_big_stale',
+          threadId: 'thr_big_stale',
+          accountId: 'acc_big',
+          folderId: 'fld_big',
+          dateIso: '2026-12-20T11:00:00.000Z',
+        },
+      ],
+      { writeToken: otherAccountToken },
+    );
+    expect(staleBigRes).toMatchObject({ ok: true, writtenCount: 0, skippedStaleCount: 1 });
+  });
+
+  it('blocks stale saveSafeHtml after evictConversations and preserves partial upsertMessages fields + mergeViewIds timestamps', async () => {
+    const { harness, writer } = await setup('usr_alice');
+
+    // 1. evictConversations records safe-HTML epochs for collected detail messages so
+    // an older saveSafeHtml without threadId cannot recreate an orphan legacy key.
+    await writer.upsertConversations([
+      {
+        threadId: 'thr_evict_html',
+        accountId: 'acc_1',
+        primaryFolderId: 'fld_inbox',
+        detail: { id: 'thr_evict_html', messages: [{ id: 'msg_orphan_race' }] },
+      },
+    ]);
+    const preEvictToken = harness.core.fences.captureFetchToken();
+    await writer.evictConversations(['thr_evict_html']);
+    const staleHtmlAfterConvEvict = await writer.saveSafeHtml(
+      'msg_orphan_race',
+      makeSafeHtml('msg_orphan_race'),
+      { writeToken: preEvictToken },
+    );
+    expect(staleHtmlAfterConvEvict).toMatchObject({
+      ok: true,
+      saved: false,
+      rejectedReason: 'stale_epoch',
+    });
+    expect(await harness.cache.getValue(mailHtmlCacheKey('usr_alice', 'msg_orphan_race'))).toBeNull();
+
+    // 2. Partial-update preservation on `upsertMessages` + `mergeViewIds: true` timestamp sync.
+    const tOldIso = '2026-12-20T10:00:00.000Z';
+    const tOldMs = Date.parse(tOldIso);
+    const tNewIso = '2026-12-21T15:00:00.000Z';
+    const tNewMs = Date.parse(tNewIso);
+    const initialHtml = makeSafeHtml('msg_partial', '<p>Initial safe HTML</p>');
+
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_partial',
+        threadId: 'thr_p',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: tOldIso,
+        isRead: true,
+        isFlagged: true,
+        summary: { id: 'msg_partial', snippet: 'Keep summary' },
+        detail: { id: 'msg_partial', body_text: 'Keep detail' },
+        safeHtml: initialHtml,
+        viewIds: ['purchases'],
+      },
+    ]);
+
+    // Partial update omitting dateIso, isRead, isFlagged, summary, detail, safeHtml preserves all of them!
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_partial',
+        threadId: 'thr_p',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+      },
+    ]);
+
+    const preserved = await harness.cache.withDatabase((db) =>
+      db.getFirst<{
+        readonly date_iso: string;
+        readonly date_ms: number;
+        readonly is_read: number;
+        readonly is_flagged: number;
+        readonly summary_json: string | null;
+        readonly detail_json: string | null;
+        readonly safe_html_json: string | null;
+      }>('SELECT * FROM mail_cached_messages WHERE message_id = ?', ['msg_partial']),
+    );
+    expect(preserved).toMatchObject({
+      date_iso: tOldIso,
+      date_ms: tOldMs,
+      is_read: 1,
+      is_flagged: 1,
+      summary_json: JSON.stringify({ id: 'msg_partial', snippet: 'Keep summary' }),
+      detail_json: JSON.stringify({ id: 'msg_partial', body_text: 'Keep detail' }),
+      safe_html_json: JSON.stringify(initialHtml),
+    });
+
+    // `mergeViewIds: true` with newer date syncs `date_ms` across ALL existing message views.
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_partial',
+        threadId: 'thr_p',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        dateIso: tNewIso,
+        viewIds: ['vip'],
+        mergeViewIds: true,
+      },
+    ]);
+    const msgViews = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly view_id: string; readonly date_ms: number }>(
+        'SELECT view_id, date_ms FROM mail_cached_message_views WHERE message_id = ? ORDER BY view_id ASC',
+        ['msg_partial'],
+      ),
+    );
+    expect(msgViews).toEqual([
+      { view_id: 'purchases', date_ms: tNewMs },
+      { view_id: 'vip', date_ms: tNewMs },
+    ]);
+
+    // Authoritative empty `viewIds: []` clears all message view links.
+    await writer.upsertMessages([
+      {
+        messageId: 'msg_partial',
+        threadId: 'thr_p',
+        accountId: 'acc_1',
+        folderId: 'fld_inbox',
+        viewIds: [],
+        mergeViewIds: false,
+      },
+    ]);
+    const clearedMsgViews = await harness.cache.withDatabase((db) =>
+      db.getAll<{ readonly view_id: string }>(
+        'SELECT view_id FROM mail_cached_message_views WHERE message_id = ?',
+        ['msg_partial'],
+      ),
+    );
+    expect(clearedMsgViews).toEqual([]);
   });
 });

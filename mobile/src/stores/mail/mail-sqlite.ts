@@ -109,17 +109,28 @@ export interface ReconcileMailLinksResult {
   readonly error?: unknown;
 }
 
-export interface PruneMailBeforeOptions extends Omit<MailWriteBaseOptions, 'writeToken'> {
-  /**
-   * When `true` (used during `full` retention pruning), also sweeps orphaned
-   * `mail:html:*` entries in `cache_values` whose `updated_at` is strictly older
-   * than `sweepOrphanLegacyHtmlCutoffMs ?? cutoffMs` and that have no matching
-   * row in `mail_cached_messages`.
-   */
-  readonly sweepOrphanLegacyHtml?: boolean;
-  /** Optional explicit cutoff for the orphan `cache_values` sweep (defaults to `cutoffMs`). */
-  readonly sweepOrphanLegacyHtmlCutoffMs?: number;
-}
+export type PruneMailBeforeOptions = Omit<MailWriteBaseOptions, 'writeToken'> &
+  (
+    | {
+        readonly sweepOrphanLegacyHtml?: false;
+        readonly sweepOrphanLegacyHtmlCutoffMs?: undefined;
+      }
+    | {
+        /**
+         * When `true` (used during `full` retention pruning), also sweeps orphaned
+         * `mail:html:*` entries in `cache_values` whose `updated_at` is strictly
+         * older than `sweepOrphanLegacyHtmlCutoffMs` and that have no matching row
+         * in `mail_cached_messages`.
+         */
+        readonly sweepOrphanLegacyHtml: true;
+        /**
+         * Required explicit cutoff for the cross-account orphan `cache_values` sweep
+         * (must be the oldest cutoff across all accounts because legacy `mail:html:*`
+         * keys are not account-scoped).
+         */
+        readonly sweepOrphanLegacyHtmlCutoffMs: number;
+      }
+  );
 
 export interface PruneMailBeforeTxResult {
   readonly deletedMessages: number;
@@ -401,6 +412,10 @@ function normalizeMailHtmlUserId(userId: string | null | undefined): string {
   return trimmed || 'default';
 }
 
+function mailFolderReconcileKey(folderId: string): string {
+  return `mail:reconcile:folder:${folderId}`;
+}
+
 function mailConversationViewReconcileKey(viewId: string): string {
   return `mail:reconcile:view:conv:${viewId}`;
 }
@@ -454,28 +469,44 @@ export function buildLegacyMailHtmlKeysForMessages(
   return keys;
 }
 
+export interface ExtractConversationDetailMessageIdsOptions {
+  /** Include only message objects whose `folder_id` equals this folder. */
+  readonly onlyFolderId?: string;
+  /** Exclude message objects whose non-empty `folder_id` differs from this folder. */
+  readonly allowFolderIdOrEmpty?: string;
+}
+
 /**
  * Extracts all message IDs referenced inside a serialized
  * `mail_cached_conversations.detail_json` (`detail.messages`). Supports both
  * `{ id: string }` message objects and plain string IDs.
  *
- * When `filterFolderId` is provided, extracts only message objects whose
- * `folder_id` equals `filterFolderId` (used for surviving multi-folder threads
- * during `evictByFolder`).
+ * Passing a string (or `{ onlyFolderId }`) extracts only message objects whose
+ * `folder_id` equals that folder (used for surviving multi-folder threads
+ * during `evictByFolder`). Passing `{ allowFolderIdOrEmpty }` keeps string IDs,
+ * folderless entries, and entries in that folder while excluding messages
+ * explicitly belonging to another folder.
  */
 export function extractMessageIdsFromConversationDetailJson(
   detailJson: string | null | undefined,
-  filterFolderId?: string,
+  folderFilter?: string | ExtractConversationDetailMessageIdsOptions,
 ): string[] {
   const parsed = safeJsonParse<unknown>(detailJson);
   if (!isPlainRecord(parsed) || !Array.isArray(parsed.messages)) {
     return [];
   }
-  const targetFolder = filterFolderId?.trim() || null;
+  const onlyFolder =
+    typeof folderFilter === 'string'
+      ? folderFilter.trim() || null
+      : folderFilter?.onlyFolderId?.trim() || null;
+  const allowFolderOrEmpty =
+    typeof folderFilter === 'string'
+      ? null
+      : folderFilter?.allowFolderIdOrEmpty?.trim() || null;
   const ids: string[] = [];
   for (const entry of parsed.messages) {
     if (typeof entry === 'string') {
-      if (!targetFolder) {
+      if (!onlyFolder) {
         const trimmed = entry.trim();
         if (trimmed) {
           ids.push(trimmed);
@@ -484,11 +515,12 @@ export function extractMessageIdsFromConversationDetailJson(
       continue;
     }
     if (isPlainRecord(entry) && typeof entry.id === 'string') {
-      if (targetFolder) {
-        const entryFolder = typeof entry.folder_id === 'string' ? entry.folder_id.trim() : '';
-        if (entryFolder !== targetFolder) {
-          continue;
-        }
+      const entryFolder = typeof entry.folder_id === 'string' ? entry.folder_id.trim() : '';
+      if (onlyFolder && entryFolder !== onlyFolder) {
+        continue;
+      }
+      if (allowFolderOrEmpty && entryFolder.length > 0 && entryFolder !== allowFolderOrEmpty) {
+        continue;
       }
       const trimmed = entry.id.trim();
       if (trimmed) {
@@ -944,6 +976,13 @@ export async function upsertMailConversationsTx(
     if (resolvedViewIds !== undefined) {
       if (!shouldMergeViews) {
         await tx.run('DELETE FROM mail_cached_conversation_views WHERE thread_id = ?', [threadId]);
+      } else {
+        await tx.run(
+          `UPDATE mail_cached_conversation_views
+           SET account_id = ?, latest_at_ms = ?
+           WHERE thread_id = ?`,
+          [effectiveAccountId, effectiveLatestMs, threadId],
+        );
       }
       for (const viewId of resolvedViewIds) {
         await tx.run(
@@ -1024,6 +1063,7 @@ export async function upsertMailMessagesTx(
 
     if (
       writeEpoch.isMessageStale(messageId, writeToken) ||
+      writeEpoch.isFolderStale(folderId, writeToken) ||
       writeEpoch.isAccountStale(accountId, writeToken)
     ) {
       skippedStaleCount += 1;
@@ -1178,6 +1218,13 @@ export async function upsertMailMessagesTx(
       const effectiveDateMs = Number(effectiveRow?.date_ms ?? dateMs);
       if (!shouldMergeViews) {
         await tx.run('DELETE FROM mail_cached_message_views WHERE message_id = ?', [messageId]);
+      } else {
+        await tx.run(
+          `UPDATE mail_cached_message_views
+           SET thread_id = ?, account_id = ?, date_ms = ?
+           WHERE message_id = ?`,
+          [effectiveThreadId, effectiveAccountId, effectiveDateMs, messageId],
+        );
       }
       for (const viewId of resolvedViewIds) {
         await tx.run(
@@ -1298,8 +1345,13 @@ export async function saveMailSafeHtmlTx(
     return { saved: false, location: null, rejectedReason: 'fenced' };
   }
 
+  const folderStale =
+    (resolvedFolderId !== null && writeEpoch.isFolderStale(resolvedFolderId, writeToken)) ||
+    extraFolderIds.some((folderId) => writeEpoch.isFolderStale(folderId, writeToken));
+
   if (
     writeEpoch.isSafeHtmlStale(trimmed, writeToken) ||
+    folderStale ||
     (resolvedAccountId && writeEpoch.isAccountStale(resolvedAccountId, writeToken))
   ) {
     return { saved: false, location: null, rejectedReason: 'stale_epoch' };
@@ -1345,7 +1397,11 @@ export async function reconcileMailFolderLinksTx(
   tx: SqliteTransaction,
   folderId: string,
   observedThreadIds: readonly string[],
-  options?: { readonly minLatestAtMs?: number | null },
+  options?: {
+    readonly minLatestAtMs?: number | null;
+    readonly writeEpoch?: MailWriteEpochTracker;
+    readonly writeToken?: FenceToken;
+  },
 ): Promise<number> {
   const trimmed = folderId.trim();
   if (!trimmed) {
@@ -1371,7 +1427,19 @@ export async function reconcileMailFolderLinksTx(
           [trimmed],
         );
 
-  const staleThreadIds = existingRows.map((row) => row.thread_id).filter((id) => !keepSet.has(id));
+  const staleThreadIds = existingRows.map((row) => row.thread_id).filter((id) => {
+    if (keepSet.has(id)) {
+      return false;
+    }
+    if (
+      options?.writeEpoch &&
+      options.writeToken !== undefined &&
+      options.writeEpoch.isThreadStale(id, options.writeToken)
+    ) {
+      return false;
+    }
+    return true;
+  });
   if (staleThreadIds.length === 0) {
     return 0;
   }
@@ -1417,7 +1485,11 @@ export async function reconcileMailConversationViewLinksTx(
   tx: SqliteTransaction,
   viewId: string,
   observedThreadIds: readonly string[],
-  options?: { readonly minLatestAtMs?: number | null },
+  options?: {
+    readonly minLatestAtMs?: number | null;
+    readonly writeEpoch?: MailWriteEpochTracker;
+    readonly writeToken?: FenceToken;
+  },
 ): Promise<number> {
   const trimmed = viewId.trim();
   if (!trimmed) {
@@ -1443,7 +1515,19 @@ export async function reconcileMailConversationViewLinksTx(
           [trimmed],
         );
 
-  const staleThreadIds = existingRows.map((row) => row.thread_id).filter((id) => !keepSet.has(id));
+  const staleThreadIds = existingRows.map((row) => row.thread_id).filter((id) => {
+    if (keepSet.has(id)) {
+      return false;
+    }
+    if (
+      options?.writeEpoch &&
+      options.writeToken !== undefined &&
+      options.writeEpoch.isThreadStale(id, options.writeToken)
+    ) {
+      return false;
+    }
+    return true;
+  });
   if (staleThreadIds.length === 0) {
     return 0;
   }
@@ -1466,7 +1550,11 @@ export async function reconcileMailMessageViewLinksTx(
   tx: SqliteTransaction,
   viewId: string,
   observedMessageIds: readonly string[],
-  options?: { readonly minDateMs?: number | null },
+  options?: {
+    readonly minDateMs?: number | null;
+    readonly writeEpoch?: MailWriteEpochTracker;
+    readonly writeToken?: FenceToken;
+  },
 ): Promise<number> {
   const trimmed = viewId.trim();
   if (!trimmed) {
@@ -1492,9 +1580,19 @@ export async function reconcileMailMessageViewLinksTx(
           [trimmed],
         );
 
-  const staleMessageIds = existingRows
-    .map((row) => row.message_id)
-    .filter((id) => !keepSet.has(id));
+  const staleMessageIds = existingRows.map((row) => row.message_id).filter((id) => {
+    if (keepSet.has(id)) {
+      return false;
+    }
+    if (
+      options?.writeEpoch &&
+      options.writeToken !== undefined &&
+      options.writeEpoch.isMessageStale(id, options.writeToken)
+    ) {
+      return false;
+    }
+    return true;
+  });
   if (staleMessageIds.length === 0) {
     return 0;
   }
@@ -1631,11 +1729,15 @@ export async function pruneMailBeforeTx(
   );
 
   let sweptOrphanLegacyHtmlKeys = 0;
-  if (options?.sweepOrphanLegacyHtml) {
+  if (
+    options?.sweepOrphanLegacyHtml &&
+    options.sweepOrphanLegacyHtmlCutoffMs !== undefined &&
+    Number.isFinite(options.sweepOrphanLegacyHtmlCutoffMs)
+  ) {
     sweptOrphanLegacyHtmlKeys = await sweepOrphanedLegacyMailHtmlTx(
       tx,
       userId,
-      options.sweepOrphanLegacyHtmlCutoffMs ?? cutoff,
+      options.sweepOrphanLegacyHtmlCutoffMs,
     );
   }
 
@@ -1950,21 +2052,27 @@ export async function evictMailByFolderTx(
     ]);
 
     if (remaining.length === 0) {
-      collectedMessageIds.push(...extractMessageIdsFromConversationDetailJson(convDetails?.detail_json));
+      collectedMessageIds.push(
+        ...extractMessageIdsFromConversationDetailJson(convDetails?.detail_json, {
+          allowFolderIdOrEmpty: trimmed,
+        }),
+      );
       const latestId = extractLatestMessageIdFromSummaryJson(convDetails?.summary_json);
       if (latestId) {
         collectedMessageIds.push(latestId);
       }
       const threadMsgRows = await tx.getAll<{ readonly message_id: string }>(
-        'SELECT message_id FROM mail_cached_messages WHERE thread_id = ?',
-        [row.thread_id],
+        `SELECT message_id FROM mail_cached_messages
+         WHERE thread_id = ? AND (folder_id = ? OR folder_id = '')`,
+        [row.thread_id, trimmed],
       );
       for (const m of threadMsgRows) {
         collectedMessageIds.push(m.message_id);
       }
       const threadSearchRows = await tx.getAll<{ readonly message_id: string }>(
-        'SELECT message_id FROM mail_search_items WHERE thread_id = ?',
-        [row.thread_id],
+        `SELECT message_id FROM mail_search_items
+         WHERE thread_id = ? AND (folder_id = ? OR folder_id = '')`,
+        [row.thread_id, trimmed],
       );
       for (const s of threadSearchRows) {
         collectedMessageIds.push(s.message_id);
@@ -1996,7 +2104,30 @@ export async function evictMailByFolderTx(
     }
   }
 
-  const affectedMessageIds = dedupeMailIds(collectedMessageIds);
+  // Exclude any message ID whose cached message or search row belongs to another folder.
+  const candidateMessageIds = dedupeMailIds(collectedMessageIds);
+  const otherFolderMessageIds = new Set<string>();
+  for (let offset = 0; offset < candidateMessageIds.length; offset += SQL_IN_CHUNK_LIMIT) {
+    const chunk = candidateMessageIds.slice(offset, offset + SQL_IN_CHUNK_LIMIT);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const otherMsgs = await tx.getAll<{ readonly message_id: string }>(
+      `SELECT message_id FROM mail_cached_messages
+       WHERE message_id IN (${placeholders}) AND folder_id <> '' AND folder_id <> ?`,
+      [...chunk, trimmed] as SqliteBindValue[],
+    );
+    for (const row of otherMsgs) {
+      otherFolderMessageIds.add(row.message_id);
+    }
+    const otherSearch = await tx.getAll<{ readonly message_id: string }>(
+      `SELECT message_id FROM mail_search_items
+       WHERE message_id IN (${placeholders}) AND folder_id <> '' AND folder_id <> ?`,
+      [...chunk, trimmed] as SqliteBindValue[],
+    );
+    for (const row of otherSearch) {
+      otherFolderMessageIds.add(row.message_id);
+    }
+  }
+  const affectedMessageIds = candidateMessageIds.filter((id) => !otherFolderMessageIds.has(id));
 
   let recentItemsRemoved = 0;
   if (options?.clearRecents !== false) {
@@ -2016,8 +2147,9 @@ export async function evictMailByFolderTx(
       const chunk = deletedThreadIds.slice(offset, offset + SQL_IN_CHUNK_LIMIT);
       const placeholders = chunk.map(() => '?').join(', ');
       const threadSearchRes = await tx.run(
-        `DELETE FROM mail_search_items WHERE thread_id IN (${placeholders})`,
-        chunk as SqliteBindValue[],
+        `DELETE FROM mail_search_items
+         WHERE thread_id IN (${placeholders}) AND (folder_id = ? OR folder_id = '')`,
+        [...chunk, trimmed] as SqliteBindValue[],
       );
       searchDeleted += threadSearchRes.changes;
     }
@@ -2070,8 +2202,8 @@ export async function evictMailByAccountTx(
     };
   }
 
-  const msgRows = await tx.getAll<{ readonly message_id: string }>(
-    'SELECT message_id FROM mail_cached_messages WHERE account_id = ?',
+  const msgRows = await tx.getAll<{ readonly message_id: string; readonly thread_id: string }>(
+    'SELECT message_id, thread_id FROM mail_cached_messages WHERE account_id = ?',
     [trimmed],
   );
   const searchRows = await tx.getAll<{
@@ -2089,6 +2221,7 @@ export async function evictMailByAccountTx(
 
   const collectedThreads: string[] = [
     ...convRows.map((r) => r.thread_id),
+    ...msgRows.map((r) => r.thread_id),
     ...searchRows.map((r) => r.thread_id),
   ];
   const collectedMessages: string[] = [
@@ -2404,7 +2537,6 @@ export async function saveMailSafeHtml(
 
   if (outcome.value.saved) {
     ctx.writeEpoch.recordSafeHtmlCommitted(trimmed, writeToken);
-    ctx.core.fences.supersedeId('mail', trimmed, writeToken);
   }
 
   return {
@@ -2435,6 +2567,7 @@ export async function reconcileMailFolderLinks(
 
   const writeToken = options?.writeToken ?? ctx.core.fences.captureFetchToken();
   const accountId = options?.accountId?.trim() || null;
+  const reconcileEpochKey = mailFolderReconcileKey(trimmed);
 
   const outcome = await ctx.core.queue.runTransaction(
     async (tx) => {
@@ -2446,12 +2579,15 @@ export async function reconcileMailFolderLinks(
       }
       if (
         ctx.writeEpoch.isFolderStale(trimmed, writeToken) ||
+        ctx.writeEpoch.isMetadataStale(reconcileEpochKey, writeToken) ||
         (accountId && ctx.writeEpoch.isAccountStale(accountId, writeToken))
       ) {
         return { removedLinks: 0, skippedFenced: false, skippedStale: true };
       }
       const removedLinks = await reconcileMailFolderLinksTx(tx, trimmed, observedThreadIds, {
         minLatestAtMs: options?.minLatestAtMs,
+        writeEpoch: ctx.writeEpoch,
+        writeToken,
       });
       return { removedLinks, skippedFenced: false, skippedStale: false };
     },
@@ -2476,7 +2612,7 @@ export async function reconcileMailFolderLinks(
   }
 
   if (!outcome.value.skippedFenced && !outcome.value.skippedStale) {
-    ctx.writeEpoch.recordFolderCommitted(trimmed, writeToken);
+    ctx.writeEpoch.recordMetadataCommitted(reconcileEpochKey, writeToken);
   }
 
   return {
@@ -2517,7 +2653,11 @@ export async function reconcileMailConversationViewLinks(
         tx,
         trimmed,
         observedThreadIds,
-        { minLatestAtMs: options?.minLatestAtMs },
+        {
+          minLatestAtMs: options?.minLatestAtMs,
+          writeEpoch: ctx.writeEpoch,
+          writeToken,
+        },
       );
       return { removedLinks, skippedFenced: false, skippedStale: false };
     },
@@ -2583,7 +2723,11 @@ export async function reconcileMailMessageViewLinks(
         tx,
         trimmed,
         observedMessageIds,
-        { minDateMs: options?.minDateMs },
+        {
+          minDateMs: options?.minDateMs,
+          writeEpoch: ctx.writeEpoch,
+          writeToken,
+        },
       );
       return { removedLinks, skippedFenced: false, skippedStale: false };
     },
@@ -2754,6 +2898,9 @@ export async function evictMailConversations(
   }
 
   ctx.writeEpoch.recordThreadsCommitted(ids, writeToken);
+  if (outcome.value.affectedMessageIds.length > 0) {
+    ctx.writeEpoch.recordSafeHtmlsCommitted(outcome.value.affectedMessageIds, writeToken);
+  }
 
   return {
     ok: true,
@@ -2947,14 +3094,9 @@ export async function evictMailByFolder(
     };
   }
 
+  // Record ONLY the folder epoch so evicting a very large folder never overflows
+  // per-message/per-thread LRU caps and never falsely stalls unrelated folders.
   ctx.writeEpoch.recordFolderCommitted(trimmed, writeToken);
-  if (outcome.value.deletedThreadIds.length > 0) {
-    ctx.writeEpoch.recordThreadsCommitted(outcome.value.deletedThreadIds, writeToken);
-  }
-  if (outcome.value.affectedMessageIds.length > 0) {
-    ctx.writeEpoch.recordMessagesCommitted(outcome.value.affectedMessageIds, writeToken);
-    ctx.writeEpoch.recordSafeHtmlsCommitted(outcome.value.affectedMessageIds, writeToken);
-  }
 
   return {
     ok: true,
@@ -3019,14 +3161,9 @@ export async function evictMailByAccount(
     };
   }
 
+  // Record ONLY the account epoch so evicting a very large account never overflows
+  // per-message/per-thread LRU caps and never falsely stalls other accounts.
   ctx.writeEpoch.recordAccountCommitted(trimmed, writeToken);
-  if (outcome.value.affectedThreadIds.length > 0) {
-    ctx.writeEpoch.recordThreadsCommitted(outcome.value.affectedThreadIds, writeToken);
-  }
-  if (outcome.value.affectedMessageIds.length > 0) {
-    ctx.writeEpoch.recordMessagesCommitted(outcome.value.affectedMessageIds, writeToken);
-    ctx.writeEpoch.recordSafeHtmlsCommitted(outcome.value.affectedMessageIds, writeToken);
-  }
 
   return {
     ok: true,
