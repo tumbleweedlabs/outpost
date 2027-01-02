@@ -3557,6 +3557,7 @@ export function UnifiedSearchScreen({
         registerPhoneBottomBar={false}
         apiClient={apiClient}
         cacheStore={cacheStore}
+        mailStore={stores?.mail ?? null}
         isOffline={isOffline}
         testID="unified-search-email-detail"
       />
