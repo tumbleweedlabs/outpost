@@ -48,6 +48,11 @@ var (
 	ErrInvalidFolderName = errors.New("Enter a folder name.")
 	// ErrFolderProtected rejects renaming or deleting a special-use folder.
 	ErrFolderProtected = errors.New("Inbox, Sent, Drafts, Archive, Trash, Spam and Snoozed folders, and folders that hold them, can't be renamed or deleted.")
+	// errGmailProtectedParent rejects creating a folder inside Gmail's non-Inbox
+	// system/role folders while matching ErrFolderProtected for HTTP 409 mapping.
+	errGmailProtectedParent error = protectedParentError{
+		msg: "Folders can't be created inside Sent, Drafts, Archive, Trash, Spam or Snoozed on Gmail.",
+	}
 	// ErrFolderExists means the account already has a folder by that name.
 	ErrFolderExists = errors.New("A folder with that name already exists.")
 	// ErrFolderHasChildren rejects deleting a folder that has folders under it.
@@ -130,6 +135,20 @@ func cleanFolderName(name, delimiter string) (string, error) {
 		}
 	}
 	return name, nil
+}
+
+type protectedParentError struct{ msg string }
+
+func (e protectedParentError) Error() string { return e.msg }
+func (e protectedParentError) Unwrap() error { return ErrFolderProtected }
+
+// isGmailProtectedParent reports whether parent is a non-Inbox role folder or
+// Gmail system container/path that cannot hold user-created sublabels.
+func isGmailProtectedParent(parent sqlcgen.MailFolder) bool {
+	if isInboxName(parent.ImapName) {
+		return false
+	}
+	return parent.Role != "" || parent.DetectedRole != "" || isGmailSystemPath(parent.ImapName, parent.Delimiter)
 }
 
 // folderProtected reports whether f, or a folder under it, holds a role.
@@ -247,6 +266,10 @@ func (s *Service) CreateFolder(ctx context.Context, workspaceID, userID string, 
 	if err != nil {
 		return MailFolderResource{}, err
 	}
+	gmail := !isLocalAccount(acct.Protocol) && isGmailAccount(acct.Provider, acct.ImapHost)
+	if gmail && parentID != "" && isGmailProtectedParent(parent) {
+		return MailFolderResource{}, errGmailProtectedParent
+	}
 	if parentID != "" {
 		if _, err := cleanFolderName(p.Name, parent.Delimiter); err != nil {
 			return MailFolderResource{}, err
@@ -296,11 +319,22 @@ func (s *Service) CreateFolder(ctx context.Context, workspaceID, userID string, 
 			if err != nil {
 				return err
 			}
-			if parent.Delimiter == "" {
-				return &FolderServerError{Text: "this server does not allow folders inside folders"}
+			if gmail && isGmailProtectedParent(parent) {
+				return errGmailProtectedParent
 			}
-			delimiter = parent.Delimiter
-			prefix = parent.ImapName + delimiter
+			if gmail && isInboxName(parent.ImapName) {
+				delimiter = parent.Delimiter
+				if delimiter == "" {
+					delimiter = accountDelimiter(folders, nil)
+				}
+				prefix = ""
+			} else {
+				if parent.Delimiter == "" {
+					return &FolderServerError{Text: "this server does not allow folders inside folders"}
+				}
+				delimiter = parent.Delimiter
+				prefix = parent.ImapName + delimiter
+			}
 		} else {
 			var personal *imap.NamespaceDescriptor
 			if sess.client.Caps().Has(imap.CapNamespace) {

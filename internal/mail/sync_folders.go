@@ -277,6 +277,7 @@ func (run *accountSyncRun) listFolders(caps imap.CapSet) (_ []listedFolder, serv
 	}
 	out := make([]listedFolder, 0, len(rows))
 	seen := make(map[string]bool, len(rows))
+	gmail := isGmailAccount(run.acct.Provider, run.acct.ImapHost)
 	for _, r := range rows {
 		name := r.Mailbox
 		if isInboxName(name) {
@@ -285,11 +286,14 @@ func (run *accountSyncRun) listFolders(caps imap.CapSet) (_ []listedFolder, serv
 		if name == "" || seen[name] {
 			continue
 		}
-		seen[name] = true
 		lf := listedFolder{IMAPName: name, Attrs: r.Attrs, Status: r.Status, Selectable: folderSelectable(r.Attrs)}
 		if r.Delim != 0 {
 			lf.Delimiter = string(r.Delim)
 		}
+		if gmail && isGmailVirtualFolder(lf) {
+			continue
+		}
+		seen[name] = true
 		out = append(out, lf)
 	}
 	if !seen["INBOX"] {
@@ -328,7 +332,14 @@ func (s *Service) storeListedFolders(
 	listed []listedFolder,
 	pruneMissing bool,
 ) ([]sqlcgen.MailFolder, error) {
+	gmail := isGmailAccount(acct.Provider, acct.ImapHost)
+	if gmail {
+		listed = excludeGmailVirtualFolders(listed)
+	}
 	roles := detectFolderRoles(listed)
+	if gmail {
+		listed = pruneEmptyGmailContainers(listed, roles)
+	}
 	byName := make(map[string]sqlcgen.MailFolder, len(before))
 	for _, f := range before {
 		byName[f.ImapName] = f
