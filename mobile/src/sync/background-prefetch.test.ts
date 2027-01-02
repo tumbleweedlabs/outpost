@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 
-import { createDiskFullGuard } from '../storage/bulk-cache';
+import { createDiskFullGuard } from '../storage/disk-full';
 import {
   DEFAULT_INBOX_SELECTION_KEY,
   isBackgroundPrefetchTarget,
